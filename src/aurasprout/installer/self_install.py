@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
 import shutil
@@ -22,6 +23,8 @@ from aurasprout.installer.autostart import (
 )
 from aurasprout.installer.engine import SproutInstallerEngine
 
+_LOG = logging.getLogger(__name__)
+
 
 def _norm_path_str(p: Path) -> str:
     return os.path.normcase(os.path.normpath(str(p.resolve())))
@@ -36,7 +39,9 @@ def _win_delete_registry_tree(subkey: str) -> List[str]:
 
     def _recurse(path: str) -> None:
         try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_WRITE)
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_WRITE
+            )
         except OSError:
             return
         subkeys: List[str] = []
@@ -167,14 +172,20 @@ def _win_add_path_dir(bin_dir: Path, env_subkey: str = "Environment") -> bool:
             if any(os.path.normcase(os.path.normpath(s.strip())) == norm_target for s in parts):
                 return False
             parts.append(resolved_str)
-            reg_type = cur_type if cur_type in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) else winreg.REG_EXPAND_SZ
+            reg_type = (
+                cur_type
+                if cur_type in (winreg.REG_SZ, winreg.REG_EXPAND_SZ)
+                else winreg.REG_EXPAND_SZ
+            )
             winreg.SetValueEx(key, "Path", 0, reg_type, ";".join(parts))
             return True
     except OSError:
         return False
 
 
-def _detect_workspace_sources(explicit_source: Optional[Path] = None) -> Tuple[Optional[Path], List[Path]]:
+def _detect_workspace_sources(
+    explicit_source: Optional[Path] = None,
+) -> Tuple[Optional[Path], List[Path]]:
     """Locate local AuraSprout source directory and sibling AuraCore dependencies if present."""
     src_root = Path(explicit_source).resolve() if explicit_source else None
     if src_root is None:
@@ -186,7 +197,7 @@ def _detect_workspace_sources(explicit_source: Optional[Path] = None) -> Tuple[O
     sibling_deps: List[Path] = []
     if src_root is not None:
         parent_ws = src_root.parent
-        for dep_name in ("auragrid-api", "auraseed", "auragrid-py"):
+        for dep_name in ("auraseed",):
             dep_dir = parent_ws / dep_name
             if dep_dir.is_dir() and (dep_dir / "pyproject.toml").exists():
                 sibling_deps.append(dep_dir)
@@ -228,11 +239,14 @@ def install_standalone(
     is_win = platform.system().lower() == "windows"
     resolved_user_root = Path(user_root).resolve() if user_root else default_user_data_root()
     resolved_cell_root = Path(cell_root).resolve() if cell_root else resolved_user_root
-    target_dir = Path(dest_dir).resolve() if dest_dir else (resolved_user_root / "standalone").resolve()
+    target_dir = (
+        Path(dest_dir).resolve() if dest_dir else (resolved_user_root / "standalone").resolve()
+    )
 
     if target_dir.exists() and any(target_dir.iterdir()):
-        # Ensure cleanroom venv without stale site-packages
-        if not (target_dir / "pyvenv.cfg").exists():
+        # Recreate stale venv cleanly unless caller explicitly requested editable reuse
+        if not editable and (target_dir / "pyvenv.cfg").exists():
+            shutil.rmtree(target_dir, ignore_errors=True)
             target_dir.mkdir(parents=True, exist_ok=True)
     else:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -258,11 +272,22 @@ def install_standalone(
         raise FileNotFoundError(f"Standalone venv Python executable not found in {target_dir}")
 
     resolved_src, auto_deps = _detect_workspace_sources(source_dir)
-    install_deps = [Path(d).resolve() for d in dep_sources] if dep_sources is not None else auto_deps
+    install_deps = (
+        [Path(d).resolve() for d in dep_sources] if dep_sources is not None else auto_deps
+    )
 
     if wheelhouse_dir is not None:
         wh = Path(wheelhouse_dir).resolve()
-        cmd = [str(venv_py), "-m", "pip", "install", "--no-index", "--find-links", str(wh), "--no-build-isolation"]
+        cmd = [
+            str(venv_py),
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--find-links",
+            str(wh),
+            "--no-build-isolation",
+        ]
         if resolved_src and resolved_src.exists():
             cmd.extend([str(d) for d in install_deps])
             cmd.append("-e" if editable else "")
@@ -283,7 +308,9 @@ def install_standalone(
                 dep_cmd.append(str(dep))
             res = subprocess.run(dep_cmd, capture_output=True, text=True, shell=False, timeout=300)
             if res.returncode != 0:
-                raise RuntimeError(f"Failed installing dependency {dep}: {res.stderr or res.stdout}")
+                raise RuntimeError(
+                    f"Failed installing dependency {dep}: {res.stderr or res.stdout}"
+                )
 
         app_cmd = [str(venv_py), "-m", "pip", "install"]
         if resolved_src and resolved_src.exists():
@@ -295,7 +322,9 @@ def install_standalone(
             app_cmd.append("aurasprout")
         res = subprocess.run(app_cmd, capture_output=True, text=True, shell=False, timeout=300)
         if res.returncode != 0:
-            raise RuntimeError(f"Failed installing aurasprout standalone: {res.stderr or res.stdout}")
+            raise RuntimeError(
+                f"Failed installing aurasprout standalone: {res.stderr or res.stdout}"
+            )
 
     bin_dir = target_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -371,19 +400,31 @@ def install_standalone(
             pythonw_path=pythonw_exe,
         )
 
+    import sysconfig
+
+    purelib_rel = Path(sysconfig.get_path("purelib"))
     assets_dir = target_dir / "assets"
     sprout_ico_candidates: List[Optional[Path]] = [
         target_dir / "Lib" / "site-packages" / "aurasprout" / "ui" / "static" / "aurasprout.ico",
+        purelib_rel / "aurasprout" / "ui" / "static" / "aurasprout.ico",
         Path(__file__).resolve().parents[1] / "ui" / "static" / "aurasprout.ico",
         (resolved_src / "assets" / "aurasprout.ico") if resolved_src else None,
     ]
     sprout_icon = _stage_icon_asset(sprout_ico_candidates, assets_dir / "aurasprout.ico")
 
-    import auraseed as _auraseed_pkg
+    try:
+        import auraseed as _auraseed_pkg
+    except ImportError:
+        _auraseed_pkg = None  # type: ignore[assignment]
 
     seed_ico_candidates: List[Optional[Path]] = [
         target_dir / "Lib" / "site-packages" / "auraseed" / "assets" / "auraseed.ico",
-        Path(_auraseed_pkg.__file__).resolve().parent / "assets" / "auraseed.ico",
+        purelib_rel / "auraseed" / "assets" / "auraseed.ico",
+        (
+            Path(_auraseed_pkg.__file__).resolve().parent / "assets" / "auraseed.ico"
+            if _auraseed_pkg is not None and hasattr(_auraseed_pkg, "__file__")
+            else None
+        ),
     ]
     for dep in install_deps:
         if dep.name.lower() == "auraseed":
@@ -409,7 +450,7 @@ def install_standalone(
             working_dir=resolved_user_root,
             description="AuraSprout Application Catalog & Desktop Hub",
             icon_path=sprout_icon,
-            subfolder="AuraSeed",
+            subfolder="AuraSprout",
             start_menu_dir=start_menu_dir,
             refresh_cache=False,
         )
@@ -470,8 +511,12 @@ def install_standalone(
                     0,
                     winreg.KEY_READ | winreg.KEY_SET_VALUE,
                 ) as ek:
-                    winreg.SetValueEx(ek, "AURASPROUT_HOME", 0, winreg.REG_SZ, str(resolved_user_root))
-                    winreg.SetValueEx(ek, "AURASPROUT_STANDALONE_DIR", 0, winreg.REG_SZ, str(target_dir))
+                    winreg.SetValueEx(
+                        ek, "AURASPROUT_HOME", 0, winreg.REG_SZ, str(resolved_user_root)
+                    )
+                    winreg.SetValueEx(
+                        ek, "AURASPROUT_STANDALONE_DIR", 0, winreg.REG_SZ, str(target_dir)
+                    )
                     registered_env_vars.extend(["AURASPROUT_HOME", "AURASPROUT_STANDALONE_DIR"])
             except OSError:
                 pass
@@ -624,7 +669,11 @@ def uninstall_self(
     desktop_candidates = (
         [Path(desktop_dir).resolve()]
         if desktop_dir is not None
-        else [resolve_user_desktop_dir(), Path.home() / "Desktop", Path.home() / "OneDrive" / "Desktop"]
+        else [
+            resolve_user_desktop_dir(),
+            Path.home() / "Desktop",
+            Path.home() / "OneDrive" / "Desktop",
+        ]
     )
     for d_dir in desktop_candidates:
         for cand in (d_dir / "aurasprout.cmd", d_dir / "aurasprout-aurasprout.desktop"):
@@ -640,22 +689,23 @@ def uninstall_self(
         from auraseed.lifecycle import refresh_os_shell_cache, resolve_user_start_menu_dir
 
         sm_dir = resolve_user_start_menu_dir()
-        for sub in (sm_dir / "AuraSeed", sm_dir):
+        for sub in (sm_dir / "AuraSprout", sm_dir / "AuraSeed", sm_dir):
             if not sub.exists():
                 continue
-            for name in ("AuraSprout", "aurasprout", "AuraSeed", "auraseed"):
+            for name in ("AuraSprout", "aurasprout"):
                 for ext in (".lnk", ".cmd", ".desktop", ".command"):
                     cand = sub / f"{name}{ext}"
                     if cand.exists():
                         cand.unlink()
                         if str(cand) not in removed_paths:
                             removed_paths.append(str(cand))
-        seed_folder = sm_dir / "AuraSeed"
-        if seed_folder.exists() and seed_folder.is_dir() and not any(seed_folder.iterdir()):
-            seed_folder.rmdir()
+        for folder_name in ("AuraSprout", "AuraSeed"):
+            sm_folder = sm_dir / folder_name
+            if sm_folder.exists() and sm_folder.is_dir() and not any(sm_folder.iterdir()):
+                sm_folder.rmdir()
         refresh_os_shell_cache(sm_dir)
-    except Exception:
-        pass
+    except OSError as exc:
+        _LOG.debug("Failed while cleaning Start Menu shortcuts: %s", exc)
 
     cfg_dir = Path(config_dir).resolve() if config_dir else (Path.home() / ".config" / "aurasprout")
     if cfg_dir.exists():
@@ -681,16 +731,31 @@ def uninstall_self(
         )
         cleaned_env_vars.extend(vars_del)
 
-    # 4. Remove standalone directories & data roots
+    # 4. Remove standalone directories & data roots (preserving apps/ when remove_apps=False!)
     cur_py_norm = _norm_path_str(Path(sys.executable))
     targets: List[Path] = []
     seen_norms = set()
-    for p in [*install_dirs, resolved_user_root, resolved_cell_root / ".sprout"]:
+    root_children_to_clean: List[Path] = (
+        [resolved_user_root]
+        if remove_apps
+        else [
+            p
+            for p in (resolved_user_root.iterdir() if resolved_user_root.exists() else [])
+            if p.name.lower() != "apps"
+        ]
+    )
+    for p in [*install_dirs, *root_children_to_clean, resolved_cell_root / ".sprout"]:
         rp = Path(p).resolve()
         n = _norm_path_str(rp)
         if n not in seen_norms:
             seen_norms.add(n)
             targets.append(rp)
+
+    # Detach any leftover active junctions inside user_root/apps before rmtree
+    apps_parent = resolved_user_root / "apps"
+    if remove_apps and apps_parent.is_dir():
+        for app_dir in apps_parent.iterdir():
+            SproutInstallerEngine._detach_link_or_junction(app_dir / "active")
 
     deferred_dirs: List[Path] = []
     for target in targets:
@@ -716,7 +781,9 @@ def uninstall_self(
         )
         kwargs: Dict[str, Any] = {"shell": False}
         if is_win:
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "DETACHED_PROCESS", 0)
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(
+                subprocess, "DETACHED_PROCESS", 0
+            )
         subprocess.Popen([base_py_for_deferred, "-c", script], **kwargs)
         removed_paths.extend(str(d) for d in deferred_dirs)
 

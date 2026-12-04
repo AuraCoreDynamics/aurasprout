@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from aurasprout import __version__
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.coordination.batches import CollaborativeBatchCoordinator
 from aurasprout.coordination.leases import VolunteerLeaseManager
@@ -32,17 +33,25 @@ from aurasprout.storage.cell_state import (
 )
 from aurasprout.storage.events import SqliteEventStore
 
+import re
+
 _LOG = logging.getLogger(__name__)
+_MAX_IPC_BODY_BYTES = 128 * 1024 * 1024
+_LOOPBACK_HOST_RE = re.compile(
+    r"^(?:\[::1\]|localhost|127\.0\.0\.1|::1)(?::\d{1,5})?$", re.IGNORECASE
+)
 
 
 def _is_loopback_host_header(host_header: Optional[str]) -> bool:
     if not host_header:
         return True
-    raw = host_header.strip().lower()
-    if raw.startswith("[::1]"):
-        return True
-    host_only = raw.split(":", 1)[0]
-    return host_only in ("127.0.0.1", "localhost", "::1")
+    raw = host_header.strip()
+    return bool(raw and _LOOPBACK_HOST_RE.match(raw))
+
+
+def _sanitize_node_id(raw: Optional[str], fallback: str = "sprout-node") -> str:
+    candidate = re.sub(r"[^a-zA-Z0-9_.-]+", "-", (raw or "").strip()).strip("-.")
+    return candidate or fallback
 
 
 def _parse_bool(raw: Optional[str], default: bool = False) -> bool:
@@ -63,8 +72,12 @@ class IpcBridgeState:
         bind_host: str = "localhost",
     ) -> None:
         self.paths = paths or SproutPaths()
-        self.ipc_token = ipc_token or os.environ.get("AURAGRID_IPC_TOKEN") or secrets.token_urlsafe(32)
-        self.node_id = node_id or os.environ.get("AURAGRID_NODE_ID") or socket.gethostname() or "sprout-node"
+        self.ipc_token = (
+            ipc_token or os.environ.get("AURAGRID_IPC_TOKEN") or secrets.token_urlsafe(32)
+        )
+        self.node_id = _sanitize_node_id(
+            node_id or os.environ.get("AURAGRID_NODE_ID") or socket.gethostname()
+        )
         self.host_name = socket.gethostname() or "localhost"
         self.bind_host = bind_host
         self.mode_resolver = mode_resolver
@@ -119,7 +132,7 @@ class IpcBridgeState:
 
 
 class _IpcRequestHandler(BaseHTTPRequestHandler):
-    server_version = "AuraSproutIPC/4.3.0"
+    server_version = f"AuraSproutIPC/{__version__}"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -155,9 +168,15 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _read_body(self) -> bytes:
-        length = int(self.headers.get("Content-Length") or "0")
+        raw_len = self.headers.get("Content-Length") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError(f"Invalid Content-Length: {raw_len!r}") from exc
         if length <= 0:
             return b""
+        if length > _MAX_IPC_BODY_BYTES:
+            raise ValueError(f"IPC payload exceeds limit ({_MAX_IPC_BODY_BYTES} bytes)")
         return self.rfile.read(length)
 
     def _read_json(self) -> Dict[str, Any]:
@@ -171,20 +190,31 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
 
     def _check_security(self, path: str) -> bool:
         if not _is_loopback_host_header(self.headers.get("Host")):
-            self._send_json(403, {"error": "ForbiddenHost", "message": "Only loopback Host is permitted"})
+            self._send_json(
+                403, {"error": "ForbiddenHost", "message": "Only loopback Host is permitted"}
+            )
             return False
 
         # Reject Tier-3 browser Origin requests against Tier-2 IPC bridge
         if self.headers.get("Origin") is not None:
-            self._send_json(403, {"error": "BrowserOriginRejected", "message": "Tier 2 IPC rejects browser Origin"})
+            self._send_json(
+                403,
+                {"error": "BrowserOriginRejected", "message": "Tier 2 IPC rejects browser Origin"},
+            )
             return False
 
         if path in ("/health", "/api/health", "/ready"):
             return True
 
-        token = self.headers.get("X-AuraGrid-IPC-Token") or self.headers.get("X-AuraGrid-Ipc-Token") or ""
+        token = (
+            self.headers.get("X-AuraGrid-IPC-Token")
+            or self.headers.get("X-AuraGrid-Ipc-Token")
+            or ""
+        )
         if not hmac.compare_digest(token, self.bridge.ipc_token):
-            self._send_json(401, {"error": "Unauthorized", "message": "Missing or invalid X-AuraGrid-IPC-Token"})
+            self._send_json(
+                401, {"error": "Unauthorized", "message": "Missing or invalid X-AuraGrid-IPC-Token"}
+            )
             return False
         return True
 
@@ -239,7 +269,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
 
         # Health / readiness
         if method == "GET" and path in ("/health", "/api/health", "/ready"):
-            self._send_json(200, {"status": "Healthy", "nodeId": b.node_id, "version": "4.3.0"})
+            self._send_json(200, {"status": "Healthy", "nodeId": b.node_id, "version": __version__})
             return
 
         # Cell Config
@@ -250,7 +280,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, b.config_manager.get_metadata())
             return
         if path.startswith("/cell/config/"):
-            key = path[len("/cell/config/"):]
+            key = path[len("/cell/config/") :]
             if method == "GET":
                 found, val = b.config_manager.get(key)
                 if not found:
@@ -284,7 +314,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, b.presence_manager.membership_metadata())
             return
         if method == "GET" and path.startswith("/cell/members/"):
-            nid = path[len("/cell/members/"):]
+            nid = path[len("/cell/members/") :]
             member = b.presence_manager.get_member(nid)
             if member is None:
                 self._send_json(404, {"error": "NotFound", "message": f"Member {nid!r} not found"})
@@ -300,25 +330,31 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             self._send_json(
                 200,
-                b.governance_manager.evaluate("can-deploy", str(body.get("appId", "")), body.get("userId")),
+                b.governance_manager.evaluate(
+                    "can-deploy", str(body.get("appId", "")), body.get("userId")
+                ),
             )
             return
         if method == "POST" and path == "/cell/governance/can-remove":
             body = self._read_json()
             self._send_json(
                 200,
-                b.governance_manager.evaluate("can-remove", str(body.get("appId", "")), body.get("userId")),
+                b.governance_manager.evaluate(
+                    "can-remove", str(body.get("appId", "")), body.get("userId")
+                ),
             )
             return
         if method == "POST" and path == "/cell/governance/can-reconfigure":
             body = self._read_json()
             self._send_json(
                 200,
-                b.governance_manager.evaluate("can-reconfigure", str(body.get("resourceId", "")), body.get("userId")),
+                b.governance_manager.evaluate(
+                    "can-reconfigure", str(body.get("resourceId", "")), body.get("userId")
+                ),
             )
             return
         if method == "GET" and path.startswith("/cell/governance/roles/"):
-            uid = path[len("/cell/governance/roles/"):]
+            uid = path[len("/cell/governance/roles/") :]
             self._send_json(200, {"roles": b.governance_manager.get_roles(uid)})
             return
         if method == "GET" and path == "/cell/governance/audit":
@@ -335,7 +371,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"exists": b.event_store.topic_exists(topic_id)})
             return
         if path.startswith("/cell/events/markers/"):
-            rest = path[len("/cell/events/markers/"):]
+            rest = path[len("/cell/events/markers/") :]
             parts = rest.split("/", 1)
             if len(parts) != 2:
                 raise ValueError("Expected /cell/events/markers/{consumerId}/{topicId}")
@@ -354,7 +390,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
                 self._send_empty(204)
                 return
         if path.startswith("/cell/events/") and path.count("/") == 3:
-            topic_id = path[len("/cell/events/"):]
+            topic_id = path[len("/cell/events/") :]
             if method == "POST":
                 body = self._read_json()
                 evt = b.event_store.publish(
@@ -409,24 +445,28 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             self._send_empty(204)
             return
         if method == "GET" and path.startswith("/cell/lease/marker/"):
-            mas_id = path[len("/cell/lease/marker/"):]
+            mas_id = path[len("/cell/lease/marker/") :]
             self._send_json(200, {"marker": b.lease_manager.get_last_marker(mas_id)})
             return
         if method == "GET" and path.startswith("/cell/lease/") and path.count("/") == 3:
-            mas_id = path[len("/cell/lease/"):]
+            mas_id = path[len("/cell/lease/") :]
             lease = b.lease_manager.get_lease(mas_id, active_only=True)
             if lease is None:
-                self._send_json(404, {"error": "NotFound", "message": f"No active lease for {mas_id!r}"})
+                self._send_json(
+                    404, {"error": "NotFound", "message": f"No active lease for {mas_id!r}"}
+                )
                 return
             self._send_json(200, lease)
             return
 
         # Collaboration & Conflicts
         if method == "GET" and path.startswith("/cell/collaboration/status/"):
-            mas_id = path[len("/cell/collaboration/status/"):]
+            mas_id = path[len("/cell/collaboration/status/") :]
             lease = b.lease_manager.get_lease(mas_id, active_only=False)
             if lease is None:
-                self._send_json(404, {"error": "NotFound", "message": f"No status found for {mas_id!r}"})
+                self._send_json(
+                    404, {"error": "NotFound", "message": f"No status found for {mas_id!r}"}
+                )
                 return
             self._send_json(200, lease)
             return
@@ -508,35 +548,39 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, saved)
                 return
         if method == "GET" and path.startswith("/cell/registry/services/"):
-            svc_name = path[len("/cell/registry/services/"):]
+            svc_name = path[len("/cell/registry/services/") :]
             self._send_json(200, {"endpoints": b.registry_manager.discover(svc_name)})
             return
         if method == "POST" and path == "/cell/service-port":
             body = self._read_json()
             svc_name = str(body["serviceName"])
             port = int(body["port"])
+            grpc_port = body.get("grpcPort")
             with b._lock:
                 b.local_service_ports[svc_name] = body
             mode = b.resolve_mode(svc_name)
             if mode != "LocalOnly":
                 scheme = str(body.get("scheme") or "http")
-                b.registry_manager.register(
-                    {
-                        "serviceId": f"{svc_name}-{b.node_id}",
-                        "serviceName": svc_name,
-                        "nodeId": b.node_id,
-                        "endpointUrl": f"{scheme}://127.0.0.1:{port}",
-                        "capabilities": list(body.get("methods") or []),
-                        "metadata": {"mode": mode},
-                    }
-                )
+                reg_payload: Dict[str, Any] = {
+                    "serviceId": f"{svc_name}-{b.node_id}",
+                    "serviceName": svc_name,
+                    "nodeId": b.node_id,
+                    "endpointUrl": f"{scheme}://127.0.0.1:{port}",
+                    "capabilities": list(body.get("methods") or []),
+                    "metadata": {"mode": mode},
+                }
+                if grpc_port is not None:
+                    reg_payload["grpcEndpoint"] = f"http://127.0.0.1:{int(grpc_port)}"
+                b.registry_manager.register(reg_payload)
             self._send_json(200, {"registered": True, "serviceName": svc_name, "port": port})
             return
 
         # Shared Storage
         if path.startswith("/cell/storage/"):
             if b.chaos_storage_fault_enabled:
-                self._send_json(503, {"error": "ChaosStorageFault", "message": "Injected storage fault active"})
+                self._send_json(
+                    503, {"error": "ChaosStorageFault", "message": "Injected storage fault active"}
+                )
                 return
             if method == "GET" and path == "/cell/storage/read":
                 rel = query.get("path", [""])[0]
@@ -548,8 +592,26 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
                 return
             if method == "GET" and path == "/cell/storage/range":
                 rel = query.get("path", [""])[0]
-                off = int(query.get("offset", ["0"])[0])
-                cnt = int(query.get("count", ["0"])[0])
+                if "offset" not in query or "count" not in query:
+                    self._send_json(
+                        400,
+                        {
+                            "error": "BadRequest",
+                            "message": "Query parameters 'offset' and 'count' are required",
+                        },
+                    )
+                    return
+                off = int(query["offset"][0])
+                cnt = int(query["count"][0])
+                if off < 0 or cnt < 1:
+                    self._send_json(
+                        400,
+                        {
+                            "error": "BadRequest",
+                            "message": "'offset' must be >= 0 and 'count' must be >= 1",
+                        },
+                    )
+                    return
                 data = b.storage_manager.read_range(rel, off, cnt)
                 if data is None:
                     self._send_json(404, {"error": "NotFound", "path": rel})
@@ -599,18 +661,24 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"filed": True})
             return
         if method == "GET" and path == "/cell/chaos/status":
+            with b._lock:
+                gossip = b.chaos_gossip_suspended
+                storage = b.chaos_storage_fault_enabled
+                faults = dict(b.chaos_network_faults)
             self._send_json(
                 200,
                 {
-                    "gossipSuspended": b.chaos_gossip_suspended,
-                    "storageFaultEnabled": b.chaos_storage_fault_enabled,
-                    "faultedNodes": list(b.chaos_network_faults.keys()),
+                    "gossipSuspended": gossip,
+                    "storageFaultEnabled": storage,
+                    "faultedNodes": list(faults.keys()),
+                    "networkFaults": faults,
                 },
             )
             return
         if method == "POST" and path == "/cell/chaos/gossip":
             suspended = _parse_bool(query.get("suspended", ["false"])[0], default=False)
-            b.chaos_gossip_suspended = suspended
+            with b._lock:
+                b.chaos_gossip_suspended = suspended
             self._send_json(200, {"success": True, "suspended": suspended})
             return
         if method == "POST" and path == "/cell/chaos/network":
@@ -620,12 +688,16 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             code = int(code_raw) if code_raw else None
             lat = int(lat_raw) if lat_raw else None
             if nid:
-                b.chaos_network_faults[nid] = {"statusCode": code, "latencyMs": lat}
-            self._send_json(200, {"success": True, "nodeId": nid, "statusCode": code, "latencyMs": lat})
+                with b._lock:
+                    b.chaos_network_faults[nid] = {"statusCode": code, "latencyMs": lat}
+            self._send_json(
+                200, {"success": True, "nodeId": nid, "statusCode": code, "latencyMs": lat}
+            )
             return
         if method == "POST" and path == "/cell/chaos/storage":
             enabled = _parse_bool(query.get("enabled", ["false"])[0], default=False)
-            b.chaos_storage_fault_enabled = enabled
+            with b._lock:
+                b.chaos_storage_fault_enabled = enabled
             self._send_json(200, {"success": True, "enabled": enabled})
             return
 
@@ -665,7 +737,8 @@ class IpcBridgeServer:
 
     @property
     def base_url(self) -> str:
-        return f"http://{self.host}:{self.port}"
+        host_fmt = f"[{self.host}]" if ":" in self.host else self.host
+        return f"http://{host_fmt}:{self.port}"
 
     @property
     def ipc_token(self) -> str:

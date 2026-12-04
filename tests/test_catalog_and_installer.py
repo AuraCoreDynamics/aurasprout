@@ -117,7 +117,11 @@ def test_package_publish_verify_install_update_and_rollback(tmp_path: Path) -> N
     assert ver1.bundle_sha256 == sha1
     assert (catalog_mgr.catalog_dir / "index.html").exists()
     html = (catalog_mgr.catalog_dir / "index.html").read_text(encoding="utf-8")
-    assert "cdn." not in html.lower() and "unpkg" not in html.lower() and "jsdelivr" not in html.lower()
+    assert (
+        "cdn." not in html.lower()
+        and "unpkg" not in html.lower()
+        and "jsdelivr" not in html.lower()
+    )
 
     rec1 = engine.install_from_catalog(
         source=str(catalog_mgr.catalog_dir),
@@ -141,7 +145,9 @@ def test_package_publish_verify_install_update_and_rollback(tmp_path: Path) -> N
     src_v2 = _make_sample_app(tmp_path / "src_v2", version="2.0.0")
     apkg2, _, _ = SproutPackager(src_v2).package(tmp_path / "dist")
     catalog_mgr.publish_package(apkg2, channel="stable")
-    rec2 = engine.install_from_catalog(source=str(catalog_mgr.catalog_dir), app_id="geo-demo", version="2.0.0")
+    rec2 = engine.install_from_catalog(
+        source=str(catalog_mgr.catalog_dir), app_id="geo-demo", version="2.0.0"
+    )
     assert rec2.version == "2.0.0"
     assert "1.0.0" in rec2.previous_versions
     assert user_note.read_text(encoding="utf-8") == "preserve-me-across-upgrade-and-rollback"
@@ -159,14 +165,20 @@ def test_package_publish_verify_install_update_and_rollback(tmp_path: Path) -> N
     with open(bundle_in_cat, "ab") as handle:
         handle.write(b"tamper")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        catalog_mgr.download_verified_package(str(catalog_mgr.catalog_dir), "geo-demo", version="1.0.0")
+        catalog_mgr.download_verified_package(
+            str(catalog_mgr.catalog_dir), "geo-demo", version="1.0.0"
+        )
 
 
 def test_relink_apps_on_mvenv_merge(tmp_path: Path) -> None:
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
     mvenv_mgr = MvenvManager(tmp_path / "mvenvs")
-    mvenv_mgr.create_venv(MvenvCreateRequest(name="sprout-app-a", base_python=sys.executable, sovereign=False))
-    mvenv_mgr.create_venv(MvenvCreateRequest(name="sprout-app-b", base_python=sys.executable, sovereign=False))
+    mvenv_mgr.create_venv(
+        MvenvCreateRequest(name="sprout-app-a", base_python=sys.executable, sovereign=False)
+    )
+    mvenv_mgr.create_venv(
+        MvenvCreateRequest(name="sprout-app-b", base_python=sys.executable, sovereign=False)
+    )
 
     engine = SproutInstallerEngine(paths=paths, mvenv_manager=mvenv_mgr)
     src_a = _make_sample_app(tmp_path / "app_a", app_id="app-a", version="1.0.0")
@@ -186,7 +198,9 @@ def test_relink_apps_on_mvenv_merge(tmp_path: Path) -> None:
     assert updated_a.mvenv_name == "sprout-shared"
 
 
-def _build_local_wheel(wheelhouse: Path, pkg_name: str = "offline_hello", version: str = "0.1.0") -> Path:
+def _build_local_wheel(
+    wheelhouse: Path, pkg_name: str = "offline_hello", version: str = "0.1.0"
+) -> Path:
     """Create a minimal valid pure-Python .whl inside wheelhouse without network access."""
     import base64
     import hashlib
@@ -209,7 +223,9 @@ def _build_local_wheel(wheelhouse: Path, pkg_name: str = "offline_hello", versio
     with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for arc, data in files.items():
             zf.writestr(arc, data)
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+            digest = (
+                base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+            )
             records.append(f"{arc},sha256={digest},{len(data)}")
         records.append(f"{dist_info}/RECORD,,")
         zf.writestr(f"{dist_info}/RECORD", ("\n".join(records) + "\n").encode("utf-8"))
@@ -223,7 +239,9 @@ def test_offline_wheelhouse_installation_and_cli_smoke(
 
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
     mvenv_mgr = MvenvManager(tmp_path / "mvenvs")
-    mvenv_mgr.create_venv(MvenvCreateRequest(name="sprout-wheel-app", base_python=sys.executable, sovereign=False))
+    mvenv_mgr.create_venv(
+        MvenvCreateRequest(name="sprout-wheel-app", base_python=sys.executable, sovereign=False)
+    )
 
     wheelhouse = tmp_path / "wheelhouse"
     _build_local_wheel(wheelhouse)
@@ -262,13 +280,53 @@ def test_offline_wheelhouse_installation_and_cli_smoke(
     assert "OFFLINE_WHEEL_OK" in probe.stdout
 
     # CLI smoke checks across catalog, volunteer, conflicts
-    assert cli_main(["--cell-root", str(paths.cell_root), "--user-root", str(paths.user_root), "catalog", "list", "--installed", "--json"]) == 0
+    assert (
+        cli_main(
+            [
+                "--cell-root",
+                str(paths.cell_root),
+                "--user-root",
+                str(paths.user_root),
+                "catalog",
+                "list",
+                "--installed",
+                "--json",
+            ]
+        )
+        == 0
+    )
     assert "wheel-app" in capsys.readouterr().out
 
-    assert cli_main(["--cell-root", str(paths.cell_root), "--user-root", str(paths.user_root), "volunteer", "status", "--json"]) == 0
+    assert (
+        cli_main(
+            [
+                "--cell-root",
+                str(paths.cell_root),
+                "--user-root",
+                str(paths.user_root),
+                "volunteer",
+                "status",
+                "--json",
+            ]
+        )
+        == 0
+    )
     assert "wheel-svc" in capsys.readouterr().out
 
-    assert cli_main(["--cell-root", str(paths.cell_root), "--user-root", str(paths.user_root), "conflicts", "list", "--json"]) == 0
+    assert (
+        cli_main(
+            [
+                "--cell-root",
+                str(paths.cell_root),
+                "--user-root",
+                str(paths.user_root),
+                "conflicts",
+                "list",
+                "--json",
+            ]
+        )
+        == 0
+    )
     assert "conflicts" in capsys.readouterr().out
 
 
@@ -283,7 +341,9 @@ def test_desktop_hub_composes_auraseed_mvenv_panel(tmp_path: Path) -> None:
 
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
     mvenv_mgr = MvenvManager(tmp_path / "mvenvs")
-    mvenv_mgr.create_venv(MvenvCreateRequest(name="sprout-multi-gui", base_python=sys.executable, sovereign=False))
+    mvenv_mgr.create_venv(
+        MvenvCreateRequest(name="sprout-multi-gui", base_python=sys.executable, sovereign=False)
+    )
     app_src = _make_sample_app(tmp_path / "multi_gui_src", app_id="multi-gui", version="1.0.0")
     manifest_data = json.loads((app_src / "app.manifest.json").read_text(encoding="utf-8"))
     manifest_data["guiEntryPoints"] = [
@@ -300,7 +360,9 @@ def test_desktop_hub_composes_auraseed_mvenv_panel(tmp_path: Path) -> None:
             "description": "Secondary diagnostic console",
         },
     ]
-    (app_src / "app.manifest.json").write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+    (app_src / "app.manifest.json").write_text(
+        json.dumps(manifest_data, indent=2), encoding="utf-8"
+    )
 
     installer = SproutInstallerEngine(paths=paths, mvenv_manager=mvenv_mgr)
     installer.install_from_directory(app_src, sovereign=False)
@@ -313,7 +375,9 @@ def test_desktop_hub_composes_auraseed_mvenv_panel(tmp_path: Path) -> None:
 
     hub = None
     try:
-        hub = SproutDesktopHub(root=root, paths=paths, mvenv_manager=mvenv_mgr, installer_engine=installer)
+        hub = SproutDesktopHub(
+            root=root, paths=paths, mvenv_manager=mvenv_mgr, installer_engine=installer
+        )
         assert hub.mvenv_panel is not None
         assert hub.mvenv_panel.repoint_callback == hub.installer.relink_app_mvenv
         assert len(hub.sources_registry.list_sources()) >= 1
@@ -344,16 +408,22 @@ def test_desktop_hub_composes_auraseed_mvenv_panel(tmp_path: Path) -> None:
 def test_install_and_uninstall_registers_and_removes_skills(tmp_path: Path) -> None:
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
     mvenv_mgr = MvenvManager(tmp_path / "mvenvs")
-    mvenv_mgr.create_venv(MvenvCreateRequest(name="sprout-skill-app", base_python=sys.executable, sovereign=False))
+    mvenv_mgr.create_venv(
+        MvenvCreateRequest(name="sprout-skill-app", base_python=sys.executable, sovereign=False)
+    )
 
     app_src = _make_sample_app(tmp_path / "skill_app_src", app_id="skill-app", version="1.0.0")
     skill_dir = app_src / "skills" / "skill-app"
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("---\nname: skill-app\ndescription: Test skill\n---\n# Skill App\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: skill-app\ndescription: Test skill\n---\n# Skill App\n", encoding="utf-8"
+    )
 
     manifest_data = json.loads((app_src / "app.manifest.json").read_text(encoding="utf-8"))
     manifest_data["distribution"]["skills"] = ["skills/skill-app"]
-    (app_src / "app.manifest.json").write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+    (app_src / "app.manifest.json").write_text(
+        json.dumps(manifest_data, indent=2), encoding="utf-8"
+    )
 
     skills_dest = tmp_path / "user_agents" / "skills"
     engine = SproutInstallerEngine(paths=paths, mvenv_manager=mvenv_mgr)
@@ -365,5 +435,3 @@ def test_install_and_uninstall_registers_and_removes_skills(tmp_path: Path) -> N
 
     assert engine.uninstall_app("skill-app", remove_mvenv=True) is True
     assert not (skills_dest / "skill-app").exists()
-
-

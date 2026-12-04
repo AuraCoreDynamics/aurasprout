@@ -1,0 +1,4 @@
+include README.md LICENSE app.manifest.json pyproject.toml
+recursive-include assets *
+recursive-include skills *.md
+recursive-include tests *.py *.json

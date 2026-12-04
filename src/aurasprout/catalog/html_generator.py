@@ -30,7 +30,11 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
         sha_short = f"{sha_str[:16]}..." if sha_str else "none"
         letter = html.escape((app.display_name or app.app_id)[:1].upper() or "A")
         bundle_url = html.escape(
-            (v_info.bundle_url if v_info and v_info.bundle_url else f"apps/{app_id_esc}/{app_id_esc}-{v_str}.apkg")
+            (
+                v_info.bundle_url
+                if v_info and v_info.bundle_url
+                else f"apps/{app_id_esc}/{app_id_esc}-{v_str}.apkg"
+            )
         )
         ver_options = "".join(
             f'<option value="{html.escape(ver_k)}">v{html.escape(ver_k)} ({html.escape(ver_obj.channel)})</option>'
@@ -49,6 +53,13 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
                 f'<a href="{r_esc}" target="_blank" rel="noopener noreferrer" class="ext-link" title="Source / Git Repository">&#128187; Source</a>'
             )
         ext_links_html = f'<div class="ext-links">{" ".join(ext_links)}</div>' if ext_links else ""
+
+        cat_base_esc = html.escape(catalog_url.rstrip("/")) if catalog_url else "."
+        sha_js = html.escape(json.dumps(v_info.bundle_sha256 if v_info else ""), quote=True)
+        app_id_js = html.escape(json.dumps(app.app_id), quote=True)
+        ver_js = html.escape(
+            json.dumps(v_info.version if v_info else app.latest_version), quote=True
+        )
 
         cards_html.append(
             f"""
@@ -74,15 +85,23 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
             <div class="checksum-bar" title="SHA-256: {sha_str}">
               <span>SHA-256:</span>
               <span class="checksum-hash">{sha_short}</span>
-              <button class="copy-btn" type="button" onclick="copyText('{sha_str}', this)">Copy</button>
+              <button class="copy-btn" type="button" onclick="copyText({
+                sha_js
+            }, this)">Copy</button>
             </div>
-            {f'''<div style="margin: 0.4rem 0;">
-              <a href="{catalog_url.rstrip('/') if catalog_url else '.'}/installers/aurasprout-{v_str}-installer.zip" class="btn-native-installer" download>
+            {
+                f'''<div style="margin: 0.4rem 0;">
+              <a href="{cat_base_esc}/installers/aurasprout-{v_str}-installer.zip" class="btn-native-installer" download>
                 &#11015; Download Native Installer (.zip)
               </a>
-            </div>''' if app.app_id == 'aurasprout' else ''}
+            </div>'''
+                if app.app_id == "aurasprout"
+                else ""
+            }
             <div class="buttons-row">
-              <button class="btn-install" type="button" onclick="openInstallModal('{app_id_esc}', '{v_str}')">
+              <button class="btn-install" type="button" onclick="openInstallModalFromCard(this, {
+                app_id_js
+            }, {ver_js})">
                 Install CLI Command
               </button>
               <a href="{bundle_url}" class="btn-download" download>Download .apkg</a>
@@ -91,9 +110,12 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
         </div>"""
         )
 
-    tag_buttons = '<button class="tag-btn active" type="button" data-tag="all">All</button>\n' + "\n".join(
-        f'<button class="tag-btn" type="button" data-tag="{html.escape(t)}">{html.escape(t)}</button>'
-        for t in all_tags
+    tag_buttons = (
+        '<button class="tag-btn active" type="button" data-tag="all">All</button>\n'
+        + "\n".join(
+            f'<button class="tag-btn" type="button" data-tag="{html.escape(t)}">{html.escape(t)}</button>'
+            for t in all_tags
+        )
     )
     manifest_json_escaped = json.dumps(manifest.to_dict()).replace("</script>", "<\\/script>")
     rendered_cards = "\n".join(cards_html) or "<p class='empty'>No applications published yet.</p>"
@@ -241,6 +263,12 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
       btn.textContent = "Copied";
       setTimeout(() => {{ btn.textContent = orig; }}, 1200);
     }}
+    function openInstallModalFromCard(btn, appId, fallbackVersion) {{
+      const card = btn ? btn.closest(".app-card") : null;
+      const sel = card ? card.querySelector(".ver-select") : null;
+      const ver = (sel && sel.value) ? sel.value : fallbackVersion;
+      openInstallModal(appId, ver);
+    }}
     function openInstallModal(appId, version) {{
       document.getElementById("modal-app-title").textContent = "Install " + appId + " v" + version;
       document.getElementById("modal-code").textContent =
@@ -256,4 +284,3 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
 </body>
 </html>
 """
-

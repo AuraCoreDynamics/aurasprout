@@ -14,7 +14,10 @@ from aurasprout.catalog.remote_sync import (
 
 def test_parse_credentials_file(tmp_path: Path) -> None:
     creds_txt = tmp_path / "creds.txt"
-    creds_txt.write_text("username: taytortoter\npassword: secretPassword!\nhost: example.com\nport: 2222\n", encoding="utf-8")
+    creds_txt.write_text(
+        "username: taytortoter\npassword: secretPassword!\nhost: example.com\nport: 2222\n",
+        encoding="utf-8",
+    )
     parsed = parse_credentials_file(creds_txt)
     assert parsed["username"] == "taytortoter"
     assert parsed["password"] == "secretPassword!"

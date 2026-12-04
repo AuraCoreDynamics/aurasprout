@@ -32,7 +32,9 @@ class InstalledServiceState:
             mode=str(data.get("mode") or "LocalOnly"),
             runtime=str(data.get("runtime") or "Python"),
             display_name=data.get("displayName") or data.get("display_name"),
-            volunteer_enabled=bool(data.get("volunteerEnabled", data.get("volunteer_enabled", False))),
+            volunteer_enabled=bool(
+                data.get("volunteerEnabled", data.get("volunteer_enabled", False))
+            ),
             state=str(data.get("state") or "Installed"),
         )
 
@@ -82,7 +84,9 @@ class InstalledAppRecord:
             port=int(data.get("port") or 8000),
             services=[InstalledServiceState.from_dict(s) for s in (data.get("services") or [])],
             launchers=dict(data.get("launchers") or {}),
-            registered_skills=list(data.get("registeredSkills") or data.get("registered_skills") or []),
+            registered_skills=list(
+                data.get("registeredSkills") or data.get("registered_skills") or []
+            ),
             previous_versions=list(data.get("previousVersions") or []),
             installed_at=str(data.get("installedAt") or data.get("installed_at") or _now_utc_iso()),
             updated_at=str(data.get("updatedAt") or data.get("updated_at") or _now_utc_iso()),
@@ -92,7 +96,7 @@ class InstalledAppRecord:
         )
 
     def to_summary_dict(self) -> Dict[str, Any]:
-        """Serialize strictly matching `aurasprout-management.openapi.json#/components/schemas/InstalledAppSummary`."""
+        """Serialize strictly matching `aurasprout/openapi.json#/components/schemas/InstalledAppSummary`."""
         d = {
             "appId": self.app_id,
             "name": self.name,
@@ -220,7 +224,11 @@ class InstalledAppsRegistry:
         payload = {
             "appId": app_id,
             "activeVersion": version,
-            "versionDir": str(validate_within_root(root, Path("versions") / validate_identifier(version, "version"))),
+            "versionDir": str(
+                validate_within_root(
+                    root, Path("versions") / validate_identifier(version, "version")
+                )
+            ),
             "appDataDir": str(validate_within_root(root, "app_data")),
             "activeDir": str(root / "active"),
             "previousVersions": list(previous_versions or []),
@@ -243,4 +251,3 @@ class InstalledAppsRegistry:
         if not ptr.exists():
             return None
         return json.loads(ptr.read_text(encoding="utf-8"))
-

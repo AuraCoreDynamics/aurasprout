@@ -24,7 +24,9 @@ def test_sprout_mutex_mutual_exclusion_and_stale_reclaim_race(tmp_path: Path) ->
         del idx
         with SproutMutex(lock_dir, timeout_seconds=5.0):
             shared_counter["active"] += 1
-            shared_counter["max_active"] = max(shared_counter["max_active"], shared_counter["active"])
+            shared_counter["max_active"] = max(
+                shared_counter["max_active"], shared_counter["active"]
+            )
             cur = shared_counter["value"]
             time.sleep(0.01)
             shared_counter["value"] = cur + 1
@@ -68,8 +70,12 @@ def test_sprout_mutex_mutual_exclusion_and_stale_reclaim_race(tmp_path: Path) ->
 
 def test_lease_monotonicity_localonly_isolation_and_all_resolutions(tmp_path: Path) -> None:
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
-    mgr_a = VolunteerLeaseManager(paths=paths, node_id="node-a", user="alice", default_ttl_seconds=30.0)
-    mgr_b = VolunteerLeaseManager(paths=paths, node_id="node-b", user="bob", default_ttl_seconds=30.0)
+    mgr_a = VolunteerLeaseManager(
+        paths=paths, node_id="node-a", user="alice", default_ttl_seconds=30.0
+    )
+    mgr_b = VolunteerLeaseManager(
+        paths=paths, node_id="node-b", user="bob", default_ttl_seconds=30.0
+    )
 
     # LocalOnly NEVER writes .sprout/leases or .sprout/nodes
     local_res = mgr_a.try_acquire_lease("svc-local", mode="LocalOnly")
@@ -116,7 +122,9 @@ def test_lease_monotonicity_localonly_isolation_and_all_resolutions(tmp_path: Pa
     assert c2 is not None
     kept = mgr_b.resolve_conflict(c2["conflictId"], "KeepLocalAndStageMerge")
     assert kept["state"] in ("Released", "Active")
-    assert (paths.staging_dir / "svc-single" / f"manual-merge-{c2['conflictId']}" / "work.bin").exists()
+    assert (
+        paths.staging_dir / "svc-single" / f"manual-merge-{c2['conflictId']}" / "work.bin"
+    ).exists()
 
     # Test DiscardLocalAndSync clears stage dir
     stage_file2 = paths.fenced_staging_dir("svc-single", 99) / "temp.bin"
@@ -166,3 +174,19 @@ def test_collaborative_batches_and_fenced_staging(tmp_path: Path) -> None:
     reclaimed = coord.claim_batch("dist-svc", ["tile-9"], node_id="worker-2", ttl_seconds=30.0)
     assert reclaimed["claimedByNodeId"] == "worker-2"
 
+
+def test_mutex_multi_instance_sequential_and_schema_valid_unheld_renew(tmp_path: Path) -> None:
+    lock_dir = tmp_path / "locks" / "shared.lock"
+    m1 = SproutMutex(lock_dir, timeout_seconds=1.0)
+    m2 = SproutMutex(lock_dir, timeout_seconds=1.0)
+    with m1:
+        assert lock_dir.is_dir()
+    m1.release()  # idempotent extra release must not raise
+    with m2:
+        assert lock_dir.is_dir()
+
+    paths = SproutPaths(cell_root=tmp_path / "cell2", user_root=tmp_path / "user2")
+    mgr = VolunteerLeaseManager(paths=paths, node_id="node-check")
+    res = mgr.renew_lease("unheld-mas", fencing_token=3)
+    assert res["extended"] is False
+    assert res["conflict"]["remoteFencingToken"] >= 1

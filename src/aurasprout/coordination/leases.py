@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import re
 import shutil
 import socket
 import uuid
@@ -42,8 +43,13 @@ def _parse_iso(raw: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _sanitize_node_id(raw: Optional[str], fallback: str = "local-node") -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_.-]+", "-", (raw or "").strip()).strip("-.")
+    return cleaned or fallback
+
+
 def _default_node_id() -> str:
-    return os.environ.get("AURAGRID_NODE_ID") or socket.gethostname() or "local-node"
+    return _sanitize_node_id(os.environ.get("AURAGRID_NODE_ID") or socket.gethostname())
 
 
 def _default_user() -> str:
@@ -180,9 +186,10 @@ class VolunteerLeaseManager:
             existing = self._read_lease_unlocked(safe_mas)
             now = _utc_now()
             if existing is not None:
-                active = existing.get("state") not in ("Released", "Stale") and not self._is_lease_expired(
-                    existing, now=now
-                )
+                active = existing.get("state") not in (
+                    "Released",
+                    "Stale",
+                ) and not self._is_lease_expired(existing, now=now)
                 if active and existing.get("holderNodeId") != caller_node:
                     return {
                         "acquired": False,
@@ -261,15 +268,17 @@ class VolunteerLeaseManager:
                     local_token=token_int,
                     remote_node_id="none",
                     remote_user="system",
-                    remote_token=0,
+                    remote_token=max(1, token_int),
                     uncommitted_count=1,
                 )
                 return {"extended": False, "conflict": conflict}
 
             active_token = int(existing.get("fencingToken") or 0)
             active_holder = str(existing.get("holderNodeId") or "")
-            if token_int != active_token or existing.get("state") == "Released" or (
-                node_id is not None and active_holder != caller_node
+            if (
+                token_int != active_token
+                or existing.get("state") == "Released"
+                or (node_id is not None and active_holder != caller_node)
             ):
                 conflict = self._emit_conflict(
                     mas_id=safe_mas,
@@ -277,11 +286,14 @@ class VolunteerLeaseManager:
                     local_token=token_int,
                     remote_node_id=active_holder,
                     remote_user=str(existing.get("holderUser") or ""),
-                    remote_token=active_token,
+                    remote_token=max(1, active_token),
                     uncommitted_count=1,
                 )
-                existing["state"] = "ConflictPending"
-                _atomic_write_json(self.paths.lease_file(safe_mas), existing)
+                # Only mark ConflictPending if active holder itself is in conflict or expired;
+                # do not let a stale runner corrupt a valid higher-token holder's Active lease.
+                if token_int >= active_token or self._is_lease_expired(existing):
+                    existing["state"] = "ConflictPending"
+                    _atomic_write_json(self.paths.lease_file(safe_mas), existing)
                 return {"extended": False, "conflict": conflict}
 
             now = _utc_now()
@@ -421,7 +433,17 @@ class VolunteerLeaseManager:
                     claim = json.loads(path.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
                     continue
-                if claim.get("status") in ("Claimed", "Staged") and int(claim.get("fencingToken") or 0) == token_int:
+                if (
+                    claim.get("status") in ("Claimed", "Staged")
+                    and int(claim.get("fencingToken") or 0) == token_int
+                ):
+                    exp_raw = claim.get("expiresAtUtc")
+                    if exp_raw:
+                        try:
+                            if datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00")) <= now:
+                                continue
+                        except ValueError:
+                            continue
                     return True
         return False
 
@@ -557,7 +579,9 @@ class VolunteerLeaseManager:
             # YieldToPeer
             conflict_path.unlink(missing_ok=True)
             if existing is not None:
-                existing["state"] = "Active" if not self._is_lease_expired(existing, now=now) else "Standby"
+                existing["state"] = (
+                    "Active" if not self._is_lease_expired(existing, now=now) else "Standby"
+                )
                 _atomic_write_json(self.paths.lease_file(mas_id), existing)
                 return existing
             return {
@@ -574,4 +598,3 @@ class VolunteerLeaseManager:
                 "volunteerEnabled": False,
                 "state": "Standby",
             }
-

@@ -8,7 +8,14 @@ from pathlib import Path
 
 import httpx
 import pytest
-from auragrid import CollaborationClient, ConflictError, IpcClient, IpcOptions, LeaseClient, StorageClient
+from auragrid import (
+    CollaborationClient,
+    ConflictError,
+    IpcClient,
+    IpcOptions,
+    LeaseClient,
+    StorageClient,
+)
 
 from aurasprout.catalog.crypto import extract_archive_safely
 from aurasprout.catalog.models import AppManifest
@@ -57,7 +64,10 @@ def test_adversarial_tier2_ipc_and_tier3_ui_security_boundaries(tmp_path: Path) 
             # Missing token -> 401
             assert client.get("/cell/config").status_code == 401
             # Wrong token -> 401
-            assert client.get("/cell/config", headers={"X-AuraGrid-IPC-Token": "bad"}).status_code == 401
+            assert (
+                client.get("/cell/config", headers={"X-AuraGrid-IPC-Token": "bad"}).status_code
+                == 401
+            )
             # Browser Origin rejected on Tier 2 IPC -> 403
             resp_origin = client.get(
                 "/cell/config",
@@ -124,4 +134,3 @@ def test_adversarial_split_brain_fencing_and_smb_wal_absence(tmp_path: Path) -> 
             assert pragmas["journal_mode"] == "TRUNCATE"
             assert not list(paths.events_dir.glob("*-wal"))
             assert not list(paths.events_dir.glob("*-shm"))
-

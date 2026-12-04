@@ -9,6 +9,7 @@ Mirrors the exact checks performed by the GitHub Actions CI workflow:
   4. Twine validation (twine check dist/*)
 """
 
+import shutil
 import sys
 import subprocess
 from pathlib import Path
@@ -30,17 +31,25 @@ def run_step(name: str, cmd: list[str]) -> bool:
 
 
 def main() -> int:
+    dist_dir = REPO_ROOT / "dist"
+    if dist_dir.exists():
+        shutil.rmtree(dist_dir)
+
     steps = [
         ("Linting (Ruff)", [sys.executable, "-m", "ruff", "check", "."]),
         ("Unit Tests (Pytest)", [sys.executable, "-m", "pytest", "tests/", "-v"]),
         ("Package Build", [sys.executable, "-m", "build"]),
-        ("Package Validation (Twine)", [sys.executable, "-m", "twine", "check", "dist/*"]),
     ]
 
     for name, cmd in steps:
         if not run_step(name, cmd):
             print("\n❌ CI pre-push verification failed. Fix errors above before pushing.")
             return 1
+
+    dist_files = [str(p) for p in sorted(dist_dir.glob("*")) if p.is_file()]
+    if not dist_files or not run_step("Package Validation (Twine)", [sys.executable, "-m", "twine", "check", *dist_files]):
+        print("\n❌ CI pre-push verification failed. Fix errors above before pushing.")
+        return 1
 
     print("\n✅ All CI checks passed successfully! Ready for push.")
     return 0

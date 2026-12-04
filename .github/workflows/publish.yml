@@ -6,8 +6,26 @@ on:
   workflow_dispatch:
 
 jobs:
+  verify:
+    name: Test & CVE Gate
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install and verify
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+        pytest tests/ -v
+        pip-audit --strict
+
   build:
     name: Build distribution 📦
+    needs:
+    - verify
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4

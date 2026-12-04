@@ -65,9 +65,7 @@ class SproutCatalogManager:
     ) -> None:
         resolved_paths = paths or SproutPaths()
         self.catalog_dir = (
-            Path(catalog_dir).resolve()
-            if catalog_dir is not None
-            else resolved_paths.catalog_dir
+            Path(catalog_dir).resolve() if catalog_dir is not None else resolved_paths.catalog_dir
         )
         self.catalog_dir.mkdir(parents=True, exist_ok=True)
         self.apps_dir = self.catalog_dir / "apps"
@@ -87,7 +85,9 @@ class SproutCatalogManager:
                     loaded.base_url = self.base_url
                 return loaded
             except (OSError, json.JSONDecodeError, ValueError) as exc:
-                _LOG.warning("Initializing fresh catalog after unreadable %s: %s", self.catalog_file, exc)
+                _LOG.warning(
+                    "Initializing fresh catalog after unreadable %s: %s", self.catalog_file, exc
+                )
         return CatalogManifest(base_url=self.base_url)
 
     def save(self, build_html: bool = True) -> None:
@@ -149,7 +149,18 @@ class SproutCatalogManager:
         if isinstance(package_source, bytes):
             if not package_source:
                 raise ValueError("Empty package bytes payload")
-            temp_archive = Path(tempfile.mkdtemp(prefix="aurasprout_upload_")) / (filename or "package.apkg")
+            safe_filename = Path(str(filename or "package.apkg")).name.strip()
+            if (
+                not safe_filename
+                or safe_filename in {".", ".."}
+                or "\x00" in safe_filename
+                or "/" in safe_filename
+                or "\\" in safe_filename
+            ):
+                safe_filename = "package.apkg"
+            temp_archive = validate_within_root(
+                Path(tempfile.mkdtemp(prefix="aurasprout_upload_")), safe_filename
+            )
             temp_archive.write_bytes(package_source)
             src_path = temp_archive
         else:
@@ -185,7 +196,9 @@ class SproutCatalogManager:
             manifest.to_file(validate_within_root(ch_dir, f"{app_id}.manifest.json"))
             manifest.to_file(validate_within_root(dest_app_dir, f"{app_id}-{ver}.manifest.json"))
 
-            manifest_sha256 = compute_sha256(validate_within_root(dest_app_dir, f"{app_id}-{ver}.manifest.json"))
+            manifest_sha256 = compute_sha256(
+                validate_within_root(dest_app_dir, f"{app_id}-{ver}.manifest.json")
+            )
             combined_tags = list(dict.fromkeys([*(tags or []), *manifest.distribution.tags]))
 
             rel_bundle_url = f"apps/{app_id}/{bundle_filename}"
@@ -238,7 +251,9 @@ class SproutCatalogManager:
             if channel and not any(v.channel == channel for v in app.versions.values()):
                 continue
             if q:
-                haystack = " ".join([app.app_id, app.name, app.display_name, app.description, *app.tags]).lower()
+                haystack = " ".join(
+                    [app.app_id, app.name, app.display_name, app.description, *app.tags]
+                ).lower()
                 if q not in haystack:
                     continue
             results.append(app)
@@ -272,7 +287,9 @@ class SproutCatalogManager:
         if app_dir.exists():
             shutil.rmtree(app_dir, ignore_errors=True)
         for ch in RELEASE_CHANNELS:
-            ch_manifest = validate_within_root(self.channels_dir, Path(ch) / f"{safe_id}.manifest.json")
+            ch_manifest = validate_within_root(
+                self.channels_dir, Path(ch) / f"{safe_id}.manifest.json"
+            )
             if ch_manifest.exists():
                 ch_manifest.unlink()
         self.save()
@@ -316,16 +333,24 @@ class SproutCatalogManager:
         if not v_entry:
             raise KeyError(f"No matching version/channel for {app_id!r} in catalog")
 
-        target_dir = Path(dest_dir).resolve() if dest_dir else Path(tempfile.mkdtemp(prefix="aurasprout_dl_"))
+        target_dir = (
+            Path(dest_dir).resolve()
+            if dest_dir
+            else Path(tempfile.mkdtemp(prefix="aurasprout_dl_"))
+        )
         target_dir.mkdir(parents=True, exist_ok=True)
         out_file = validate_within_root(target_dir, Path(v_entry.bundle_filename).name)
 
         bundle_loc = v_entry.bundle_url or f"apps/{app_id}/{v_entry.bundle_filename}"
-        if bundle_loc.startswith(("http://", "https://")) or source.startswith(("http://", "https://")):
+        if bundle_loc.startswith(("http://", "https://")) or source.startswith(
+            ("http://", "https://")
+        ):
             dl_url = (
                 bundle_loc
                 if bundle_loc.startswith(("http://", "https://"))
-                else urllib.parse.urljoin((manifest.base_url or source).rstrip("/") + "/", bundle_loc)
+                else urllib.parse.urljoin(
+                    (manifest.base_url or source).rstrip("/") + "/", bundle_loc
+                )
             )
             with httpx.Client(timeout=self.timeout) as client:
                 with client.stream("GET", dl_url) as resp:
@@ -339,7 +364,9 @@ class SproutCatalogManager:
                 src_root = src_root.parent
             src_bundle = validate_within_root(src_root, bundle_loc)
             if not src_bundle.exists():
-                src_bundle = validate_within_root(src_root, Path("apps") / app_id / v_entry.bundle_filename)
+                src_bundle = validate_within_root(
+                    src_root, Path("apps") / app_id / v_entry.bundle_filename
+                )
             if not src_bundle.exists():
                 raise FileNotFoundError(f"Bundle not found in catalog: {src_bundle}")
             shutil.copy2(src_bundle, out_file)
@@ -421,4 +448,3 @@ class SproutCatalogManager:
         finally:
             if temp_dir is not None:
                 shutil.rmtree(temp_dir, ignore_errors=True)
-

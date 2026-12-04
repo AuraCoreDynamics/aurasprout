@@ -35,8 +35,16 @@ def _resolve_launcher_parts(python_exe: Path, cmd_rendered: str) -> tuple[str, s
         return str(python_exe), ""
 
     first = tokens[0]
-    first_unquoted = first[1:-1] if len(first) >= 2 and first[0] == first[-1] and first[0] in ('"', "'") else first
-    rest = " ".join(tokens[1:]) if platform.system().lower() == "windows" else " ".join(shlex.quote(t) for t in tokens[1:])
+    first_unquoted = (
+        first[1:-1]
+        if len(first) >= 2 and first[0] == first[-1] and first[0] in ('"', "'")
+        else first
+    )
+    rest = (
+        " ".join(tokens[1:])
+        if platform.system().lower() == "windows"
+        else " ".join(shlex.quote(t) for t in tokens[1:])
+    )
     if Path(first_unquoted).name.lower() in ("python", "python3", "python.exe"):
         return str(python_exe), rest
     if first_unquoted.lower().endswith(".py"):
@@ -266,11 +274,14 @@ def generate_launchers(
             launchers["pythonw"] = str(pythonw_exe)
     else:
         sh_path = target_dir / f"run-{safe_id}.sh"
-        sh_tokens = " ".join(shlex.quote(tok) for tok in cmd_rendered.split()) if exec_args == f"-m {cmd_rendered.strip()}" else exec_args
+        if exec_args == f"-m {cmd_rendered.strip()}":
+            sh_tokens = "-m " + " ".join(shlex.quote(tok) for tok in cmd_rendered.split())
+        else:
+            sh_tokens = exec_args
         sh_suffix = f" {sh_tokens}" if sh_tokens else ""
         sh_content = (
             "#!/bin/sh\n"
-            f'export VIRTUAL_ENV={shlex.quote(venv_root_str)}\n'
+            f"export VIRTUAL_ENV={shlex.quote(venv_root_str)}\n"
             f'export PATH={shlex.quote(str(Path(py_str).parent))}:"$PATH"\n'
             f'exec {shlex.quote(exec_bin)}{sh_suffix} "$@"\n'
         )
@@ -325,7 +336,7 @@ def create_user_start_menu_shortcut(
     description: str = "",
     arguments: str = "",
     icon_path: Optional[Path] = None,
-    subfolder: str = "AuraSeed",
+    subfolder: str = "AuraSprout",
     start_menu_dir: Optional[Path] = None,
     refresh_cache: bool = True,
 ) -> Optional[Path]:
@@ -379,11 +390,12 @@ def create_user_desktop_shortcut(
         return cmd_shortcut
 
     desktop_entry = desktop / f"aurasprout-{safe_id}.desktop"
+    resolved_exec = str(Path(launcher_path).resolve()).replace('"', '\\"')
     desktop_entry.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name={display_name or safe_id}\n"
-        f"Exec={shlex.quote(str(Path(launcher_path).resolve()))}\n"
+        f'Exec="{resolved_exec}"\n'
         "Terminal=false\n",
         encoding="utf-8",
     )
@@ -403,7 +415,6 @@ def configure_user_autostart(
     """Enable or disable opt-in user-space login autostart for an app."""
     safe_id = validate_identifier(app_id, "appId")
     sys_name = platform.system().lower()
-    joined = " ".join(shlex.quote(c) for c in command)
 
     if sys_name == "windows":
         if autostart_dir is None:
@@ -421,10 +432,13 @@ def configure_user_autostart(
                 startup_script.unlink()
             return None
         target_dir.mkdir(parents=True, exist_ok=True)
-        startup_script.write_text(f"@echo off\r\nstart \"\" /B {joined}\r\n", encoding="utf-8")
+        win_cmd = subprocess.list2cmdline([str(c) for c in command])
+        startup_script.write_text(f'@echo off\r\nstart "" /B {win_cmd}\r\n', encoding="utf-8")
         return startup_script
 
     if sys_name == "darwin":
+        from xml.sax.saxutils import escape as xml_escape
+
         agents_dir = (
             Path(autostart_dir).resolve()
             if autostart_dir
@@ -436,12 +450,12 @@ def configure_user_autostart(
                 plist_path.unlink()
             return None
         agents_dir.mkdir(parents=True, exist_ok=True)
-        args_xml = "\n    ".join(f"<string>{c}</string>" for c in command)
+        args_xml = "\n    ".join(f"<string>{xml_escape(str(c))}</string>" for c in command)
         plist_path.write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
             '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
-            "<plist version=\"1.0\"><dict>\n"
+            '<plist version="1.0"><dict>\n'
             f"  <key>Label</key><string>io.aurasprout.{safe_id}</string>\n"
             f"  <key>ProgramArguments</key><array>\n    {args_xml}\n  </array>\n"
             "  <key>RunAtLoad</key><true/>\n"
@@ -451,9 +465,7 @@ def configure_user_autostart(
         return plist_path
 
     xdg_autostart = (
-        Path(autostart_dir).resolve()
-        if autostart_dir
-        else (Path.home() / ".config" / "autostart")
+        Path(autostart_dir).resolve() if autostart_dir else (Path.home() / ".config" / "autostart")
     )
     desktop_path = xdg_autostart / f"aurasprout-{safe_id}.desktop"
     if not enabled:
@@ -461,13 +473,16 @@ def configure_user_autostart(
             desktop_path.unlink()
         return None
     xdg_autostart.mkdir(parents=True, exist_ok=True)
+    desktop_exec = " ".join(
+        '"' + str(c).replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
+        for c in command
+    )
     desktop_path.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name=AuraSprout {safe_id}\n"
-        f"Exec={joined}\n"
+        f"Exec={desktop_exec}\n"
         "X-GNOME-Autostart-enabled=true\n",
         encoding="utf-8",
     )
     return desktop_path
-

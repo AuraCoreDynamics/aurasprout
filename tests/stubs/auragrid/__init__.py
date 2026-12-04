@@ -23,9 +23,9 @@ import httpx
 
 class ConflictResolutionAction(str, enum.Enum):
     YIELD_TO_PEER = "YieldToPeer"
-    RETRY_WITH_NEW_TOKEN = "RetryWithNewToken"
-    OVERWRITE_FORCEFULLY = "OverwriteForcefully"
-    ABORT_BATCH = "AbortBatch"
+    DISCARD_LOCAL_AND_SYNC = "DiscardLocalAndSync"
+    KEEP_LOCAL_AND_STAGE_MERGE = "KeepLocalAndStageMerge"
+    TAKE_OVER_STALE_LOCK = "TakeOverStaleLock"
 
 
 class ConflictError(Exception):
@@ -72,13 +72,26 @@ class IpcClient:
             h.update(headers)
         return h
 
-    def get(self, path: str, params: Optional[Dict[str, Any]] = None, headers: Optional[Dict[str, str]] = None) -> httpx.Response:
+    def get(
+        self,
+        path: str,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> httpx.Response:
         return self.client.get(path, params=params, headers=self._headers(headers))
 
-    def post(self, path: str, json: Any = None, content: Any = None, headers: Optional[Dict[str, str]] = None) -> httpx.Response:
+    def post(
+        self,
+        path: str,
+        json: Any = None,
+        content: Any = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> httpx.Response:
         return self.client.post(path, json=json, content=content, headers=self._headers(headers))
 
-    def put(self, path: str, json: Any = None, headers: Optional[Dict[str, str]] = None) -> httpx.Response:
+    def put(
+        self, path: str, json: Any = None, headers: Optional[Dict[str, str]] = None
+    ) -> httpx.Response:
         return self.client.put(path, json=json, headers=self._headers(headers))
 
     def delete(self, path: str, headers: Optional[Dict[str, str]] = None) -> httpx.Response:
@@ -257,7 +270,9 @@ class CollaborationClient:
         self.ipc = ipc
 
     def claim_work_batch(self, batch_id: str, items: List[str]) -> Any:
-        resp = self.ipc.post("/cell/collaboration/batches/claim", json={"masId": batch_id, "itemIds": items})
+        resp = self.ipc.post(
+            "/cell/collaboration/batches/claim", json={"masId": batch_id, "itemIds": items}
+        )
         resp.raise_for_status()
         data = resp.json()
 

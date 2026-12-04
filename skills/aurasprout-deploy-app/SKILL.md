@@ -1,5 +1,5 @@
 ---
-name: auraseed-deploy-app
+name: aurasprout-deploy-app
 description: >-
   Deploy, install, update, rollback, package, and manage applications using the AuraSprout
   application installer engine (`app.manifest.json`).
@@ -43,7 +43,7 @@ aurasprout uninstall my-app --remove-mvenv --json
 
 - Canonical `app.manifest.json` follows `auragrid-api/schemas/app.manifest.schema.json` using placement modes `LocalOnly`, `CellSingleton`, and `Distributed`.
 - Cross-platform non-admin version activation uses atomic `active_version.json` pointers alongside `app_data/` preservation across updates and rollbacks.
-- Lifecycle hooks (`pre_install`, `post_install`) and `post_install_commands` run inside the app's sovereign `auraseed` MVenv with `shell=False` and validated paths.
+- Lifecycle hooks (`preInstall`, `postInstall`, `preUninstall`, `postUninstall`) and `postInstallCommands` run inside the app's sovereign `auraseed` MVenv with `shell=False` and validated paths.
 
 ## 3. Opt-In Volunteering & Conflict Resolution
 

@@ -26,4 +26,5 @@ try:
     import auragrid  # noqa: F401
 except ImportError:
     import tests.stubs.auragrid as auragrid_stub
+
     sys.modules["auragrid"] = auragrid_stub

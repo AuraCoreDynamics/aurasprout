@@ -2,6 +2,9 @@
   "use strict";
 
   var csrfToken = "";
+  try {
+    csrfToken = window.sessionStorage.getItem("aurasprout_csrf") || "";
+  } catch (_) {}
 
   function setStatus(text, ok) {
     var el = document.getElementById("auth-status");
@@ -10,10 +13,27 @@
     el.style.color = ok ? "#34d399" : "#fbbf24";
   }
 
+  async function runAction(fn) {
+    try {
+      await fn();
+    } catch (err) {
+      setStatus("Action failed: " + (err && err.message ? err.message : String(err)), false);
+    }
+  }
+
   async function exchangeTokenIfPresent() {
     var hash = window.location.hash || "";
     var rawToken = hash.startsWith("#") ? hash.slice(1) : hash;
     if (!rawToken) {
+      if (csrfToken) {
+        try {
+          await apiFetch("/api/v1/apps");
+          setStatus("Authenticated (Loopback)", true);
+          return true;
+        } catch (_) {
+          csrfToken = "";
+        }
+      }
       setStatus("Missing URL #token fragment", false);
       return false;
     }
@@ -33,6 +53,9 @@
     }
     var data = await resp.json();
     csrfToken = data.csrfToken || "";
+    try {
+      if (csrfToken) window.sessionStorage.setItem("aurasprout_csrf", csrfToken);
+    } catch (_) {}
     setStatus("Authenticated (Loopback)", true);
     return true;
   }
@@ -113,11 +136,13 @@
       }
       box.innerHTML = html;
       box.querySelectorAll("[data-launch-ep]").forEach(function (btn) {
-        btn.addEventListener("click", async function () {
-          await apiFetch("/api/v1/apps/" + encodeURIComponent(d.appId) + "/launch", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ entrypointName: btn.dataset.launchEp })
+        btn.addEventListener("click", function () {
+          runAction(async function () {
+            await apiFetch("/api/v1/apps/" + encodeURIComponent(d.appId) + "/launch", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ entrypointName: btn.dataset.launchEp })
+            });
           });
         });
       });
@@ -149,20 +174,24 @@
       });
     });
     box.querySelectorAll("[data-launch]").forEach(function (btn) {
-      btn.addEventListener("click", async function () {
-        await apiFetch("/api/v1/apps/" + encodeURIComponent(btn.dataset.launch) + "/launch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({})
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/apps/" + encodeURIComponent(btn.dataset.launch) + "/launch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          await refreshAll();
         });
-        await refreshAll();
       });
     });
     box.querySelectorAll("[data-uninstall]").forEach(function (btn) {
-      btn.addEventListener("click", async function () {
-        await apiFetch("/api/v1/apps/" + encodeURIComponent(btn.dataset.uninstall), { method: "DELETE" });
-        if (selectedAppId === btn.dataset.uninstall) selectedAppId = "";
-        await refreshAll();
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/apps/" + encodeURIComponent(btn.dataset.uninstall), { method: "DELETE" });
+          if (selectedAppId === btn.dataset.uninstall) selectedAppId = "";
+          await refreshAll();
+        });
       });
     });
   }

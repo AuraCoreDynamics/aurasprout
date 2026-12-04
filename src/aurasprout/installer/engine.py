@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import logging
 import os
-import platform
-import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -24,7 +23,13 @@ from auraseed.mvenv.models import MvenvCreateRequest, MvenvRecord
 from aurasprout.catalog.crypto import extract_archive_safely, verify_sha256
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.models import AppManifest
-from aurasprout.contracts.paths import SproutPaths, validate_identifier, validate_within_root
+from aurasprout.contracts.paths import (
+    SproutPaths,
+    is_junction_or_reparse,
+    split_command_tokens,
+    validate_identifier,
+    validate_within_root,
+)
 from aurasprout.installer.autostart import (
     configure_user_autostart,
     create_user_desktop_shortcut,
@@ -61,8 +66,7 @@ class SproutInstallerEngine:
     @staticmethod
     def _has_python_project(root: Path) -> bool:
         return any(
-            (root / marker).exists()
-            for marker in ("pyproject.toml", "setup.py", "setup.cfg")
+            (root / marker).exists() for marker in ("pyproject.toml", "setup.py", "setup.cfg")
         )
 
     @staticmethod
@@ -103,6 +107,26 @@ class SproutInstallerEngine:
         return modules or ["setuptools"]
 
     @staticmethod
+    def _detach_link_or_junction(link_path: Path) -> bool:
+        """Detach an NTFS junction or symlink without deleting the target's contents."""
+        link_path = Path(link_path)
+        if not link_path.exists() and not os.path.islink(link_path):
+            return True
+        if os.name == "nt" and is_junction_or_reparse(link_path):
+            try:
+                os.rmdir(link_path)
+                return True
+            except OSError:
+                return False
+        if link_path.is_symlink():
+            try:
+                link_path.unlink(missing_ok=True)
+                return True
+            except OSError:
+                return False
+        return False
+
+    @staticmethod
     def _create_active_junction(active_link: Path, target_dir: Path) -> bool:
         """Create an active NTFS junction or symlink pointing to target_dir."""
         active_link = Path(active_link)
@@ -111,31 +135,32 @@ class SproutInstallerEngine:
             return False
 
         if active_link.exists() or os.path.islink(active_link):
-            try:
-                if os.name == "nt":
-                    try:
-                        os.rmdir(active_link)
-                    except OSError:
-                        active_link.unlink(missing_ok=True)
-                else:
-                    active_link.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if not SproutInstallerEngine._detach_link_or_junction(active_link):
+                try:
+                    if active_link.is_dir() and not any(active_link.iterdir()):
+                        active_link.rmdir()
+                    else:
+                        return False
+                except OSError:
+                    return False
 
         if os.name == "nt":
             subprocess.run(
                 ["cmd", "/c", "mklink", "/J", str(active_link), str(target_dir)],
                 capture_output=True,
                 check=False,
+                creationflags=windowless_creationflags(),
             )
             if active_link.exists():
                 return True
 
-        try:
-            active_link.symlink_to(target_dir, target_is_directory=True)
-            return True
-        except OSError:
-            return False
+        if os.name != "nt":
+            try:
+                active_link.symlink_to(target_dir, target_is_directory=True)
+                return True
+            except OSError:
+                return False
+        return False
 
     @staticmethod
     def _ensure_git_tracking(target_dir: Path, repo_url: Optional[str] = None) -> None:
@@ -146,16 +171,34 @@ class SproutInstallerEngine:
         git_dir = target_dir / ".git"
         if not git_dir.exists():
             try:
-                subprocess.run(["git", "init"], cwd=str(target_dir), capture_output=True, check=False)
+                subprocess.run(
+                    ["git", "init"], cwd=str(target_dir), capture_output=True, check=False
+                )
             except OSError:
                 pass
         if repo_url and git_dir.exists():
             try:
-                res = subprocess.run(["git", "remote"], cwd=str(target_dir), capture_output=True, text=True, check=False)
+                res = subprocess.run(
+                    ["git", "remote"],
+                    cwd=str(target_dir),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 if "origin" not in res.stdout.split():
-                    subprocess.run(["git", "remote", "add", "origin", str(repo_url)], cwd=str(target_dir), capture_output=True, check=False)
+                    subprocess.run(
+                        ["git", "remote", "add", "origin", str(repo_url)],
+                        cwd=str(target_dir),
+                        capture_output=True,
+                        check=False,
+                    )
                 else:
-                    subprocess.run(["git", "remote", "set-url", "origin", str(repo_url)], cwd=str(target_dir), capture_output=True, check=False)
+                    subprocess.run(
+                        ["git", "remote", "set-url", "origin", str(repo_url)],
+                        cwd=str(target_dir),
+                        capture_output=True,
+                        check=False,
+                    )
             except OSError:
                 pass
 
@@ -227,7 +270,7 @@ class SproutInstallerEngine:
             "AURASPROUT_APP_NAME": manifest.name,
             "AURASPROUT_VERSION": manifest.version,
             "AURASPROUT_HOOK": hook_name,
-            # Legacy compatibility variables for migrated auraseed hooks
+            # Deprecated legacy compatibility variables for migrated auraseed hooks (scheduled for removal in 0.2.0)
             "AURASEED_INSTALL_DIR": str(install_dir),
             "AURASEED_APP_ROOT": str(app_root),
             "AURASEED_BUNDLE_DIR": str(app_root),
@@ -302,14 +345,20 @@ class SproutInstallerEngine:
                 except ValueError:
                     continue
         if resolved_wh is None:
-            for cand in (payload_root / "wheels", payload_root / "wheelhouse", src_root / "wheels", src_root / "wheelhouse"):
+            for cand in (
+                payload_root / "wheels",
+                payload_root / "wheelhouse",
+                src_root / "wheels",
+                src_root / "wheelhouse",
+            ):
                 if cand.exists() and cand.is_dir():
                     resolved_wh = cand
                     break
 
         if resolved_wh is not None and resolved_wh.exists():
             wh_files = sorted(
-                p for p in resolved_wh.iterdir()
+                p
+                for p in resolved_wh.iterdir()
                 if p.is_file() and p.suffix.lower() in (".whl", ".gz", ".zip")
             )
             req_txt = src_root / "requirements.txt"
@@ -322,7 +371,13 @@ class SproutInstallerEngine:
             elif wh_files and not self._has_python_project(src_root):
                 self._run_pip(
                     python_exe,
-                    ["install", "--no-index", "--find-links", str(resolved_wh), *[str(w) for w in wh_files]],
+                    [
+                        "install",
+                        "--no-index",
+                        "--find-links",
+                        str(resolved_wh),
+                        *[str(w) for w in wh_files],
+                    ],
                     cwd=src_root,
                 )
 
@@ -331,7 +386,9 @@ class SproutInstallerEngine:
             if not pip_args:
                 pip_args = ["install"]
                 if resolved_wh is not None and resolved_wh.exists():
-                    pip_args.extend(["--no-build-isolation", "--no-index", "--find-links", str(resolved_wh)])
+                    pip_args.extend(
+                        ["--no-build-isolation", "--no-index", "--find-links", str(resolved_wh)]
+                    )
                 elif self._can_skip_build_isolation(python_exe, src_root):
                     pip_args.append("--no-build-isolation")
                 if editable:
@@ -347,7 +404,13 @@ class SproutInstallerEngine:
             if not sub_dir.exists():
                 raise FileNotFoundError(f"Configured subproject not found: {sub_dir}")
             if resolved_wh is not None and resolved_wh.exists():
-                sub_args = ["install", "--no-index", "--find-links", str(resolved_wh), "--no-build-isolation"]
+                sub_args = [
+                    "install",
+                    "--no-index",
+                    "--find-links",
+                    str(resolved_wh),
+                    "--no-build-isolation",
+                ]
             elif self._can_skip_build_isolation(python_exe, sub_dir):
                 sub_args = ["install", "--no-build-isolation"]
             else:
@@ -363,7 +426,9 @@ class SproutInstallerEngine:
         version_dir: Path,
     ) -> None:
         if (payload_root / "artifacts").exists():
-            shutil.copytree(payload_root / "artifacts", version_dir / "artifacts", dirs_exist_ok=True)
+            shutil.copytree(
+                payload_root / "artifacts", version_dir / "artifacts", dirs_exist_ok=True
+            )
         for pattern in manifest.distribution.artifacts:
             for matched in src_root.glob(pattern):
                 if matched.is_file():
@@ -405,7 +470,10 @@ class SproutInstallerEngine:
             if (
                 is_packaged_archive
                 or (payload_root / "src" / "app.manifest.json").exists()
-                or ((payload_root / "src").is_dir() and self._has_python_project(payload_root / "src"))
+                or (
+                    (payload_root / "src").is_dir()
+                    and self._has_python_project(payload_root / "src")
+                )
             )
             else payload_root
         )
@@ -425,7 +493,11 @@ class SproutInstallerEngine:
         # Preserve previous versions & app_data across upgrades
         existing_record = self.registry.get(app_id)
         prev_versions = list(existing_record.previous_versions) if existing_record else []
-        if existing_record and existing_record.version != ver and existing_record.version not in prev_versions:
+        if (
+            existing_record
+            and existing_record.version != ver
+            and existing_record.version not in prev_versions
+        ):
             prev_versions.append(existing_record.version)
 
         if version_dir.exists():
@@ -437,7 +509,19 @@ class SproutInstallerEngine:
             src_root,
             src_copy_target,
             dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git", ".pytest_cache", ".venv", "venv"),
+            ignore=shutil.ignore_patterns(
+                "__pycache__",
+                "*.pyc",
+                ".git",
+                ".pytest_cache",
+                ".ruff_cache",
+                ".venv",
+                "venv",
+                "dist",
+                "build",
+                ".sprout",
+                "*.egg-info",
+            ),
         )
         manifest.to_file(version_dir / "app.manifest.json")
         self._copy_app_artifacts(manifest, payload_root, src_root, version_dir)
@@ -447,12 +531,14 @@ class SproutInstallerEngine:
         assigned_port = int(port or manifest.distribution.default_port or 8000)
 
         artifacts_target = version_dir / "artifacts"
-        pre_hook_rel = manifest.distribution.hooks.get("pre_install")
+        pre_hook_rel = manifest.distribution.hooks.get(
+            "preInstall"
+        ) or manifest.distribution.hooks.get("pre_install")
         if pre_hook_rel:
             hook_base = payload_root if (payload_root / pre_hook_rel).exists() else src_root
             hook_path = validate_within_root(hook_base, pre_hook_rel)
             self._run_hook(
-                "pre_install",
+                "preInstall",
                 hook_path,
                 python_exe,
                 install_root,
@@ -472,12 +558,14 @@ class SproutInstallerEngine:
             editable=editable,
         )
 
-        post_hook_rel = manifest.distribution.hooks.get("post_install")
+        post_hook_rel = manifest.distribution.hooks.get(
+            "postInstall"
+        ) or manifest.distribution.hooks.get("post_install")
         if post_hook_rel:
             hook_base = payload_root if (payload_root / post_hook_rel).exists() else src_root
             hook_path = validate_within_root(hook_base, post_hook_rel)
             self._run_hook(
-                "post_install",
+                "postInstall",
                 hook_path,
                 python_exe,
                 install_root,
@@ -499,7 +587,7 @@ class SproutInstallerEngine:
             )
             if not cmd_str:
                 continue
-            tokens = shlex.split(cmd_str, posix=(platform.system().lower() != "windows"))
+            tokens = split_command_tokens(cmd_str)
             if not tokens:
                 continue
             cmd_res = subprocess.run(
@@ -528,13 +616,17 @@ class SproutInstallerEngine:
                 port=assigned_port,
                 mvenv_root=Path(mvenv_rec.path),
             )
-            primary_launcher = (
-                launchers.get("bat") or launchers.get("ps1") or launchers.get("sh")
+            primary_launcher = launchers.get("bat") or launchers.get("ps1") or launchers.get("sh")
+            sm_target = (
+                Path(launchers["pythonw"])
+                if (launchers.get("pythonw") and launchers.get("pyw"))
+                else (Path(primary_launcher) if primary_launcher else None)
             )
-            sm_target = Path(launchers["pythonw"]) if (launchers.get("pythonw") and launchers.get("pyw")) else (
-                Path(primary_launcher) if primary_launcher else None
+            sm_args = (
+                f'"{launchers["pyw"]}"'
+                if (launchers.get("pythonw") and launchers.get("pyw"))
+                else ""
             )
-            sm_args = f'"{launchers["pyw"]}"' if (launchers.get("pythonw") and launchers.get("pyw")) else ""
             if sm_target is not None:
                 resolved_icon: Optional[Path] = None
                 raw_icon = (
@@ -563,8 +655,16 @@ class SproutInstallerEngine:
                 )
                 if sm_shortcut is not None:
                     launchers["start_menu_shortcut"] = str(sm_shortcut)
-            if create_shortcut and manifest.distribution.create_desktop_shortcut and primary_launcher:
-                desk_launcher = Path(launchers["pyw"]) if (launchers.get("pythonw") and launchers.get("pyw")) else Path(primary_launcher)
+            if (
+                create_shortcut
+                and manifest.distribution.create_desktop_shortcut
+                and primary_launcher
+            ):
+                desk_launcher = (
+                    Path(launchers["pyw"])
+                    if (launchers.get("pythonw") and launchers.get("pyw"))
+                    else Path(primary_launcher)
+                )
                 shortcut = create_user_desktop_shortcut(
                     app_id=app_id,
                     display_name=manifest.name,
@@ -633,7 +733,7 @@ class SproutInstallerEngine:
                 if resolved_skill.is_dir():
                     skill_name = validate_identifier(resolved_skill.name, "skillName")
                     cand_dest = skills_root / skill_name
-                    if hasattr(cand_dest, "is_junction") and cand_dest.is_junction():
+                    if is_junction_or_reparse(cand_dest):
                         try:
                             os.rmdir(cand_dest)
                         except OSError:
@@ -646,12 +746,14 @@ class SproutInstallerEngine:
                     dest_skill = validate_within_root(skills_root, skill_name)
                     shutil.copytree(resolved_skill, dest_skill, dirs_exist_ok=True)
                     registered_skills.append(str(dest_skill))
-                    try:
-                        from aurasprout.installer.harness import link_skill_to_harnesses
-                        for hl in link_skill_to_harnesses(dest_skill):
-                            registered_skills.append(str(hl))
-                    except (ImportError, OSError):
-                        pass
+                    if skills_dir is None:
+                        try:
+                            from aurasprout.installer.harness import link_skill_to_harnesses
+
+                            for hl in link_skill_to_harnesses(dest_skill):
+                                registered_skills.append(str(hl))
+                        except (ImportError, OSError):
+                            pass
                 elif resolved_skill.is_file():
                     parent_name = resolved_skill.parent.name
                     skill_name = validate_identifier(
@@ -662,12 +764,14 @@ class SproutInstallerEngine:
                     dest_skill.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(resolved_skill, dest_skill / resolved_skill.name)
                     registered_skills.append(str(dest_skill))
-                    try:
-                        from aurasprout.installer.harness import link_skill_to_harnesses
-                        for hl in link_skill_to_harnesses(dest_skill):
-                            registered_skills.append(str(hl))
-                    except (ImportError, OSError):
-                        pass
+                    if skills_dir is None:
+                        try:
+                            from aurasprout.installer.harness import link_skill_to_harnesses
+
+                            for hl in link_skill_to_harnesses(dest_skill):
+                                registered_skills.append(str(hl))
+                        except (ImportError, OSError):
+                            pass
 
         record = InstalledAppRecord(
             app_id=app_id,
@@ -786,6 +890,7 @@ class SproutInstallerEngine:
         target_dir = validate_within_root(install_root / "versions", ver_safe)
         if not target_dir.exists():
             raise FileNotFoundError(f"Rollback version directory missing: {target_dir}")
+        active_src_dir = (target_dir / "src") if (target_dir / "src").is_dir() else target_dir
 
         manifest = AppManifest.from_file(target_dir)
         updated_prev = [v for v in record.previous_versions if v != ver_safe]
@@ -797,9 +902,37 @@ class SproutInstallerEngine:
             app_id=safe_id,
             version=ver_safe,
             previous_versions=updated_prev,
+            attached_mode="extracted",
+            source_path=str(active_src_dir),
+            repository_url=manifest.repository_url or record.repository_url,
         )
+        self._create_active_junction(install_root / "active", active_src_dir)
         record.version = ver_safe
+        record.attached_mode = "extracted"
+        record.source_path = str(active_src_dir)
         record.previous_versions = updated_prev
+        if record.launchers:
+            python_exe = (
+                Path(record.python_path).resolve()
+                if record.python_path
+                else Path(sys.executable).resolve()
+            )
+            entrypoint_cmd = manifest.distribution.entrypoint_command or (
+                manifest.gui_entry_points[0].entry_command if manifest.gui_entry_points else safe_id
+            )
+            new_launchers = generate_launchers(
+                install_dir=install_root,
+                app_id=safe_id,
+                python_exe=python_exe,
+                entrypoint_command=entrypoint_cmd,
+                port=record.port,
+                mvenv_root=Path(record.mvenv_path) if record.mvenv_path else None,
+            )
+            if "desktop_shortcut" in record.launchers:
+                new_launchers["desktop_shortcut"] = record.launchers["desktop_shortcut"]
+            if "start_menu_shortcut" in record.launchers:
+                new_launchers["start_menu_shortcut"] = record.launchers["start_menu_shortcut"]
+            record.launchers = new_launchers
         if manifest.services:
             vol_map = {s.mas_id: s.volunteer_enabled for s in record.services}
             record.services = [
@@ -846,15 +979,62 @@ class SproutInstallerEngine:
 
         for skill_path_str in record.registered_skills:
             skill_path = Path(skill_path_str)
-            if skill_path.exists():
+            if is_junction_or_reparse(skill_path):
+                try:
+                    os.rmdir(skill_path)
+                except OSError:
+                    pass
+            elif skill_path.is_symlink():
+                skill_path.unlink(missing_ok=True)
+            elif skill_path.exists():
                 if skill_path.is_dir():
                     shutil.rmtree(skill_path, ignore_errors=True)
                 else:
                     skill_path.unlink(missing_ok=True)
 
+        # Execute optional preUninstall / postUninstall hooks cleanly before deleting files
         install_root = Path(record.install_path)
+        ver_dir = install_root / "versions" / record.version
+        active_src = Path(record.source_path) if record.source_path else (ver_dir / "src")
+        manifest_obj = None
+        for m_cand in (ver_dir / "app.manifest.json", active_src / "app.manifest.json"):
+            if m_cand.exists():
+                try:
+                    manifest_obj = AppManifest.from_file(m_cand)
+                except (OSError, ValueError):
+                    manifest_obj = None
+                break
+        if manifest_obj is not None:
+            pre_u = manifest_obj.distribution.hooks.get(
+                "preUninstall"
+            ) or manifest_obj.distribution.hooks.get("pre_uninstall")
+            if pre_u and active_src.exists():
+                try:
+                    hook_path = validate_within_root(active_src, pre_u)
+                    self._run_hook(
+                        "preUninstall",
+                        hook_path,
+                        Path(record.python_path),
+                        install_root,
+                        active_src,
+                        manifest_obj,
+                        record.port,
+                        artifacts_dir=ver_dir / "artifacts",
+                    )
+                except (OSError, ValueError, RuntimeError) as exc:
+                    _LOG.warning("preUninstall hook failed for %s: %s", safe_id, exc)
+
+        # Detach active NTFS junction / POSIX symlink BEFORE rmtree so attached workspaces are never deleted!
+        self._detach_link_or_junction(install_root / "active")
         if install_root.exists():
             shutil.rmtree(install_root, ignore_errors=True)
+
+        if manifest_obj is not None:
+            post_u = manifest_obj.distribution.hooks.get(
+                "postUninstall"
+            ) or manifest_obj.distribution.hooks.get("post_uninstall")
+            if post_u:
+                _LOG.debug("postUninstall hook %s declared for removed app %s", post_u, safe_id)
 
         if remove_mvenv and record.mvenv_name:
             self.mvenv_manager.delete_venv(record.mvenv_name)
@@ -916,7 +1096,7 @@ class SproutInstallerEngine:
         skills_dir: Optional[Path] = None,
     ) -> InstalledAppRecord:
         """Attach a local source code directory/workspace directly to AuraSprout.
-        
+
         Enables zero-copy, real-time live editing:
         - Points apps/<appId>/active directly to workspace_dir via NTFS junction / symlink
         - Binds the sovereign mvenv with `pip install -e`
@@ -942,7 +1122,11 @@ class SproutInstallerEngine:
         app_data_dir.mkdir(parents=True, exist_ok=True)
 
         prev_versions = list(existing_record.previous_versions) if existing_record else []
-        if existing_record and existing_record.version != ver and existing_record.version not in prev_versions:
+        if (
+            existing_record
+            and existing_record.version != ver
+            and existing_record.version not in prev_versions
+        ):
             prev_versions.append(existing_record.version)
 
         # 1. Point active junction directly to ws_root
@@ -955,7 +1139,12 @@ class SproutInstallerEngine:
         # 3. Ensure mvenv
         mvenv_rec = self._ensure_mvenv(manifest, mvenv_name, base_python, sovereign=True)
         python_exe = Path(mvenv_rec.python_path).resolve()
-        assigned_port = int(port or (existing_record.port if existing_record else None) or manifest.distribution.default_port or 8000)
+        assigned_port = int(
+            port
+            or (existing_record.port if existing_record else None)
+            or manifest.distribution.default_port
+            or 8000
+        )
 
         # 4. Install dependencies and source in editable mode targeting ws_root
         self._install_dependencies_and_source(
@@ -969,7 +1158,9 @@ class SproutInstallerEngine:
 
         # 5. Generate launchers
         entrypoint_cmd = manifest.distribution.entrypoint_command or (
-            manifest.gui_entry_points[0].entry_command if manifest.gui_entry_points else f"{resolved_app_id}"
+            manifest.gui_entry_points[0].entry_command
+            if manifest.gui_entry_points
+            else f"{resolved_app_id}"
         )
         launchers: Dict[str, str] = {}
         if manifest.distribution.create_launchers:
@@ -982,10 +1173,16 @@ class SproutInstallerEngine:
                 mvenv_root=Path(mvenv_rec.path),
             )
             primary_launcher = launchers.get("bat") or launchers.get("ps1") or launchers.get("sh")
-            sm_target = Path(launchers["pythonw"]) if (launchers.get("pythonw") and launchers.get("pyw")) else (
-                Path(primary_launcher) if primary_launcher else None
+            sm_target = (
+                Path(launchers["pythonw"])
+                if (launchers.get("pythonw") and launchers.get("pyw"))
+                else (Path(primary_launcher) if primary_launcher else None)
             )
-            sm_args = f'"{launchers["pyw"]}"' if (launchers.get("pythonw") and launchers.get("pyw")) else ""
+            sm_args = (
+                f'"{launchers["pyw"]}"'
+                if (launchers.get("pythonw") and launchers.get("pyw"))
+                else ""
+            )
             if sm_target is not None:
                 sm_shortcut = create_user_start_menu_shortcut(
                     app_id=resolved_app_id,
@@ -999,7 +1196,11 @@ class SproutInstallerEngine:
                 if sm_shortcut is not None:
                     launchers["start_menu_shortcut"] = str(sm_shortcut)
             if create_shortcut and primary_launcher:
-                desk_launcher = Path(launchers["pyw"]) if (launchers.get("pythonw") and launchers.get("pyw")) else Path(primary_launcher)
+                desk_launcher = (
+                    Path(launchers["pyw"])
+                    if (launchers.get("pythonw") and launchers.get("pyw"))
+                    else Path(primary_launcher)
+                )
                 shortcut = create_user_desktop_shortcut(
                     app_id=resolved_app_id,
                     display_name=manifest.name,
@@ -1019,19 +1220,41 @@ class SproutInstallerEngine:
             )
             skills_root.mkdir(parents=True, exist_ok=True)
             for rel_skill in manifest.distribution.skills:
-                skill_path = ws_root / rel_skill
+                skill_path = validate_within_root(ws_root, rel_skill)
                 if not skill_path.exists():
                     continue
-                skill_name = validate_identifier(skill_path.name, "skillName")
-                cand_dest = skills_root / skill_name
-                self._create_active_junction(cand_dest, skill_path)
-                registered_skills.append(str(cand_dest))
-                try:
-                    from aurasprout.installer.harness import link_skill_to_harnesses
-                    for hl in link_skill_to_harnesses(cand_dest):
-                        registered_skills.append(str(hl))
-                except (ImportError, OSError):
-                    pass
+                if skill_path.is_file():
+                    parent_name = skill_path.parent.name
+                    skill_name = validate_identifier(
+                        parent_name if parent_name not in ("", "skills") else resolved_app_id,
+                        "skillName",
+                    )
+                    dest_skill = validate_within_root(skills_root, skill_name)
+                    if is_junction_or_reparse(dest_skill):
+                        self._detach_link_or_junction(dest_skill)
+                    dest_skill.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(skill_path, dest_skill / skill_path.name)
+                    cand_dest = dest_skill
+                    registered_skills.append(str(cand_dest))
+                else:
+                    skill_name = validate_identifier(skill_path.name, "skillName")
+                    cand_dest = skills_root / skill_name
+                    if cand_dest.exists() and not (
+                        is_junction_or_reparse(cand_dest) or cand_dest.is_symlink()
+                    ):
+                        shutil.rmtree(cand_dest, ignore_errors=True)
+                    if self._create_active_junction(cand_dest, skill_path):
+                        registered_skills.append(str(cand_dest))
+                    else:
+                        continue
+                if skills_dir is None:
+                    try:
+                        from aurasprout.installer.harness import link_skill_to_harnesses
+
+                        for hl in link_skill_to_harnesses(cand_dest):
+                            registered_skills.append(str(hl))
+                    except (ImportError, OSError):
+                        pass
 
         # 7. Write active version pointer
         InstalledAppsRegistry.write_active_version_pointer(
@@ -1212,7 +1435,9 @@ class SproutInstallerEngine:
                         chosen = ep
                         break
                 if chosen is None:
-                    raise KeyError(f"GUI entry point {entry_point_name!r} not found for {safe_id!r}")
+                    raise KeyError(
+                        f"GUI entry point {entry_point_name!r} not found for {safe_id!r}"
+                    )
             else:
                 chosen = manifest.gui_entry_points[0]
             context = chosen.context
@@ -1237,7 +1462,9 @@ class SproutInstallerEngine:
                 mv = self.mvenv_manager.get_venv(record.mvenv_name)
                 py_str = mv.python_path if mv else None
             if not py_str:
-                raise RuntimeError(f"No Python interpreter configured for installed app {safe_id!r}")
+                raise RuntimeError(
+                    f"No Python interpreter configured for installed app {safe_id!r}"
+                )
             argv, env_updates = resolve_entry_point_invocation(
                 python_exe=Path(py_str),
                 entry_command=entry_cmd,
@@ -1248,13 +1475,15 @@ class SproutInstallerEngine:
             env.update(env_updates)
         elif context == "PowerShell":
             rendered = entry_cmd.replace("{port}", str(assigned_port))
-            ps_exe = shutil.which("pwsh") or shutil.which("powershell.exe") or shutil.which("powershell")
+            ps_exe = (
+                shutil.which("pwsh") or shutil.which("powershell.exe") or shutil.which("powershell")
+            )
             if not ps_exe:
                 raise RuntimeError("PowerShell executable not found on PATH")
             argv = [ps_exe, "-NoProfile", "-Command", rendered]
         else:
             rendered = entry_cmd.replace("{port}", str(assigned_port))
-            argv = shlex.split(rendered, posix=(platform.system().lower() != "windows"))
+            argv = split_command_tokens(rendered)
             if extra_args:
                 argv.extend(str(a) for a in extra_args)
 

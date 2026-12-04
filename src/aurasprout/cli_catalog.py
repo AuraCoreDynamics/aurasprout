@@ -16,31 +16,43 @@ from aurasprout.installer.engine import SproutInstallerEngine
 
 def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction) -> None:
     # package
-    p_pkg = subparsers.add_parser("package", help="Package an app directory into <appId>-<version>.apkg")
+    p_pkg = subparsers.add_parser(
+        "package", help="Package an app directory into <appId>-<version>.apkg"
+    )
     p_pkg.add_argument("app_dir", help="Path to application root containing app.manifest.json")
     p_pkg.add_argument("--out", default="./dist", help="Output directory for .apkg")
     p_pkg.add_argument("--wheelhouse", default=None, help="Optional offline wheelhouse directory")
     p_pkg.add_argument("--format", choices=["zip", "tar.gz"], default="zip", help="Archive format")
     p_pkg.add_argument("--publish", default=None, help="Optional catalog directory to publish into")
     p_pkg.add_argument("--channel", default="stable", help="Release channel when publishing")
-    p_pkg.add_argument("--base-url", default=None, help="Optional catalog baseUrl for static HTML portal")
+    p_pkg.add_argument(
+        "--base-url", default=None, help="Optional catalog baseUrl for static HTML portal"
+    )
     p_pkg.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # install
-    p_inst = subparsers.add_parser("install", help="Install an app from directory, .apkg, or catalog")
-    p_inst.add_argument("target", help="App directory, .apkg path, or appId (when using --from-catalog)")
+    p_inst = subparsers.add_parser(
+        "install", help="Install an app from directory, .apkg, or catalog"
+    )
+    p_inst.add_argument(
+        "target", help="App directory, .apkg path, or appId (when using --from-catalog)"
+    )
     p_inst.add_argument("--from-catalog", default=None, help="Catalog directory path or URL")
     p_inst.add_argument("--version", default=None, help="Specific catalog version")
     p_inst.add_argument("--channel", default="stable", help="Catalog release channel")
     p_inst.add_argument("--dest", default=None, help="Custom installation directory")
     p_inst.add_argument("--mvenv", default=None, help="Explicit AuraSeed managed venv name")
-    p_inst.add_argument("--editable", action="store_true", help="Editable install from local source")
+    p_inst.add_argument(
+        "--editable", action="store_true", help="Editable install from local source"
+    )
     p_inst.add_argument("--shortcut", action="store_true", help="Create user desktop shortcut")
     p_inst.add_argument("--port", type=int, default=None, help="Override default service port")
     p_inst.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # attach
-    p_att = subparsers.add_parser("attach", help="Attach a local workspace directory directly to AuraSprout for live dev")
+    p_att = subparsers.add_parser(
+        "attach", help="Attach a local workspace directory directly to AuraSprout for live dev"
+    )
     p_att.add_argument("workspace", help="Path to workspace directory containing app.manifest.json")
     p_att.add_argument("--app-id", default=None, help="Override application ID")
     p_att.add_argument("--mvenv", default=None, help="Explicit AuraSeed managed venv name")
@@ -49,7 +61,9 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     p_att.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # detach
-    p_det = subparsers.add_parser("detach", help="Detach an attached workspace app, reverting to extracted package")
+    p_det = subparsers.add_parser(
+        "detach", help="Detach an attached workspace app, reverting to extracted package"
+    )
     p_det.add_argument("app_id", help="Attached application ID")
     p_det.add_argument("--json", action="store_true", help="Emit JSON output")
 
@@ -60,7 +74,9 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     p_uninst.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # rollback
-    p_rb = subparsers.add_parser("rollback", help="Roll back an installed application to a previous version")
+    p_rb = subparsers.add_parser(
+        "rollback", help="Roll back an installed application to a previous version"
+    )
     p_rb.add_argument("app_id", help="Installed application ID")
     p_rb.add_argument("--to-version", default=None, help="Specific previous version tag")
     p_rb.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -71,35 +87,58 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
 
     p_clist = cat_sub.add_parser("list", help="List catalog apps or locally installed apps")
     p_clist.add_argument("--remote", default=None, help="Query remote catalog path or URL")
-    p_clist.add_argument("--installed", action="store_true", help="List locally installed applications")
+    p_clist.add_argument(
+        "--installed", action="store_true", help="List locally installed applications"
+    )
     p_clist.add_argument("--q", default=None, help="Search filter")
     p_clist.add_argument("--channel", default=None, help="Channel filter")
     p_clist.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_cpub = cat_sub.add_parser("publish", help="Publish an .apkg or app source directory into the catalog or push to HTTP server")
+    p_cpub = cat_sub.add_parser(
+        "publish",
+        help="Publish an .apkg or app source directory into the catalog or push to HTTP server",
+    )
     p_cpub.add_argument("source", help="Path to .apkg file or application directory")
     p_cpub.add_argument("--catalog-dir", default=None, help="Target catalog root directory")
-    p_cpub.add_argument("--server", default=None, help="Optional remote AuraSprout HTTP UI server URL to push to")
-    p_cpub.add_argument("--token", default=None, help="Bootstrap token for AuraSprout HTTP UI server")
-    p_cpub.add_argument("--token-file", default=None, help="File containing AuraSprout HTTP UI bootstrap token")
+    p_cpub.add_argument(
+        "--server", default=None, help="Optional remote AuraSprout HTTP UI server URL to push to"
+    )
+    p_cpub.add_argument(
+        "--token", default=None, help="Bootstrap token for AuraSprout HTTP UI server"
+    )
+    p_cpub.add_argument(
+        "--token-file", default=None, help="File containing AuraSprout HTTP UI bootstrap token"
+    )
     p_cpub.add_argument("--channel", default="stable", help="Release channel")
     p_cpub.add_argument("--base-url", default=None, help="Optional baseUrl")
     p_cpub.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_cpush = cat_sub.add_parser("push", help="Push an .apkg or app source directory to a running AuraSprout HTTP server")
+    p_cpush = cat_sub.add_parser(
+        "push", help="Push an .apkg or app source directory to a running AuraSprout HTTP server"
+    )
     p_cpush.add_argument("source", help="Path to .apkg file or application directory")
-    p_cpush.add_argument("--server", required=True, help="AuraSprout HTTP server URL (e.g. http://<host>:<port>)")
-    p_cpush.add_argument("--token", default=None, help="Bootstrap token (or include #<token> in --server)")
-    p_cpush.add_argument("--token-file", default=None, help="Path to file containing bootstrap token")
+    p_cpush.add_argument(
+        "--server", required=True, help="AuraSprout HTTP server URL (e.g. http://<host>:<port>)"
+    )
+    p_cpush.add_argument(
+        "--token", default=None, help="Bootstrap token (or include #<token> in --server)"
+    )
+    p_cpush.add_argument(
+        "--token-file", default=None, help="Path to file containing bootstrap token"
+    )
     p_cpush.add_argument("--channel", default="stable", help="Release channel")
     p_cpush.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_cbuild = cat_sub.add_parser("build", help="Rebuild static zero-CDN index.html portal for a catalog")
+    p_cbuild = cat_sub.add_parser(
+        "build", help="Rebuild static zero-CDN index.html portal for a catalog"
+    )
     p_cbuild.add_argument("catalog_dir", help="Catalog root directory")
     p_cbuild.add_argument("--title", default=None, help="Catalog HTML portal title")
     p_cbuild.add_argument("--base-url", default=None, help="Base URL embedded in links")
 
-    p_csrc_add = cat_sub.add_parser("add-source", help="Attach a remote or shared-FS catalog source")
+    p_csrc_add = cat_sub.add_parser(
+        "add-source", help="Attach a remote or shared-FS catalog source"
+    )
     p_csrc_add.add_argument("url", help="Catalog URL or shared path")
     p_csrc_add.add_argument("--label", default=None, help="Friendly label")
     p_csrc_add.add_argument("--default", action="store_true", help="Mark as default source")
@@ -117,20 +156,41 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     p_cdel.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # catalog sync / deploy
-    p_csync = cat_sub.add_parser("sync", help="Deploy/synchronize a catalog to a remote server via SFTP (e.g. DreamHost, Linux host)")
-    p_csync.add_argument("local_catalog", help="Local catalog directory containing catalog.json, index.html, apps/")
-    p_csync.add_argument("--host", default=None, help="Remote SFTP hostname or IP (defaults to value in creds file)")
-    p_csync.add_argument("--remote-dir", required=True, help="Remote web directory (e.g. auracoredynamics.com/aurasprout/catalog)")
-    p_csync.add_argument("--creds-file", default=None, help="Path to credentials file (e.g. username: foo, password: bar)")
+    p_csync = cat_sub.add_parser(
+        "sync",
+        help="Deploy/synchronize a catalog to a remote server via SFTP (e.g. DreamHost, Linux host)",
+    )
+    p_csync.add_argument(
+        "local_catalog", help="Local catalog directory containing catalog.json, index.html, apps/"
+    )
+    p_csync.add_argument(
+        "--host", default=None, help="Remote SFTP hostname or IP (defaults to value in creds file)"
+    )
+    p_csync.add_argument(
+        "--remote-dir",
+        required=True,
+        help="Remote web directory (e.g. auracoredynamics.com/aurasprout/catalog)",
+    )
+    p_csync.add_argument(
+        "--creds-file",
+        default=None,
+        help="Path to credentials file (e.g. username: foo, password: bar)",
+    )
     p_csync.add_argument("--username", default=None, help="SFTP username")
     p_csync.add_argument("--password", default=None, help="SFTP password")
     p_csync.add_argument("--key-file", default=None, help="Optional SSH private key path")
     p_csync.add_argument("--port", type=int, default=22, help="SFTP SSH port (default: 22)")
-    p_csync.add_argument("--base-url", default=None, help="Public catalog URL (e.g. https://auracoredynamics.com/aurasprout/catalog)")
+    p_csync.add_argument(
+        "--base-url",
+        default=None,
+        help="Public catalog URL (e.g. https://auracoredynamics.com/aurasprout/catalog)",
+    )
     p_csync.add_argument("--json", action="store_true", help="Emit JSON output")
 
 
-def handle_catalog_and_install_command(args: argparse.Namespace, paths: SproutPaths) -> Optional[int]:
+def handle_catalog_and_install_command(
+    args: argparse.Namespace, paths: SproutPaths
+) -> Optional[int]:
     cmd = args.command
 
     if cmd == "package":
@@ -215,7 +275,9 @@ def handle_catalog_and_install_command(args: argparse.Namespace, paths: SproutPa
             print(json.dumps(rec.to_dict(), indent=2))
         else:
             repo_info = f" [repo: {rec.repository_url}]" if rec.repository_url else ""
-            print(f"Attached {rec.app_id}@{rec.version} (workspace: {rec.source_path}){repo_info} -> {rec.install_path}")
+            print(
+                f"Attached {rec.app_id}@{rec.version} (workspace: {rec.source_path}){repo_info} -> {rec.install_path}"
+            )
         return 0
 
     if cmd == "detach":
@@ -284,7 +346,9 @@ def handle_catalog_and_install_command(args: argparse.Namespace, paths: SproutPa
                 if args.json:
                     print(json.dumps(resp, indent=2))
                 else:
-                    print(f"Pushed {resp.get('appId')}@{resp.get('latestVersion')} -> {args.server}")
+                    print(
+                        f"Pushed {resp.get('appId')}@{resp.get('latestVersion')} -> {args.server}"
+                    )
                 return 0
             cat_dir = Path(args.catalog_dir) if args.catalog_dir else None
             cat = SproutCatalogManager(catalog_dir=cat_dir, base_url=args.base_url, paths=paths)
@@ -313,7 +377,9 @@ def handle_catalog_and_install_command(args: argparse.Namespace, paths: SproutPa
             return 0
 
         if args.catalog_cmd == "build":
-            cat = SproutCatalogManager(catalog_dir=Path(args.catalog_dir), base_url=args.base_url, paths=paths)
+            cat = SproutCatalogManager(
+                catalog_dir=Path(args.catalog_dir), base_url=args.base_url, paths=paths
+            )
             idx = cat.build_static_site(title=args.title)
             print(str(idx))
             return 0
@@ -356,6 +422,7 @@ def handle_catalog_and_install_command(args: argparse.Namespace, paths: SproutPa
 
         if args.catalog_cmd == "sync":
             from aurasprout.catalog.remote_sync import SftpCatalogDeployer
+
             if args.creds_file:
                 deployer = SftpCatalogDeployer.from_credentials_file(
                     creds_file=args.creds_file,
@@ -364,7 +431,9 @@ def handle_catalog_and_install_command(args: argparse.Namespace, paths: SproutPa
                 )
             else:
                 if not args.host or not args.username:
-                    raise ValueError("Must provide either --creds-file or both --host and --username")
+                    raise ValueError(
+                        "Must provide either --creds-file or both --host and --username"
+                    )
                 deployer = SftpCatalogDeployer(
                     host=args.host,
                     username=args.username,

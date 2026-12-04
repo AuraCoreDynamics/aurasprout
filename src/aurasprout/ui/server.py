@@ -1,4 +1,4 @@
-"""Tier 3 Loopback Management HTTP Server matching `aurasprout-management.openapi.json`."""
+"""Tier 3 Loopback Management HTTP Server matching `aurasprout/openapi.json`."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 
 from auraseed.mvenv.manager import MvenvManager
 
+from aurasprout import __version__
+
 from aurasprout.catalog.html_generator import generate_catalog_html
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
@@ -28,16 +30,18 @@ from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.registry import InstalledAppsRegistry
 from aurasprout.supervisor.runner import SproutSupervisor
 
+import re
+
 _LOG = logging.getLogger(__name__)
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+_LOOPBACK_HOST_RE = re.compile(
+    r"^(?:\[::1\]|localhost|127\.0\.0\.1|::1)(?::\d{1,5})?$", re.IGNORECASE
+)
 
 
 def _is_loopback_host(host: str) -> bool:
-    raw = (host or "").strip().lower()
-    if raw.startswith("[::1]"):
-        return True
-    host_only = raw.split(":", 1)[0]
-    return host_only in ("127.0.0.1", "localhost", "::1")
+    raw = (host or "").strip()
+    return bool(raw and _LOOPBACK_HOST_RE.match(raw))
 
 
 class ManagementServerState:
@@ -92,7 +96,7 @@ class ManagementServerState:
 
 
 class _ManagementRequestHandler(BaseHTTPRequestHandler):
-    server_version = "AuraSproutUI/4.3.0"
+    server_version = f"AuraSproutUI/{__version__}"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -147,11 +151,16 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_json(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or "0")
+    def _read_json(self, max_bytes: int = 16 * 1024 * 1024) -> Dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            raise ValueError("Invalid Content-Length header") from None
         self._body_consumed = True
         if length <= 0:
             return {}
+        if length > max_bytes:
+            raise ValueError(f"JSON payload exceeds maximum allowed size ({max_bytes} bytes)")
         raw = self.rfile.read(length)
         parsed = json.loads(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
@@ -170,10 +179,11 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
 
     def _catalog_http_base_url(self) -> str:
         host_hdr = (self.headers.get("Host") or "").strip()
-        if host_hdr:
+        if host_hdr and _is_loopback_host(host_hdr):
             return f"http://{host_hdr}/catalog"
         addr, port = self.server.server_address  # type: ignore[attr-defined]
-        return f"http://{addr}:{port}/catalog"
+        host_fmt = f"[{addr}]" if ":" in str(addr) else str(addr)
+        return f"http://{host_fmt}:{port}/catalog"
 
     def _send_bytes(
         self,
@@ -228,23 +238,30 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                             if isinstance(v_entry, dict) and v_entry.get("bundleFilename"):
                                 b_url = str(v_entry.get("bundleUrl") or "")
                                 if not b_url.startswith(("http://", "https://")):
-                                    v_entry["bundleUrl"] = f"{catalog_base}/apps/{app_id}/{v_entry['bundleFilename']}"
+                                    v_entry["bundleUrl"] = (
+                                        f"{catalog_base}/apps/{app_id}/{v_entry['bundleFilename']}"
+                                    )
             self._send_json(200, manifest_dict)
             return True
 
         for prefix, root_dir in (
             ("/catalog/apps/", st.catalog_manager.apps_dir),
             ("/catalog/channels/", st.catalog_manager.channels_dir),
+            ("/catalog/installers/", st.catalog_manager.catalog_dir / "installers"),
         ):
             if path.startswith(prefix):
-                rel = path[len(prefix):].lstrip("/")
+                rel = path[len(prefix) :].lstrip("/")
                 try:
                     target = validate_within_root(root_dir, rel)
                 except ValueError:
-                    self._send_json(400, {"error": "BadRequest", "detail": "Invalid catalog asset path"})
+                    self._send_json(
+                        400, {"error": "BadRequest", "detail": "Invalid catalog asset path"}
+                    )
                     return True
                 if not target.exists() or not target.is_file():
-                    self._send_json(404, {"error": "NotFound", "detail": f"Catalog artifact not found: {rel}"})
+                    self._send_json(
+                        404, {"error": "NotFound", "detail": f"Catalog artifact not found: {rel}"}
+                    )
                     return True
                 ctype = (
                     "application/json; charset=utf-8"
@@ -273,7 +290,9 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             port = self.server.server_port  # type: ignore[attr-defined]
             allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
             if f"{parsed.scheme}://{parsed.netloc}".lower() not in allowed_origins:
-                self._send_json(403, {"error": "ForbiddenOrigin", "detail": f"Origin rejected: {origin}"})
+                self._send_json(
+                    403, {"error": "ForbiddenOrigin", "detail": f"Origin rejected: {origin}"}
+                )
                 return False
         return True
 
@@ -289,12 +308,16 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         sid = morsel.value if morsel is not None else None
         expected_csrf = self.ui_state.get_session_csrf(sid)
         if not expected_csrf:
-            self._send_json(401, {"error": "Unauthorized", "detail": "Valid session cookie required"})
+            self._send_json(
+                401, {"error": "Unauthorized", "detail": "Valid session cookie required"}
+            )
             return False
 
         provided_csrf = self.headers.get("X-CSRF-Token") or ""
         if not hmac.compare_digest(provided_csrf, expected_csrf):
-            self._send_json(403, {"error": "CsrfValidationFailed", "detail": "Invalid X-CSRF-Token"})
+            self._send_json(
+                403, {"error": "CsrfValidationFailed", "detail": "Invalid X-CSRF-Token"}
+            )
             return False
         return True
 
@@ -327,18 +350,27 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/app.js":
             self._send_static(_STATIC_DIR / "app.js", "application/javascript; charset=utf-8")
             return
+        if method == "GET" and path == "/aurasprout.ico":
+            self._send_static(_STATIC_DIR / "aurasprout.ico", "image/x-icon")
+            return
+        if method == "GET" and path == "/aurasprout.png":
+            self._send_static(_STATIC_DIR / "aurasprout.png", "image/png")
+            return
 
         # Public health & hosted static HTTP catalog
         if method == "GET" and path in ("/api/health", "/api/v1/health"):
             self._send_json(
                 200,
-                {"status": "Healthy", "version": "4.3.0", "nodeId": self.ui_state.node_id},
+                {"status": "Healthy", "version": __version__, "nodeId": self.ui_state.node_id},
             )
             return
 
         if method == "GET" and (path == "/catalog" or path.startswith("/catalog/")):
-            if self._serve_hosted_catalog(path):
-                return
+            if not self._serve_hosted_catalog(path):
+                self._send_json(
+                    404, {"error": "NotFound", "detail": f"Catalog route not found: {path}"}
+                )
+            return
 
         if method == "POST" and path == "/api/v1/auth/session":
             try:
@@ -393,7 +425,9 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             if pkg_path:
                 src = Path(str(pkg_path)).resolve()
                 if src.is_dir():
-                    rec = st.installer.install_from_directory(src, dest_dir=dest_dir, channel=channel)
+                    rec = st.installer.install_from_directory(
+                        src, dest_dir=dest_dir, channel=channel
+                    )
                 else:
                     rec = st.installer.install_from_package(src, dest_dir=dest_dir, channel=channel)
             elif app_id:
@@ -420,7 +454,9 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                         except KeyError:
                             continue
                 if installed_rec is None:
-                    raise KeyError(f"Application {app_id!r} not found in local or attached catalogs")
+                    raise KeyError(
+                        f"Application {app_id!r} not found in local or attached catalogs"
+                    )
                 rec = installed_rec
             else:
                 raise ValueError("Provide either 'packagePath' or 'appId' to install")
@@ -428,7 +464,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/v1/apps/"):
-            rest = path[len("/api/v1/apps/"):]
+            rest = path[len("/api/v1/apps/") :]
             if rest.endswith("/launch") and method == "POST":
                 app_id = rest[: -len("/launch")]
                 body = self._read_json()
@@ -478,7 +514,9 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     if channel and (v_entry is None or v_entry.channel != channel):
                         continue
                     if q:
-                        hay = " ".join([app.app_id, app.name, app.display_name, app.description, *app.tags]).lower()
+                        hay = " ".join(
+                            [app.app_id, app.name, app.display_name, app.description, *app.tags]
+                        ).lower()
                         if q.lower() not in hay:
                             continue
                     seen[app.app_id] = {
@@ -516,15 +554,23 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     body = self._read_json()
                     target_url = body.get("url")
                 if not target_url:
-                    raise ValueError("Provide 'url' query param or JSON body to remove a catalog source")
+                    raise ValueError(
+                        "Provide 'url' query param or JSON body to remove a catalog source"
+                    )
                 removed = st.sources_registry.remove_source(str(target_url))
                 self._send_json(200, {"url": str(target_url), "removed": removed})
                 return
 
         if method == "POST" and path == "/api/v1/catalog/publish":
-            ctype = (self.headers.get("Content-Type") or "application/json").split(";", 1)[0].strip().lower()
+            ctype = (
+                (self.headers.get("Content-Type") or "application/json")
+                .split(";", 1)[0]
+                .strip()
+                .lower()
+            )
             ch = str(query.get("channel", ["stable"])[0] or "stable")
-            fname = query.get("filename", [None])[0] or self.headers.get("X-Filename")
+            raw_fname = query.get("filename", [None])[0] or self.headers.get("X-Filename")
+            fname = Path(str(raw_fname)).name if raw_fname else None
 
             if ctype in ("application/octet-stream", "application/zip", "application/x-gzip"):
                 raw_bytes = self._read_raw_body()
@@ -537,7 +583,10 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 full_ctype = self.headers.get("Content-Type") or ""
                 raw_bytes = self._read_raw_body()
                 msg = BytesParser(policy=email_policy).parsebytes(
-                    b"Content-Type: " + full_ctype.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw_bytes
+                    b"Content-Type: "
+                    + full_ctype.encode("latin-1")
+                    + b"\r\nMIME-Version: 1.0\r\n\r\n"
+                    + raw_bytes
                 )
                 pkg_bytes: Optional[bytes] = None
                 for part in msg.iter_parts():
@@ -550,7 +599,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                         if isinstance(payload, bytes):
                             pkg_bytes = payload
                             if part_fname and not fname:
-                                fname = part_fname
+                                fname = Path(str(part_fname)).name
                 if not pkg_bytes:
                     raise ValueError("Multipart upload missing 'package' or 'file' payload")
                 ver_entry = st.catalog_manager.publish_package(
@@ -563,21 +612,28 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 ch = str(body.get("channel") or ch or "stable")
                 if body.get("packageBase64"):
                     decoded = base64.b64decode(str(body["packageBase64"]), validate=True)
+                    body_fname = body.get("filename")
+                    safe_body_fname = Path(str(body_fname)).name if body_fname else None
                     ver_entry = st.catalog_manager.publish_package(
                         decoded,
                         channel=ch,
-                        filename=str(body.get("filename") or fname or "package.apkg"),
+                        filename=safe_body_fname or fname or "package.apkg",
                     )
                 elif body.get("packagePath"):
                     pkg_path = Path(str(body["packagePath"])).resolve()
                     ver_entry = st.catalog_manager.publish_package(pkg_path, channel=ch)
                 else:
-                    raise ValueError("Provide 'packagePath', 'packageBase64', or binary upload body")
+                    raise ValueError(
+                        "Provide 'packagePath', 'packageBase64', or binary upload body"
+                    )
 
             # Find published catalog entry
             published_app = None
             for app in st.catalog_manager.manifest.apps.values():
-                if ver_entry.version in app.versions and app.versions[ver_entry.version].bundle_sha256 == ver_entry.bundle_sha256:
+                if (
+                    ver_entry.version in app.versions
+                    and app.versions[ver_entry.version].bundle_sha256 == ver_entry.bundle_sha256
+                ):
                     published_app = app
                     break
             if published_app is None:
@@ -597,8 +653,14 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if method == "GET" and path.startswith("/api/v1/catalog/apps/") and path.endswith("/download"):
-            app_id = validate_identifier(path[len("/api/v1/catalog/apps/") : -len("/download")], "appId")
+        if (
+            method == "GET"
+            and path.startswith("/api/v1/catalog/apps/")
+            and path.endswith("/download")
+        ):
+            app_id = validate_identifier(
+                path[len("/api/v1/catalog/apps/") : -len("/download")], "appId"
+            )
             ver = query.get("version", [None])[0]
             ch = query.get("channel", [None])[0]
             bundle_path = st.catalog_manager.get_bundle_path(app_id, version=ver, channel=ch)
@@ -634,7 +696,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             return
 
         if method == "POST" and path.startswith("/api/v1/volunteer/"):
-            mas_id = path[len("/api/v1/volunteer/"):]
+            mas_id = path[len("/api/v1/volunteer/") :]
             body = self._read_json()
             enabled = bool(body["enabled"])
             svc_mode = "CellSingleton"
@@ -645,8 +707,9 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                         svc_mode = svc.mode
                         svc.volunteer_enabled = enabled if svc_mode != "LocalOnly" else False
                         matched_app = app
-            if matched_app is not None:
-                st.registry.register(matched_app)
+            if matched_app is None:
+                raise KeyError(f"Service {mas_id!r} does not belong to any installed application")
+            st.registry.register(matched_app)
             lease = st.lease_manager.set_volunteer_enabled(
                 mas_id=mas_id,
                 enabled=enabled,
@@ -694,7 +757,9 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
 
         if method == "GET" and path == "/api/v1/runtimes":
             runtimes: List[Dict[str, Any]] = []
-            for env in st.mvenv_manager.discover_interpreters(probe_capabilities=True, use_cache=True):
+            for env in st.mvenv_manager.discover_interpreters(
+                probe_capabilities=True, use_cache=True
+            ):
                 caps: Dict[str, str] = {}
                 if env.capabilities is not None:
                     caps = {
@@ -719,7 +784,10 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                         "pythonExecutable": rec.python_path,
                         "version": rec.python_version,
                         "isMvenv": True,
-                        "capabilities": {"sovereign": str(rec.is_sovereign), "packages": str(len(rec.packages))},
+                        "capabilities": {
+                            "sovereign": str(rec.is_sovereign),
+                            "packages": str(len(rec.packages)),
+                        },
                     }
                 )
             self._send_json(200, {"runtimes": runtimes})
@@ -739,7 +807,9 @@ class SproutManagementServer:
     ) -> None:
         resolved_host = host or os.environ.get("AURASPROUT_UI_HOST") or "127.0.0.1"
         if not _is_loopback_host(resolved_host):
-            raise ValueError(f"Tier 3 Management UI must bind strictly to loopback, got {resolved_host!r}")
+            raise ValueError(
+                f"Tier 3 Management UI must bind strictly to loopback, got {resolved_host!r}"
+            )
         raw_port = port if port is not None else int(os.environ.get("AURASPROUT_UI_PORT") or "0")
         self.host = resolved_host
         self.state = state or ManagementServerState()
@@ -754,7 +824,8 @@ class SproutManagementServer:
 
     @property
     def base_url(self) -> str:
-        return f"http://{self.host}:{self.port}"
+        host_fmt = f"[{self.host}]" if ":" in self.host else self.host
+        return f"http://{host_fmt}:{self.port}"
 
     @property
     def auth_url(self) -> str:

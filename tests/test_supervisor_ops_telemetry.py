@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 import sys
 import time
@@ -20,23 +21,24 @@ from aurasprout.contracts.paths import SproutPaths
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.supervisor.runner import SproutSupervisor
 
-OPS_SCHEMA_PATH = (
-    Path(__file__).resolve().parents[2] / "auragrid-api" / "schemas" / "ops-telemetry.schema.json"
+_API_ROOT = Path(
+    os.environ.get("AURAGRID_API_DIR") or (Path(__file__).resolve().parents[2] / "auragrid-api")
 )
-APP_MANIFEST_SCHEMA_PATH = (
-    Path(__file__).resolve().parents[2] / "auragrid-api" / "schemas" / "app.manifest.schema.json"
-)
+OPS_SCHEMA_PATH = _API_ROOT / "schemas" / "ops-telemetry.schema.json"
+APP_MANIFEST_SCHEMA_PATH = _API_ROOT / "schemas" / "app.manifest.schema.json"
 
 
 @pytest.fixture(scope="module")
 def ops_telemetry_schema() -> Dict[str, Any]:
-    assert OPS_SCHEMA_PATH.exists(), f"Missing schema file: {OPS_SCHEMA_PATH}"
+    if not OPS_SCHEMA_PATH.exists():
+        pytest.skip(f"Standalone checkout: missing sibling schema {OPS_SCHEMA_PATH}")
     return json.loads(OPS_SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
 def app_manifest_schema() -> Dict[str, Any]:
-    assert APP_MANIFEST_SCHEMA_PATH.exists(), f"Missing schema file: {APP_MANIFEST_SCHEMA_PATH}"
+    if not APP_MANIFEST_SCHEMA_PATH.exists():
+        pytest.skip(f"Standalone checkout: missing sibling schema {APP_MANIFEST_SCHEMA_PATH}")
     return json.loads(APP_MANIFEST_SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
@@ -163,10 +165,22 @@ def test_supervise_live_attached_workspace_without_versions_folder(
 
     # Initialize a real git commit so commitSha provenance resolves deterministically
     subprocess.run(["git", "init"], cwd=str(ws_dir), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.email", "dev@auracore.local"], cwd=str(ws_dir), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.name", "Aura Dev"], cwd=str(ws_dir), capture_output=True, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "dev@auracore.local"],
+        cwd=str(ws_dir),
+        capture_output=True,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Aura Dev"], cwd=str(ws_dir), capture_output=True, check=True
+    )
     subprocess.run(["git", "add", "."], cwd=str(ws_dir), capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "initial live workspace"], cwd=str(ws_dir), capture_output=True, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "initial live workspace"],
+        cwd=str(ws_dir),
+        capture_output=True,
+        check=True,
+    )
     expected_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=str(ws_dir), capture_output=True, text=True, check=True
     ).stdout.strip()
@@ -304,7 +318,9 @@ def test_unhandled_exception_emits_schema_valid_log_error_and_crash_events(
         assert crash_payload["exitCode"] == st1.exit_code
         assert crash_payload["restartCount"] == 0
         assert crash_payload["uptimeSeconds"] >= 0
-        assert any("ValueError: invalid zero tile scale" in ln for ln in crash_payload["stderrTail"])
+        assert any(
+            "ValueError: invalid zero tile scale" in ln for ln in crash_payload["stderrTail"]
+        )
 
         # Re-running the identical crash produces deterministic fingerprints and increments restartCount
         st2 = supervisor.start_installed_service("crash-demo", mas_id="crash-worker")

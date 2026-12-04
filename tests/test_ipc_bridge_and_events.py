@@ -83,7 +83,12 @@ def test_ipc_bridge_full_sdk_interop_and_sqlite_truncate(tmp_path: Path) -> None
             assert storage.read_range("outputs/result.bin", 2, 4) == b"2345"
             assert storage.exists("outputs/result.bin") is True
 
-            assert ipc.post("/cell/service-port", json={"serviceName": "svc-1", "port": 9100}).status_code == 200
+            assert (
+                ipc.post(
+                    "/cell/service-port", json={"serviceName": "svc-1", "port": 9100}
+                ).status_code
+                == 200
+            )
             reg = RegistryClient(ipc)
             assert any(e.service_name == "svc-1" for e in reg.discover("svc-1"))
 
@@ -153,4 +158,3 @@ def test_supervisor_injects_ipc_env_and_enforces_volunteer_opt_in(tmp_path: Path
         assert not paths.nodes_dir.exists() or not any(paths.nodes_dir.iterdir())
     finally:
         supervisor.shutdown()
-

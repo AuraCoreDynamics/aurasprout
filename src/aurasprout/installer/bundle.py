@@ -50,7 +50,7 @@ for %%X in (python.exe) do (
 )
 
 :: 2. Search common user & system install paths
-set "CANDIDATE_PATHS=%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe %LOCALAPPDATA%\\Programs\\Python\\Python311\\python.exe %LOCALAPPDATA%\\Programs\\Python\\Python310\\python.exe %PROGRAMFILES%\\Python312\\python.exe %PROGRAMFILES%\\Python311\\python.exe %PROGRAMFILES%\\Python310\\python.exe"
+set "CANDIDATE_PATHS=%LOCALAPPDATA%\\Programs\\Python\\Python314\\python.exe %LOCALAPPDATA%\\Programs\\Python\\Python313\\python.exe %LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe %LOCALAPPDATA%\\Programs\\Python\\Python311\\python.exe %LOCALAPPDATA%\\Programs\\Python\\Python310\\python.exe %PROGRAMFILES%\\Python314\\python.exe %PROGRAMFILES%\\Python313\\python.exe %PROGRAMFILES%\\Python312\\python.exe %PROGRAMFILES%\\Python311\\python.exe %PROGRAMFILES%\\Python310\\python.exe"
 
 for %%P in (%CANDIDATE_PATHS%) do (
     if exist "%%P" (
@@ -114,9 +114,13 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 # 1. Discover Python using PATH and standard locations
 $PythonCandidates = @(
     "python.exe",
+    "$env:LOCALAPPDATA\\Programs\\Python\\Python314\\python.exe",
+    "$env:LOCALAPPDATA\\Programs\\Python\\Python313\\python.exe",
     "$env:LOCALAPPDATA\\Programs\\Python\\Python312\\python.exe",
     "$env:LOCALAPPDATA\\Programs\\Python\\Python311\\python.exe",
     "$env:LOCALAPPDATA\\Programs\\Python\\Python310\\python.exe",
+    "$env:ProgramFiles\\Python314\\python.exe",
+    "$env:ProgramFiles\\Python313\\python.exe",
     "$env:ProgramFiles\\Python312\\python.exe",
     "$env:ProgramFiles\\Python311\\python.exe",
     "$env:ProgramFiles\\Python310\\python.exe",
@@ -129,7 +133,7 @@ foreach ($cand in $PythonCandidates) {
         $cmd = Get-Command $cand -ErrorAction SilentlyContinue
         $p = if ($cmd) { $cmd.Source } else { $cand }
         if (Test-Path $p) {
-            $test = & $p -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+            $test = & $p -c "import sys, venv; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
             if ($LASTEXITCODE -eq 0) {
                 $ValidPython = $p
                 break
@@ -138,28 +142,27 @@ foreach ($cand in $PythonCandidates) {
     } catch {}
 }
 
-# 2. Automated bootstrap fallback if Python is missing
+# 2. Automated bootstrap fallback if Python with venv is missing
 if (-not $ValidPython) {
-    Write-Host "[AuraSprout] No Python 3.10+ found. Bootstrapping user-space Python runtime..." -ForegroundColor Yellow
+    Write-Host "[AuraSprout] No Python 3.10+ with venv found. Bootstrapping user-space Python runtime..." -ForegroundColor Yellow
     $BootstrapTarget = "$env:LOCALAPPDATA\\AuraSeed\\base_python"
+    $ExtractStage = "$env:LOCALAPPDATA\\AuraSeed\\_python_stage"
     New-Item -ItemType Directory -Force -Path $BootstrapTarget | Out-Null
-    
-    # Standalone embeddable python download
+    New-Item -ItemType Directory -Force -Path $ExtractStage | Out-Null
+
     $PyVer = "3.12.8"
-    $ZipUrl = "https://www.python.org/ftp/python/$PyVer/python-$PyVer-embed-amd64.zip"
-    $ZipDest = "$BootstrapTarget\\python-embed.zip"
-    Write-Host "[AuraSprout] Downloading $ZipUrl..." -ForegroundColor Gray
+    $PkgUrl = "https://www.nuget.org/api/v2/package/python/$PyVer"
+    $PkgDest = "$ExtractStage\\python-$PyVer.zip"
+    Write-Host "[AuraSprout] Downloading full user-space Python $PyVer runtime..." -ForegroundColor Gray
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $ZipUrl -OutFile $ZipDest
-    Expand-Archive -Path $ZipDest -DestinationPath $BootstrapTarget -Force
-    Remove-Item -Path $ZipDest -Force -ErrorAction SilentlyContinue
-    
-    # Enable site-packages in embeddable zip
-    $PthFile = Get-ChildItem -Path $BootstrapTarget -Filter "*._pth" | Select-Object -First 1
-    if ($PthFile) {
-        Add-Content -Path $PthFile.FullName -Value "`nimport site"
+    Invoke-WebRequest -Uri $PkgUrl -OutFile $PkgDest
+    Expand-Archive -Path $PkgDest -DestinationPath $ExtractStage -Force
+    $ToolsDir = Join-Path $ExtractStage "tools"
+    if (Test-Path $ToolsDir) {
+        Copy-Item -Path "$ToolsDir\\*" -Destination $BootstrapTarget -Recurse -Force
     }
-    
+    Remove-Item -Path $ExtractStage -Recurse -Force -ErrorAction SilentlyContinue
+
     $ValidPython = "$BootstrapTarget\\python.exe"
 }
 
@@ -260,7 +263,7 @@ def build_native_installer_zip(
     out_dir: Path,
     aurasprout_dir: Path,
     auraseed_dir: Path,
-    version: str = "0.1.2",
+    version: str = "0.2.0",
 ) -> Path:
     """Build a zero-privilege, ready-to-run `aurasprout-<version>-installer.zip` bundle."""
     out_dir = Path(out_dir).resolve()
@@ -319,4 +322,3 @@ def build_native_installer_zip(
         return zip_path
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
-

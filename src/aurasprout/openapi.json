@@ -1,17 +1,30 @@
 {
-  "openapi": "3.0.3",
+  "openapi": "3.1.0",
   "info": {
-    "title": "AuraSprout Management HTTP API",
-    "version": "0.1.2",
-    "description": "Tier 3 Loopback Management HTTP Server for AuraSprout application lifecycle, catalogs, coordination, and sovereign runtime supervision."
+    "title": "AuraSprout Local Management Portal API",
+    "version": "0.2.0",
+    "description": "OpenAPI 3.1 contract for AuraSprout's loopback user-space management server consumed by the Tray app, CLI, and Tier-3 browser Web UI."
   },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:0",
+      "description": "Localhost Tier-3 loopback management HTTP server"
+    }
+  ],
+  "security": [
+    {
+      "SessionCookie": [],
+      "CsrfHeader": []
+    }
+  ],
   "paths": {
     "/api/health": {
       "get": {
-        "summary": "Health status probe",
+        "summary": "Liveness check",
+        "security": [],
         "responses": {
           "200": {
-            "description": "Health status response",
+            "description": "Healthy management server",
             "content": {
               "application/json": {
                 "schema": {
@@ -25,10 +38,11 @@
     },
     "/api/v1/health": {
       "get": {
-        "summary": "V1 health status probe",
+        "summary": "Versioned health check",
+        "security": [],
         "responses": {
           "200": {
-            "description": "Health status response",
+            "description": "Healthy management server",
             "content": {
               "application/json": {
                 "schema": {
@@ -42,44 +56,52 @@
     },
     "/api/v1/auth/session": {
       "post": {
-        "summary": "Exchange bootstrap token for session cookie and CSRF token",
+        "summary": "Exchange ephemeral #fragment token for HttpOnly SameSite=Strict session cookie and CSRF token",
+        "security": [],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "token": { "type": "string" }
-                },
-                "required": ["token"]
+                "$ref": "#/components/schemas/SessionExchangeRequest"
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Session established" },
-          "401": { "description": "Invalid bootstrap token" }
+          "200": {
+            "description": "Session initialized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionExchangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/apps": {
       "get": {
-        "summary": "List all installed applications",
+        "summary": "List locally installed applications and their services",
         "responses": {
           "200": {
-            "description": "List of installed applications",
+            "description": "Installed application list",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "apps": {
-                      "type": "array",
-                      "items": { "$ref": "#/components/schemas/InstalledAppSummary" }
-                    }
-                  },
-                  "required": ["apps"]
+                  "$ref": "#/components/schemas/InstalledAppsResponse"
                 }
               }
             }
@@ -89,57 +111,158 @@
     },
     "/api/v1/apps/install": {
       "post": {
-        "summary": "Install application from package or catalog",
+        "summary": "Install an application from a local package path or catalog entry",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallAppRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Application installed successfully" }
+          "200": {
+            "description": "Installed application metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledAppSummary"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/apps/{appId}": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "get": {
-        "summary": "Get application details",
-        "parameters": [
-          { "name": "appId", "in": "path", "required": true, "schema": { "type": "string" } }
-        ],
+        "summary": "Get details of an installed application",
         "responses": {
-          "200": { "description": "Application details" },
-          "404": { "description": "Application not found" }
+          "200": {
+            "description": "Installed application details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledAppSummary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "App not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
         }
       },
       "delete": {
-        "summary": "Uninstall application",
-        "parameters": [
-          { "name": "appId", "in": "path", "required": true, "schema": { "type": "string" } }
-        ],
+        "summary": "Uninstall an application",
         "responses": {
-          "200": { "description": "Application uninstalled" }
+          "200": {
+            "description": "Uninstalled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UninstallAppResponse"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/apps/{appId}/launch": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
-        "summary": "Launch application entrypoint",
-        "parameters": [
-          { "name": "appId", "in": "path", "required": true, "schema": { "type": "string" } }
-        ],
+        "summary": "Launch GUI entrypoint or LocalOnly service for appId",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaunchAppRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Process launched" }
+          "200": {
+            "description": "Launch confirmation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchAppResponse"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/catalog": {
       "get": {
-        "summary": "Query application catalog",
+        "summary": "Query unified application catalog entries across attached sources",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stable",
+                "preview",
+                "canary",
+                "nightly"
+              ]
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "Catalog search results" }
-        }
-      }
-    },
-    "/api/v1/catalog/publish": {
-      "post": {
-        "summary": "Publish application package to local catalog",
-        "responses": {
-          "200": { "description": "Package published" }
+          "200": {
+            "description": "Catalog query results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogQueryResponse"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -147,118 +270,902 @@
       "get": {
         "summary": "List attached catalog sources",
         "responses": {
-          "200": { "description": "List of catalog sources" }
+          "200": {
+            "description": "Attached catalog sources",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSourcesResponse"
+                }
+              }
+            }
+          }
         }
       },
       "post": {
-        "summary": "Attach new catalog source",
+        "summary": "Attach or update a catalog source",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogSourceItem"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Source attached" }
+          "200": {
+            "description": "Saved source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSourceItem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Detach a catalog source by URL query parameter or JSON body",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detached source status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoveCatalogSourceResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/publish": {
+      "post": {
+        "summary": "Publish a packaged .apkg bundle with SHA-256 verification",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "default": "stable" }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPackageRequest"
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "package": {
+                    "type": "string",
+                    "contentMediaType": "application/octet-stream"
+                  },
+                  "channel": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Published package entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogEntrySummary"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/volunteer": {
       "get": {
-        "summary": "List cell volunteer services",
+        "summary": "List opt-in volunteer statuses for all supervised MAS services",
         "responses": {
-          "200": { "description": "Volunteer services status" }
+          "200": {
+            "description": "Volunteer status list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolunteerListResponse"
+                }
+              }
+            }
+          }
         }
       }
     },
-    "/api/v1/volunteer/{serviceName}": {
+    "/api/v1/volunteer/{masId}": {
+      "parameters": [
+        {
+          "name": "masId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
-        "summary": "Configure volunteer mode for service",
-        "parameters": [
-          { "name": "serviceName", "in": "path", "required": true, "schema": { "type": "string" } }
-        ],
+        "summary": "Enable or disable collaborative volunteering for masId",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetVolunteerStateRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Volunteer mode updated" }
+          "200": {
+            "description": "Updated volunteer lease state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolunteerStateItem"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/conflicts": {
       "get": {
-        "summary": "List active deconfliction events",
+        "summary": "List pending lease/batch conflicts for interactive resolution",
         "responses": {
-          "200": { "description": "Active conflicts" }
+          "200": {
+            "description": "Pending conflicts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementConflictsResponse"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/conflicts/{conflictId}/resolve": {
+      "parameters": [
+        {
+          "name": "conflictId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
-        "summary": "Resolve conflict",
-        "parameters": [
-          { "name": "conflictId", "in": "path", "required": true, "schema": { "type": "string" } }
-        ],
+        "summary": "Resolve a pending lease/batch conflict",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveManagementConflictRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Conflict resolved" }
+          "200": {
+            "description": "Updated volunteer state post resolution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolunteerStateItem"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/v1/runtimes": {
       "get": {
-        "summary": "List discovered and managed Python runtimes",
+        "summary": "List discovered Python runtimes and sovereign mvenvs via AuraSeed",
         "responses": {
-          "200": { "description": "Discovered runtimes" }
+          "200": {
+            "description": "Discovered runtimes and mvenvs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimesResponse"
+                }
+              }
+            }
+          }
         }
       }
     },
-    "/api/v1/runtimes/discover": {
-      "post": {
-        "summary": "Trigger discovery of host Python environments",
-        "responses": {
-          "200": { "description": "Discovery results" }
+    "/api/v1/catalog/apps/{appId}/download": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
         }
-      }
-    },
-    "/api/v1/runtimes/create": {
-      "post": {
-        "summary": "Create sovereign mvenv",
+      ],
+      "get": {
+        "summary": "Download packaged .apkg bundle for appId",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stable",
+                "preview",
+                "canary",
+                "nightly"
+              ]
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "Mvenv created" }
-        }
-      }
-    },
-    "/api/v1/runtimes/merge": {
-      "post": {
-        "summary": "Merge multiple mvenvs into consolidated environment",
-        "responses": {
-          "200": { "description": "Mvenvs merged" }
+          "200": {
+            "description": "Binary .apkg package stream",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/octet-stream"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bundle not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
         }
       }
     }
   },
   "components": {
+    "securitySchemes": {
+      "SessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "aurasprout_session"
+      },
+      "CsrfHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token"
+      }
+    },
     "schemas": {
+      "ApiError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ManagementHealthResponse": {
         "type": "object",
-        "properties": {
-          "status": { "type": "string", "example": "Healthy" },
-          "version": { "type": "string", "example": "4.3.0" },
-          "nodeId": { "type": "string", "example": "sprout-node" }
-        },
         "required": [
           "status",
           "version",
           "nodeId"
-        ]
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionExchangeRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "SessionExchangeResponse": {
+        "type": "object",
+        "required": [
+          "authenticated",
+          "csrfToken"
+        ],
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "csrfToken": {
+            "type": "string"
+          }
+        }
+      },
+      "InstalledServiceSummary": {
+        "type": "object",
+        "required": [
+          "masId",
+          "mode",
+          "runtime",
+          "volunteerEnabled",
+          "state"
+        ],
+        "properties": {
+          "masId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "LocalOnly",
+              "CellSingleton",
+              "Distributed"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "volunteerEnabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
       },
       "InstalledAppSummary": {
         "type": "object",
-        "properties": {
-          "appId": { "type": "string" },
-          "name": { "type": "string" },
-          "version": { "type": "string" },
-          "channel": { "type": "string" },
-          "installDir": { "type": "string" },
-          "installedAtUtc": { "type": "string" }
-        },
         "required": [
           "appId",
           "name",
           "version",
-          "installDir"
-        ]
+          "installPath",
+          "services"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "installPath": {
+            "type": "string"
+          },
+          "mvenvName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "channel": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstalledServiceSummary"
+            }
+          }
+        }
+      },
+      "InstalledAppsResponse": {
+        "type": "object",
+        "required": [
+          "apps"
+        ],
+        "properties": {
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstalledAppSummary"
+            }
+          }
+        }
+      },
+      "InstallAppRequest": {
+        "type": "object",
+        "properties": {
+          "packagePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "appId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "channel": {
+            "type": "string",
+            "default": "stable"
+          },
+          "destDir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UninstallAppResponse": {
+        "type": "object",
+        "required": [
+          "appId",
+          "uninstalled"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "uninstalled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LaunchAppRequest": {
+        "type": "object",
+        "properties": {
+          "entrypointName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LaunchAppResponse": {
+        "type": "object",
+        "required": [
+          "appId",
+          "launched",
+          "pid"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "launched": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "CatalogEntrySummary": {
+        "type": "object",
+        "required": [
+          "appId",
+          "name",
+          "displayName",
+          "latestVersion",
+          "channel"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "latestVersion": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "stable",
+              "preview",
+              "canary",
+              "nightly"
+            ]
+          },
+          "bundleSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CatalogQueryResponse": {
+        "type": "object",
+        "required": [
+          "apps"
+        ],
+        "properties": {
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntrySummary"
+            }
+          }
+        }
+      },
+      "CatalogSourceItem": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CatalogSourcesResponse": {
+        "type": "object",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSourceItem"
+            }
+          }
+        }
+      },
+      "PublishPackageRequest": {
+        "type": "object",
+        "required": [
+          "packagePath"
+        ],
+        "properties": {
+          "packagePath": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "default": "stable"
+          }
+        }
+      },
+      "SetVolunteerStateRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VolunteerStateItem": {
+        "type": "object",
+        "required": [
+          "masId",
+          "mode",
+          "volunteerEnabled",
+          "state"
+        ],
+        "properties": {
+          "masId": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "LocalOnly",
+              "CellSingleton",
+              "Distributed"
+            ]
+          },
+          "volunteerEnabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "holderNodeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "holderUser": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fencingToken": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "activitySummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progressPct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "VolunteerListResponse": {
+        "type": "object",
+        "required": [
+          "services"
+        ],
+        "properties": {
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VolunteerStateItem"
+            }
+          }
+        }
+      },
+      "ConflictItem": {
+        "type": "object",
+        "required": [
+          "conflictId",
+          "masId",
+          "localNodeId",
+          "localFencingToken",
+          "remoteHolderNodeId",
+          "remoteHolderUser",
+          "remoteFencingToken",
+          "uncommittedItemCount",
+          "detectedAtUtc",
+          "availableResolutions"
+        ],
+        "properties": {
+          "conflictId": {
+            "type": "string"
+          },
+          "masId": {
+            "type": "string"
+          },
+          "localNodeId": {
+            "type": "string"
+          },
+          "localFencingToken": {
+            "type": "integer"
+          },
+          "remoteHolderNodeId": {
+            "type": "string"
+          },
+          "remoteHolderUser": {
+            "type": "string"
+          },
+          "remoteFencingToken": {
+            "type": "integer"
+          },
+          "uncommittedItemCount": {
+            "type": "integer"
+          },
+          "detectedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "availableResolutions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "DiscardLocalAndSync",
+                "KeepLocalAndStageMerge",
+                "TakeOverStaleLock",
+                "YieldToPeer"
+              ]
+            }
+          }
+        }
+      },
+      "ManagementConflictsResponse": {
+        "type": "object",
+        "required": [
+          "conflicts"
+        ],
+        "properties": {
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConflictItem"
+            }
+          }
+        }
+      },
+      "ResolveManagementConflictRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "DiscardLocalAndSync",
+              "KeepLocalAndStageMerge",
+              "TakeOverStaleLock",
+              "YieldToPeer"
+            ]
+          }
+        }
+      },
+      "RuntimeItem": {
+        "type": "object",
+        "required": [
+          "name",
+          "pythonExecutable",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pythonExecutable": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "isMvenv": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RuntimesResponse": {
+        "type": "object",
+        "required": [
+          "runtimes"
+        ],
+        "properties": {
+          "runtimes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuntimeItem"
+            }
+          }
+        }
+      },
+      "RemoveCatalogSourceResponse": {
+        "type": "object",
+        "required": [
+          "url",
+          "removed"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        }
       }
     }
   }

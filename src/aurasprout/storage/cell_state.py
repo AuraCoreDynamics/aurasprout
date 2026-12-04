@@ -39,16 +39,29 @@ class CellConfigManager:
 
     def _read_state(self) -> Dict[str, Any]:
         if not self.paths.cell_config_file.exists():
-            return {"values": {}, "maxVersion": 0, "lastModified": _utc_now_iso(), "lastModifiedByNodeId": None}
+            return {
+                "values": {},
+                "maxVersion": 0,
+                "lastModified": _utc_now_iso(),
+                "lastModifiedByNodeId": None,
+            }
         data = json.loads(self.paths.cell_config_file.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or "values" not in data:
-            return {"values": {}, "maxVersion": 0, "lastModified": _utc_now_iso(), "lastModifiedByNodeId": None}
+            return {
+                "values": {},
+                "maxVersion": 0,
+                "lastModified": _utc_now_iso(),
+                "lastModifiedByNodeId": None,
+            }
         return data
 
     def get_all(self) -> Dict[str, Any]:
         with self.mutex:
             state = self._read_state()
-            return {"config": dict(state.get("values") or {}), "metadata": self._metadata_from_state(state)}
+            return {
+                "config": dict(state.get("values") or {}),
+                "metadata": self._metadata_from_state(state),
+            }
 
     def _metadata_from_state(self, state: Dict[str, Any]) -> Dict[str, Any]:
         values = state.get("values") or {}
@@ -57,7 +70,9 @@ class CellConfigManager:
             "maxVersion": int(state.get("maxVersion") or 0),
             "lastModified": str(state.get("lastModified") or _utc_now_iso()),
             "lastModifiedByNodeId": state.get("lastModifiedByNodeId"),
-            "synchronizedNodeCount": len(list(self.paths.nodes_dir.glob("*.json"))) if self.paths.nodes_dir.exists() else 1,
+            "synchronizedNodeCount": len(list(self.paths.nodes_dir.glob("*.json")))
+            if self.paths.nodes_dir.exists()
+            else 1,
             "storagePath": str(self.paths.cell_config_file),
         }
 
@@ -134,11 +149,14 @@ class ServiceRegistryManager:
         with self.mutex:
             items = self._read_services()
             filtered = [
-                e for e in items
+                e
+                for e in items
                 if not (e.get("serviceId") == svc_id and e.get("nodeId") == node_id)
             ]
             filtered.append(normalized)
-            _atomic_write_json(self.paths.services_file, {"endpoints": filtered, "updatedAt": _utc_now_iso()})
+            _atomic_write_json(
+                self.paths.services_file, {"endpoints": filtered, "updatedAt": _utc_now_iso()}
+            )
         return normalized
 
     def unregister_node_service(self, service_name: str, node_id: str) -> None:
@@ -147,10 +165,13 @@ class ServiceRegistryManager:
                 return
             items = self._read_services()
             filtered = [
-                e for e in items
+                e
+                for e in items
                 if not (e.get("serviceName") == service_name and e.get("nodeId") == node_id)
             ]
-            _atomic_write_json(self.paths.services_file, {"endpoints": filtered, "updatedAt": _utc_now_iso()})
+            _atomic_write_json(
+                self.paths.services_file, {"endpoints": filtered, "updatedAt": _utc_now_iso()}
+            )
 
     def discover(self, service_name: str) -> List[Dict[str, Any]]:
         with self.mutex:
@@ -267,7 +288,9 @@ class GovernanceManager:
         self.paths = paths or SproutPaths()
         self.mutex = SproutMutex(self.paths.lock_dir("governance"))
 
-    def _append_audit(self, action: str, user_id: Optional[str], resource_id: Optional[str], permitted: bool) -> None:
+    def _append_audit(
+        self, action: str, user_id: Optional[str], resource_id: Optional[str], permitted: bool
+    ) -> None:
         entry = {
             "id": uuid.uuid4().hex,
             "timestamp": _utc_now_iso(),
@@ -283,13 +306,17 @@ class GovernanceManager:
             entries: List[Dict[str, Any]] = []
             if self.paths.audit_log_file.exists():
                 try:
-                    entries = list(json.loads(self.paths.audit_log_file.read_text(encoding="utf-8")))
+                    entries = list(
+                        json.loads(self.paths.audit_log_file.read_text(encoding="utf-8"))
+                    )
                 except (OSError, json.JSONDecodeError):
                     entries = []
             entries.insert(0, entry)
             _atomic_write_json(self.paths.audit_log_file, entries[:1000])
 
-    def evaluate(self, action: str, resource_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+    def evaluate(
+        self, action: str, resource_id: str, user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         decision = {
             "isPermitted": True,
             "denyReason": None,
@@ -421,4 +448,3 @@ class FencedStorageManager:
             if path.is_file() and not path.name.endswith(".tmp"):
                 files.append(path.relative_to(base).as_posix())
         return files
-

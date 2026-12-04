@@ -8,4 +8,3 @@ __all__ = [
     "SproutManagementServer",
     "launch_desktop_hub",
 ]
-

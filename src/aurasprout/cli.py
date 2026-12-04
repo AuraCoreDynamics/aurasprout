@@ -47,35 +47,63 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default 127.0.0.1)")
     p_ui.add_argument("--port", type=int, default=0, help="Loopback port (0 = ephemeral)")
     p_ui.add_argument("--token", default=None, help="Optional explicit UI bootstrap token")
-    p_ui.add_argument("--token-file", default=None, help="Write bootstrap token & URL metadata to JSON file on startup")
+    p_ui.add_argument(
+        "--token-file",
+        default=None,
+        help="Write bootstrap token & URL metadata to JSON file on startup",
+    )
     p_ui.add_argument("--json", action="store_true", help="Print server URL JSON and wait")
 
-    subparsers.add_parser("desktop", help="Launch AuraSprout Tkinter Desktop Hub (composes AuraSeed)")
+    subparsers.add_parser(
+        "desktop", help="Launch AuraSprout Tkinter Desktop Hub (composes AuraSeed)"
+    )
 
     p_ipc = subparsers.add_parser("ipc", help="Start standalone Tier 2 loopback IPC bridge server")
     p_ipc.add_argument("--host", default="127.0.0.1", help="Loopback bind host")
     p_ipc.add_argument("--port", type=int, default=0, help="Loopback port")
     p_ipc.add_argument("--token", default=None, help="Explicit IPC secret token")
 
-    p_si = subparsers.add_parser("self-install", help="Cleanroom standalone user-space install of AuraSprout")
+    p_si = subparsers.add_parser(
+        "self-install", help="Cleanroom standalone user-space install of AuraSprout"
+    )
     p_si.add_argument("--dest", default=None, help="Target standalone venv directory")
-    p_si.add_argument("--base-python", default=None, help="Base Python executable to create standalone venv from")
+    p_si.add_argument(
+        "--base-python", default=None, help="Base Python executable to create standalone venv from"
+    )
     p_si.add_argument("--source", default=None, help="Local AuraSprout source directory")
-    p_si.add_argument("--dep", action="append", default=None, help="Local dependency repo path (repeatable)")
+    p_si.add_argument(
+        "--dep", action="append", default=None, help="Local dependency repo path (repeatable)"
+    )
     p_si.add_argument("--wheelhouse", default=None, help="Optional offline wheelhouse directory")
-    p_si.add_argument("--editable", action="store_true", help="Install local sources in editable mode")
-    p_si.add_argument("--no-register", action="store_true", help="Skip OS registry and HKCU env var registration")
-    p_si.add_argument("--add-to-path", action="store_true", help="Add standalone bin directory to HKCU PATH")
+    p_si.add_argument(
+        "--editable", action="store_true", help="Install local sources in editable mode"
+    )
+    p_si.add_argument(
+        "--no-register", action="store_true", help="Skip OS registry and HKCU env var registration"
+    )
+    p_si.add_argument(
+        "--add-to-path", action="store_true", help="Add standalone bin directory to HKCU PATH"
+    )
     p_si.add_argument("--shortcut", action="store_true", help="Create user desktop shortcut")
     p_si.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_su = subparsers.add_parser("self-uninstall", help="Full cleanup/uninstall of AuraSprout user & OS state")
+    p_su = subparsers.add_parser(
+        "self-uninstall", help="Full cleanup/uninstall of AuraSprout user & OS state"
+    )
     p_su.add_argument("--yes", "-y", action="store_true", help="Confirm cleanup without prompt")
     p_su.add_argument("--dest", default=None, help="Explicit standalone directory to remove")
-    p_su.add_argument("--keep-apps", action="store_true", help="Do not uninstall installed apps first")
+    p_su.add_argument(
+        "--keep-apps", action="store_true", help="Do not uninstall installed apps first"
+    )
     p_su.add_argument("--keep-mvenvs", action="store_true", help="Preserve app mvenvs")
-    p_su.add_argument("--no-registry", action="store_true", help="Skip HKCU registry and env var cleanup")
-    p_su.add_argument("--remove-package", action="store_true", help="Also pip-uninstall aurasprout from active interpreter")
+    p_su.add_argument(
+        "--no-registry", action="store_true", help="Skip HKCU registry and env var cleanup"
+    )
+    p_su.add_argument(
+        "--remove-package",
+        action="store_true",
+        help="Also pip-uninstall aurasprout from active interpreter",
+    )
     p_su.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_clean = subparsers.add_parser("cleanup", help="Clean up installed apps or AuraSprout itself")
@@ -88,10 +116,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_c_self = clean_sub.add_parser("self", help="Full cleanup of AuraSprout user & OS state")
     p_c_self.add_argument("--yes", "-y", action="store_true", help="Confirm cleanup without prompt")
     p_c_self.add_argument("--dest", default=None, help="Explicit standalone directory to remove")
-    p_c_self.add_argument("--keep-apps", action="store_true", help="Do not uninstall installed apps first")
+    p_c_self.add_argument(
+        "--keep-apps", action="store_true", help="Do not uninstall installed apps first"
+    )
     p_c_self.add_argument("--keep-mvenvs", action="store_true", help="Preserve app mvenvs")
-    p_c_self.add_argument("--no-registry", action="store_true", help="Skip HKCU registry and env var cleanup")
-    p_c_self.add_argument("--remove-package", action="store_true", help="Also pip-uninstall aurasprout from active interpreter")
+    p_c_self.add_argument(
+        "--no-registry", action="store_true", help="Skip HKCU registry and env var cleanup"
+    )
+    p_c_self.add_argument(
+        "--remove-package",
+        action="store_true",
+        help="Also pip-uninstall aurasprout from active interpreter",
+    )
     p_c_self.add_argument("--json", action="store_true", help="Emit JSON output")
 
     return parser
@@ -144,7 +180,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 tf.parent.mkdir(parents=True, exist_ok=True)
                 tf.write_text(json.dumps(info, indent=2), encoding="utf-8")
             if args.json:
-                print(json.dumps({"url": srv.auth_url, "baseUrl": srv.base_url, "catalogUrl": f"{srv.base_url}/catalog", "port": srv.port}), flush=True)
+                print(
+                    json.dumps(
+                        {
+                            "url": srv.auth_url,
+                            "baseUrl": srv.base_url,
+                            "catalogUrl": f"{srv.base_url}/catalog",
+                            "port": srv.port,
+                        }
+                    ),
+                    flush=True,
+                )
             else:
                 print(f"AuraSprout Web UI listening on {srv.auth_url}", flush=True)
             return _wait_forever()
@@ -169,9 +215,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Installed AuraSprout standalone -> {report['install_dir']}")
         return 0
 
-    if args.command == "self-uninstall" or (args.command == "cleanup" and args.cleanup_cmd == "self"):
+    if args.command == "self-uninstall" or (
+        args.command == "cleanup" and args.cleanup_cmd == "self"
+    ):
         if not args.yes and sys.stdin.isatty():
-            reply = input("[AuraSprout] Remove all AuraSprout apps, user dirs, env vars, and registry keys? [y/N]: ").strip().lower()
+            reply = (
+                input(
+                    "[AuraSprout] Remove all AuraSprout apps, user dirs, env vars, and registry keys? [y/N]: "
+                )
+                .strip()
+                .lower()
+            )
             if reply not in ("y", "yes"):
                 print("[AuraSprout] Cleanup cancelled.")
                 return 1
@@ -203,7 +257,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if removed else 1
 
     if args.command == "ipc":
-        with IpcBridgeServer(host=args.host, port=args.port, paths=paths, ipc_token=args.token) as srv:
+        with IpcBridgeServer(
+            host=args.host, port=args.port, paths=paths, ipc_token=args.token
+        ) as srv:
             print(
                 json.dumps({"url": srv.base_url, "port": srv.port, "token": srv.ipc_token}),
                 flush=True,
@@ -216,4 +272,3 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

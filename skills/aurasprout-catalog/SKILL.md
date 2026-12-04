@@ -1,5 +1,5 @@
 ---
-name: auraseed-catalog
+name: aurasprout-catalog
 description: >-
   Manage, publish, push, browse, and install applications from AuraSprout Application Catalogs.
   Covers static web portal deployments (GitLab Pages, GitHub Pages, Confluence), HTTP catalog

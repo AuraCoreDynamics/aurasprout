@@ -98,4 +98,3 @@ def extract_archive_safely(archive_path: Path, dest_dir: Path) -> List[Path]:
         return extracted
 
     raise ValueError(f"Unsupported package archive format: {src}")
-

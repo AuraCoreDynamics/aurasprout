@@ -14,6 +14,9 @@ import shutil
 import subprocess
 from typing import List, Tuple
 
+from aurasprout.contracts.paths import is_junction_or_reparse
+from aurasprout.installer.autostart import windowless_creationflags
+
 
 def get_detected_harness_roots() -> List[Tuple[str, Path]]:
     """Detect installed agent client harness paths on the host system.
@@ -41,12 +44,11 @@ def get_detected_harness_roots() -> List[Tuple[str, Path]]:
                 detected.append((name, skills_dir))
                 seen_paths.add(resolved)
 
-    # Detect workspace .agents/skills roots (hierarchical traversal from CWD and known project roots)
+    # Detect workspace .agents/skills roots (hierarchical traversal from CWD and optional explicit workspace root)
     workspace_candidates = [Path.cwd().resolve()]
-    if os.name == "nt":
-        workspace_candidates.extend([Path("C:/projects"), home / "projects"])
-    else:
-        workspace_candidates.extend([Path("/projects"), home / "projects"])
+    ws_env = os.environ.get("AURASPROUT_WORKSPACE_ROOT")
+    if ws_env and ws_env.strip():
+        workspace_candidates.append(Path(ws_env.strip()).resolve())
 
     for base in workspace_candidates:
         cur = base
@@ -130,10 +132,11 @@ def link_skill_to_harnesses(skill_source_dir: Path) -> List[Path]:
         target_dir = harness_root / skill_name
         harness_root.mkdir(parents=True, exist_ok=True)
 
-        if target_dir.exists():
-            if hasattr(target_dir, "is_junction") and target_dir.is_junction():
+        if target_dir.exists() or os.path.islink(target_dir):
+            if is_junction_or_reparse(target_dir):
                 try:
-                    if os.readlink(target_dir) == str(skill_source_dir.resolve()):
+                    raw_link = os.readlink(target_dir).removeprefix("\\\\?\\")
+                    if raw_link == str(skill_source_dir.resolve()):
                         linked_paths.append(target_dir)
                         continue
                     os.rmdir(target_dir)
@@ -155,14 +158,15 @@ def link_skill_to_harnesses(skill_source_dir: Path) -> List[Path]:
                     ["cmd", "/c", "mklink", "/J", str(target_dir), str(skill_source_dir.resolve())],
                     capture_output=True,
                     check=False,
+                    creationflags=windowless_creationflags(),
                 )
                 if target_dir.exists():
                     linked = True
             except OSError:
                 linked = False
 
-        if not linked:
-            # Fallback to symlink
+        if not linked and os.name != "nt":
+            # Fallback to symlink on POSIX
             try:
                 target_dir.symlink_to(skill_source_dir.resolve(), target_is_directory=True)
                 linked = True

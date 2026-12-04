@@ -39,6 +39,7 @@ def parse_credentials_file(creds_path: Union[str, Path]) -> Dict[str, str]:
 @dataclass
 class SftpDeployResult:
     """Result of an SFTP catalog sync operation."""
+
     host: str
     remote_dir: str
     uploaded_files: List[str]
@@ -147,7 +148,20 @@ class SftpCatalogDeployer:
 
         try:
             if self.key_filename:
-                pkey = paramiko.RSAKey.from_private_key_file(self.key_filename)
+                pkey = None
+                for key_cls_name in ("Ed25519Key", "ECDSAKey", "RSAKey", "DSSKey"):
+                    key_cls = getattr(paramiko, key_cls_name, None)
+                    if key_cls is None:
+                        continue
+                    try:
+                        pkey = key_cls.from_private_key_file(self.key_filename)
+                        break
+                    except paramiko.SSHException:
+                        continue
+                if pkey is None:
+                    raise paramiko.SSHException(
+                        f"Unsupported or unreadable SSH private key: {self.key_filename}"
+                    )
                 transport.connect(username=self.username, pkey=pkey)
             else:
                 transport.connect(username=self.username, password=self.password)
@@ -184,7 +198,9 @@ class SftpCatalogDeployer:
                             should_upload = True
 
                     if should_upload:
-                        _LOG.info("Uploading %s -> %s (%d bytes)", rel_path, remote_file_path, file_size)
+                        _LOG.info(
+                            "Uploading %s -> %s (%d bytes)", rel_path, remote_file_path, file_size
+                        )
                         sftp.put(str(item), remote_file_path)
                         uploaded.append(rel_path)
                         total_bytes += file_size
@@ -264,4 +280,3 @@ def build_and_deploy_catalog(
     finally:
         if tmp_dir is not None:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-

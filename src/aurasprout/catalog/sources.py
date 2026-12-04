@@ -20,7 +20,9 @@ class CatalogSourcesRegistry:
         default_source_url: Optional[str] = None,
     ) -> None:
         resolved_paths = paths or SproutPaths()
-        self.config_path = Path(config_path).resolve() if config_path else resolved_paths.sources_file
+        self.config_path = (
+            Path(config_path).resolve() if config_path else resolved_paths.sources_file
+        )
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self._default_source = (
             default_source_url
@@ -119,4 +121,3 @@ class CatalogSourcesRegistry:
             if s.get("isDefault"):
                 return str(s["url"])
         return sources[0]["url"] if sources else None
-

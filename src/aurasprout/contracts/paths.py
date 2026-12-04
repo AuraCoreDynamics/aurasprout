@@ -5,8 +5,39 @@ from __future__ import annotations
 import os
 import platform
 import re
+import shlex
+import stat
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
+
+
+def is_junction_or_reparse(path: Path) -> bool:
+    """Return True if *path* is an NTFS junction/reparse point (cross-Python 3.10+ compatible)."""
+    p = Path(path)
+    if hasattr(p, "is_junction") and p.is_junction():
+        return True
+    if os.name == "nt":
+        try:
+            st = os.lstat(p)
+            return bool(
+                getattr(st, "st_file_attributes", 0)
+                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+            )
+        except OSError:
+            return False
+    return False
+
+
+def split_command_tokens(cmd: str) -> List[str]:
+    """Split a command string safely, stripping literal outer quotes on Windows."""
+    posix_split = platform.system().lower() != "windows"
+    tokens = shlex.split(cmd, posix=posix_split)
+    if not posix_split:
+        tokens = [
+            t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t for t in tokens
+        ]
+    return tokens
+
 
 _VALID_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
 
@@ -90,10 +121,18 @@ class SproutPaths:
         if cell_root is not None:
             self.cell_root = Path(cell_root).resolve()
         else:
-            env_cell = os.environ.get("AURASPROUT_CELL_ROOT") or os.environ.get("AURAGRID_CELL_ROOT")
-            self.cell_root = Path(env_cell).resolve() if env_cell and env_cell.strip() else default_user_data_root()
+            env_cell = os.environ.get("AURASPROUT_CELL_ROOT") or os.environ.get(
+                "AURAGRID_CELL_ROOT"
+            )
+            self.cell_root = (
+                Path(env_cell).resolve()
+                if env_cell and env_cell.strip()
+                else default_user_data_root()
+            )
 
-        self.user_root = Path(user_root).resolve() if user_root is not None else default_user_data_root()
+        self.user_root = (
+            Path(user_root).resolve() if user_root is not None else default_user_data_root()
+        )
         self.sprout_dir = (self.cell_root / ".sprout").resolve()
 
     # ------------------------------------------------------------------
@@ -222,4 +261,3 @@ class SproutPaths:
             self.storage_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
-

@@ -99,10 +99,16 @@ class CollaborativeBatchCoordinator:
 
             overlap = [item for item in requested_items if item in active_items]
             if overlap:
-                raise ValueError(f"Work items already claimed or committed for {safe_mas}: {overlap}")
+                raise ValueError(
+                    f"Work items already claimed or committed for {safe_mas}: {overlap}"
+                )
 
             batch_id = f"batch-{uuid.uuid4().hex[:12]}"
-            token_val = int(fencing_token) if fencing_token is not None else self._next_batch_token(safe_mas)
+            token_val = (
+                int(fencing_token)
+                if fencing_token is not None
+                else self._next_batch_token(safe_mas)
+            )
             record = {
                 "batchId": batch_id,
                 "masId": safe_mas,
@@ -141,8 +147,16 @@ class CollaborativeBatchCoordinator:
             if not claim_path.exists():
                 raise KeyError(f"Work batch claim not found: {safe_batch}")
             claim = json.loads(claim_path.read_text(encoding="utf-8"))
-            if int(claim.get("fencingToken") or 0) != token_int or claim.get("status") == "Abandoned":
+            if int(claim.get("fencingToken") or 0) != token_int or claim.get("status") in (
+                "Abandoned",
+                "Committed",
+            ):
                 raise PermissionError(f"Stale fencing token {token_int} for batch {safe_batch}")
+            exp_raw = claim.get("expiresAtUtc")
+            if exp_raw and _utc_now() >= datetime.fromisoformat(
+                str(exp_raw).replace("Z", "+00:00")
+            ):
+                raise PermissionError(f"Expired lease claim {safe_batch}")
             stage_root = validate_within_root(
                 self.paths.fenced_staging_dir(safe_mas, token_int), safe_batch
             )
@@ -219,7 +233,8 @@ class CollaborativeBatchCoordinator:
 
             # Promote staged outputs atomically to .sprout/storage/ if present
             stage_root = validate_within_root(
-                self.paths.fenced_staging_dir(mas_id, token_int), validate_identifier(batch_id, "batchId")
+                self.paths.fenced_staging_dir(mas_id, token_int),
+                validate_identifier(batch_id, "batchId"),
             )
             if stage_root.exists():
                 for src_file in stage_root.rglob("*"):
@@ -234,7 +249,8 @@ class CollaborativeBatchCoordinator:
 
             claim["status"] = "Committed"
             if checkpoint_metadata is not None:
-                claim["checkpointMetadata"] = {str(k): str(v) for k, v in checkpoint_metadata.items()}
+                claim["checkpointMetadata"] = {
+                    str(k): str(v) for k, v in checkpoint_metadata.items()
+                }
             _atomic_write_json(claim_path, claim)
             return True, claim
-

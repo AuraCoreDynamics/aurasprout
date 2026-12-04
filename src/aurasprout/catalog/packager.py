@@ -66,7 +66,9 @@ class SproutPackager:
             # Collect offline wheelhouse if present or explicitly provided
             wh_src = Path(wheelhouse_dir).resolve() if wheelhouse_dir else None
             if wh_src is None and self.manifest.distribution.wheelhouse_path:
-                cand_wh = validate_within_root(self.app_dir, self.manifest.distribution.wheelhouse_path)
+                cand_wh = validate_within_root(
+                    self.app_dir, self.manifest.distribution.wheelhouse_path
+                )
                 if cand_wh.exists() and cand_wh.is_dir():
                     wh_src = cand_wh
             if wh_src is None:
@@ -92,7 +94,9 @@ class SproutPackager:
 
             # Emit canonical app.manifest.json at archive root
             manifest_copy = AppManifest.from_dict(self.manifest.to_dict())
-            if (wheels_dst.exists() and any(wheels_dst.iterdir())) and not manifest_copy.distribution.wheelhouse_path:
+            if (
+                wheels_dst.exists() and any(wheels_dst.iterdir())
+            ) and not manifest_copy.distribution.wheelhouse_path:
                 manifest_copy.distribution.wheelhouse_path = "wheels"
             manifest_copy.to_file(staging / "app.manifest.json")
 
@@ -121,4 +125,3 @@ class SproutPackager:
             return apkg_path, sha256, size_bytes
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-

@@ -58,8 +58,8 @@ aurasprout cleanup app <appId> --json
 | **List installed apps** | `aurasprout catalog list --installed --json` |
 | **Rollback app version** | `aurasprout rollback <appId> --json` |
 | **Uninstall app + mvenv** | `aurasprout uninstall <appId> --remove-mvenv --json` |
-| **Cleanup single app (`cleanup` / `app`)** | `aurasprout cleanup app <appId> --json` |
-| **Cleanup AuraSprout (`cleanup` / `self`)** | `aurasprout cleanup self --yes --json` |
+| **Cleanup single app (`cleanup app`)** | `aurasprout cleanup app <appId> --json` |
+| **Cleanup AuraSprout (`cleanup self`)** | `aurasprout cleanup self --yes --json` |
 | **Start Management Web UI (`ui`)** | `aurasprout ui --port 8765 --json` |
 | **Launch Tkinter Desktop Hub (`desktop`)** | `aurasprout desktop` |
 | **Start Tier 2 IPC Bridge (`ipc`)** | `aurasprout ipc --port 0` |
@@ -68,8 +68,8 @@ aurasprout cleanup app <appId> --json
 
 - `self-install`: Cleanroom standalone user-space installation of AuraSprout.
 - `self-uninstall`: Full cleanup/uninstall of AuraSprout user & OS state.
-- `app`: Target an installed application under cleanup (`aurasprout app` / `aurasprout cleanup app <appId> --json`).
 - `cleanup` (`app`, `self`): Clean up an installed `app` (`aurasprout cleanup app <appId>`) or AuraSprout `self` (`aurasprout cleanup self --yes`).
+- `app`: Subcommand under `cleanup` (`aurasprout cleanup app <appId> --json`).
 - `ui`: Start Tier 3 loopback Management Web UI server.
 - `desktop`: Launch AuraSprout Tkinter Desktop Hub (composing AuraSeed).
 - `ipc`: Start standalone Tier 2 loopback IPC bridge server and SQLite event store (`ops.logs.error`, `ops.lifecycle.crash`, `ops.perf.anomaly`).
@@ -79,7 +79,7 @@ aurasprout cleanup app <appId> --json
 ## 4. Storage Locations by OS
 
 - **Override**: `$AURASPROUT_HOME`
-- **Windows**: `%LOCALAPPDATA%\AuraSprout` (+ `HKCU\Software\AuraCore\AuraSprout`, `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraSprout`, Start Menu `AuraSeed\`)
+- **Windows**: `%LOCALAPPDATA%\AuraSprout` (+ `HKCU\Software\AuraCore\AuraSprout`, `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraSprout`, Start Menu `AuraSprout\`)
 - **macOS**: `~/Library/Application Support/aurasprout`
 - **Linux**: `$XDG_DATA_HOME/aurasprout` or `~/.local/share/aurasprout`
 

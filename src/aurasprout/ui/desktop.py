@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import platform
-import shlex
 import subprocess
 import sys
 import threading
@@ -27,7 +26,7 @@ from auraseed.mvenv.manager import MvenvManager
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.models import CatalogManifest
 from aurasprout.catalog.sources import CatalogSourcesRegistry
-from aurasprout.contracts.paths import SproutPaths
+from aurasprout.contracts.paths import SproutPaths, split_command_tokens
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.registry import InstalledAppsRegistry
 from aurasprout.ui.server import ManagementServerState, SproutManagementServer
@@ -135,7 +134,9 @@ class SproutDesktopHub:
         self.mvenv_panel.pack(fill=tk.BOTH, expand=True)
 
         self.status_var = tk.StringVar(value="Ready")
-        status_bar = ttk.Label(self.root, textvariable=self.status_var, anchor=tk.W, padding=(12, 4))
+        status_bar = ttk.Label(
+            self.root, textvariable=self.status_var, anchor=tk.W, padding=(12, 4)
+        )
         status_bar.pack(fill=tk.X)
 
     def _build_installed_apps_tab(self) -> None:
@@ -152,13 +153,23 @@ class SproutDesktopHub:
         top_apps = ttk.Frame(top_pane)
         top_apps.pack(fill=tk.X, pady=(0, 6))
         ttk.Button(top_apps, text="Refresh", command=self.refresh_apps).pack(side=tk.LEFT)
-        ttk.Button(top_apps, text="Launch Default", command=self.launch_selected_app).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(top_apps, text="Rollback", command=self.rollback_selected_app).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(top_apps, text="Uninstall", command=self.uninstall_selected_app).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(top_apps, text="Install Local...", command=self.install_local_package).pack(side=tk.RIGHT)
+        ttk.Button(top_apps, text="Launch Default", command=self.launch_selected_app).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(top_apps, text="Rollback", command=self.rollback_selected_app).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(top_apps, text="Uninstall", command=self.uninstall_selected_app).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(top_apps, text="Install Local...", command=self.install_local_package).pack(
+            side=tk.RIGHT
+        )
 
         cols = ("appId", "name", "version", "channel", "port", "mvenv")
-        self.apps_tree = ttk.Treeview(top_pane, columns=cols, show="headings", selectmode="browse", height=7)
+        self.apps_tree = ttk.Treeview(
+            top_pane, columns=cols, show="headings", selectmode="browse", height=7
+        )
         self.apps_tree.heading("appId", text="App ID")
         self.apps_tree.heading("name", text="Name")
         self.apps_tree.heading("version", text="Version")
@@ -188,37 +199,49 @@ class SproutDesktopHub:
         meta_grid = ttk.Frame(ep_tab)
         meta_grid.pack(fill=tk.X, pady=(0, 6))
 
-        self.detail_title_var = tk.StringVar(value="Select an installed application to view details.")
-        ttk.Label(meta_grid, textvariable=self.detail_title_var, font=("Segoe UI", 10, "bold")).grid(
-            row=0, column=0, columnspan=3, sticky=tk.W
+        self.detail_title_var = tk.StringVar(
+            value="Select an installed application to view details."
         )
+        ttk.Label(
+            meta_grid, textvariable=self.detail_title_var, font=("Segoe UI", 10, "bold")
+        ).grid(row=0, column=0, columnspan=3, sticky=tk.W)
 
         self.detail_meta_var = tk.StringVar(value="")
-        ttk.Label(meta_grid, textvariable=self.detail_meta_var, justify=tk.LEFT, wraplength=820).grid(
-            row=1, column=0, columnspan=2, sticky=tk.W, pady=(2, 4)
-        )
+        ttk.Label(
+            meta_grid, textvariable=self.detail_meta_var, justify=tk.LEFT, wraplength=820
+        ).grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(2, 4))
 
         folder_btns = ttk.Frame(meta_grid)
         folder_btns.grid(row=1, column=2, sticky=tk.NE, padx=(8, 0))
-        ttk.Button(folder_btns, text="Open Install Dir", command=self.open_selected_install_dir).pack(
-            fill=tk.X, pady=(0, 3)
+        ttk.Button(
+            folder_btns, text="Open Install Dir", command=self.open_selected_install_dir
+        ).pack(fill=tk.X, pady=(0, 3))
+        ttk.Button(folder_btns, text="Open App Data", command=self.open_selected_app_data_dir).pack(
+            fill=tk.X
         )
-        ttk.Button(folder_btns, text="Open App Data", command=self.open_selected_app_data_dir).pack(fill=tk.X)
         meta_grid.columnconfigure(1, weight=1)
 
         ep_ctrl = ttk.Frame(ep_tab)
         ep_ctrl.pack(fill=tk.X, pady=(2, 4))
-        ttk.Label(ep_ctrl, text="GUI Entry Points:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        ttk.Label(ep_ctrl, text="GUI Entry Points:", font=("Segoe UI", 9, "bold")).pack(
+            side=tk.LEFT
+        )
         ttk.Label(ep_ctrl, text="Port:").pack(side=tk.LEFT, padx=(14, 2))
         self.launch_port_var = tk.StringVar()
         ttk.Entry(ep_ctrl, textvariable=self.launch_port_var, width=8).pack(side=tk.LEFT)
         ttk.Label(ep_ctrl, text="Extra Args:").pack(side=tk.LEFT, padx=(10, 2))
         self.launch_args_var = tk.StringVar()
-        ttk.Entry(ep_ctrl, textvariable=self.launch_args_var, width=28).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(ep_ctrl, text="Launch Entry Point", command=self.launch_selected_entry_point).pack(side=tk.RIGHT)
+        ttk.Entry(ep_ctrl, textvariable=self.launch_args_var, width=28).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            ep_ctrl, text="Launch Entry Point", command=self.launch_selected_entry_point
+        ).pack(side=tk.RIGHT)
 
         ep_cols = ("name", "context", "entryCommand", "description", "iconPath")
-        self.entry_points_tree = ttk.Treeview(ep_tab, columns=ep_cols, show="headings", selectmode="browse", height=5)
+        self.entry_points_tree = ttk.Treeview(
+            ep_tab, columns=ep_cols, show="headings", selectmode="browse", height=5
+        )
         self.entry_points_tree.heading("name", text="Entry Point")
         self.entry_points_tree.heading("context", text="Runtime")
         self.entry_points_tree.heading("entryCommand", text="Command")
@@ -237,7 +260,9 @@ class SproutDesktopHub:
         self.detail_notebook.add(svc_tab, text="Services, Launchers & Processes")
 
         svc_cols = ("masId", "displayName", "mode", "runtime", "volunteer", "state")
-        self.services_tree = ttk.Treeview(svc_tab, columns=svc_cols, show="headings", selectmode="browse", height=4)
+        self.services_tree = ttk.Treeview(
+            svc_tab, columns=svc_cols, show="headings", selectmode="browse", height=4
+        )
         for col, title, width in (
             ("masId", "MAS ID", 150),
             ("displayName", "Display Name", 220),
@@ -252,10 +277,14 @@ class SproutDesktopHub:
 
         proc_hdr = ttk.Frame(svc_tab)
         proc_hdr.pack(fill=tk.X, pady=(2, 2))
-        ttk.Label(proc_hdr, text="Launched Processes (This Session) & Launchers:", font=("Segoe UI", 9, "bold")).pack(
-            side=tk.LEFT
+        ttk.Label(
+            proc_hdr,
+            text="Launched Processes (This Session) & Launchers:",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side=tk.LEFT)
+        ttk.Button(proc_hdr, text="Stop Selected Process", command=self.stop_selected_process).pack(
+            side=tk.RIGHT
         )
-        ttk.Button(proc_hdr, text="Stop Selected Process", command=self.stop_selected_process).pack(side=tk.RIGHT)
         ttk.Button(proc_hdr, text="Refresh Processes", command=self._refresh_process_tree).pack(
             side=tk.RIGHT, padx=(0, 6)
         )
@@ -286,14 +315,24 @@ class SproutDesktopHub:
         src_frame.pack(fill=tk.X, pady=(0, 6))
 
         self.source_var = tk.StringVar()
-        self.source_combo = ttk.Combobox(src_frame, textvariable=self.source_var, state="readonly", width=64)
+        self.source_combo = ttk.Combobox(
+            src_frame, textvariable=self.source_var, state="readonly", width=64
+        )
         self.source_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.source_combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_catalog())
 
-        ttk.Button(src_frame, text="Refresh", command=self.refresh_catalog).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(src_frame, text="Attach...", command=self.attach_catalog_source).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(src_frame, text="Set Default", command=self.set_default_catalog_source).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(src_frame, text="Remove", command=self.remove_catalog_source).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(src_frame, text="Refresh", command=self.refresh_catalog).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(src_frame, text="Attach...", command=self.attach_catalog_source).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(src_frame, text="Set Default", command=self.set_default_catalog_source).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(src_frame, text="Remove", command=self.remove_catalog_source).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
 
         filter_bar = ttk.Frame(catalog_tab)
         filter_bar.pack(fill=tk.X, pady=(0, 6))
@@ -327,7 +366,9 @@ class SproutDesktopHub:
         cat_paned.add(cat_top, weight=2)
 
         cat_cols = ("appId", "name", "latestVersion", "channels", "installed")
-        self.catalog_tree = ttk.Treeview(cat_top, columns=cat_cols, show="headings", selectmode="browse", height=7)
+        self.catalog_tree = ttk.Treeview(
+            cat_top, columns=cat_cols, show="headings", selectmode="browse", height=7
+        )
         self.catalog_tree.heading("appId", text="App ID")
         self.catalog_tree.heading("name", text="Name")
         self.catalog_tree.heading("latestVersion", text="Latest")
@@ -344,15 +385,17 @@ class SproutDesktopHub:
         cat_detail = ttk.LabelFrame(cat_paned, text="Catalog App Details & Versions", padding=6)
         cat_paned.add(cat_detail, weight=2)
 
-        self.cat_detail_var = tk.StringVar(value="Select an application from the catalog to view versions and details.")
+        self.cat_detail_var = tk.StringVar(
+            value="Select an application from the catalog to view versions and details."
+        )
         hdr_row = ttk.Frame(cat_detail)
         hdr_row.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(hdr_row, textvariable=self.cat_detail_var, justify=tk.LEFT, wraplength=780).pack(
             side=tk.LEFT, fill=tk.X, expand=True
         )
-        ttk.Button(hdr_row, text="Install Selected Version", command=self.install_selected_catalog_version).pack(
-            side=tk.RIGHT, padx=(8, 0)
-        )
+        ttk.Button(
+            hdr_row, text="Install Selected Version", command=self.install_selected_catalog_version
+        ).pack(side=tk.RIGHT, padx=(8, 0))
 
         ver_cols = ("version", "channel", "port", "size", "sha256", "changelog")
         self.catalog_versions_tree = ttk.Treeview(
@@ -379,9 +422,18 @@ class SproutDesktopHub:
                 "",
                 tk.END,
                 iid=rec.app_id,
-                values=(rec.app_id, rec.name, rec.version, rec.channel, rec.port, rec.mvenv_name or "-"),
+                values=(
+                    rec.app_id,
+                    rec.name,
+                    rec.version,
+                    rec.channel,
+                    rec.port,
+                    rec.mvenv_name or "-",
+                ),
             )
-        target_sel = prev_selected if (prev_selected and self.apps_tree.exists(prev_selected)) else None
+        target_sel = (
+            prev_selected if (prev_selected and self.apps_tree.exists(prev_selected)) else None
+        )
         if not target_sel and records:
             target_sel = records[0].app_id
         if target_sel:
@@ -485,7 +537,13 @@ class SproutDesktopHub:
                     "",
                     tk.END,
                     iid=f"launcher-{k}",
-                    values=(self._current_app_details["appId"], f"shortcut:{k}", "-", "Ready", str(v)),
+                    values=(
+                        self._current_app_details["appId"],
+                        f"shortcut:{k}",
+                        "-",
+                        "Ready",
+                        str(v),
+                    ),
                 )
 
     def _selected_source_entry(self) -> Optional[Dict[str, Any]]:
@@ -497,7 +555,8 @@ class SproutDesktopHub:
     def refresh_sources(self, select_url: Optional[str] = None) -> None:
         self._source_choices = self.sources_registry.list_sources()
         display_vals = [
-            f"{s.get('label') or s['url']} — {s['url']}" + (" [default]" if s.get("isDefault") else "")
+            f"{s.get('label') or s['url']} — {s['url']}"
+            + (" [default]" if s.get("isDefault") else "")
             for s in self._source_choices
         ]
         self.source_combo["values"] = display_vals
@@ -569,7 +628,9 @@ class SproutDesktopHub:
             if channel != "all" and not any(v.channel == channel for v in versions):
                 continue
             if query:
-                haystack = " ".join([app.app_id, app.name, app.display_name, app.description, *app.tags]).lower()
+                haystack = " ".join(
+                    [app.app_id, app.name, app.display_name, app.description, *app.tags]
+                ).lower()
                 if query not in haystack:
                     continue
             channels = sorted({v.channel for v in versions}) or ["stable"]
@@ -579,7 +640,13 @@ class SproutDesktopHub:
                 "",
                 tk.END,
                 iid=app.app_id,
-                values=(app.app_id, app.display_name or app.name, latest, ", ".join(channels), inst_ver),
+                values=(
+                    app.app_id,
+                    app.display_name or app.name,
+                    latest,
+                    ", ".join(channels),
+                    inst_ver,
+                ),
             )
         self._on_catalog_app_selected()
 
@@ -589,7 +656,9 @@ class SproutDesktopHub:
         self.catalog_versions_tree.delete(*self.catalog_versions_tree.get_children())
         sel = self.catalog_tree.selection()
         if not sel or self._loaded_catalog is None:
-            self.cat_detail_var.set("Select an application from the catalog to view versions and details.")
+            self.cat_detail_var.set(
+                "Select an application from the catalog to view versions and details."
+            )
             return
         app_id = str(sel[0])
         app = self._loaded_catalog.apps.get(app_id)
@@ -631,7 +700,9 @@ class SproutDesktopHub:
             "Optional display label for this catalog:",
             parent=self.root,
         )
-        entry = self.sources_registry.attach_source(url.strip(), label=(label.strip() if label else None))
+        entry = self.sources_registry.attach_source(
+            url.strip(), label=(label.strip() if label else None)
+        )
         self.refresh_sources(select_url=entry["url"])
         self.refresh_catalog()
 
@@ -639,7 +710,9 @@ class SproutDesktopHub:
         entry = self._selected_source_entry()
         if entry is None:
             return
-        if not messagebox.askyesno("Remove Catalog", f"Disconnect catalog '{entry['url']}'?", parent=self.root):
+        if not messagebox.askyesno(
+            "Remove Catalog", f"Disconnect catalog '{entry['url']}'?", parent=self.root
+        ):
             return
         self.sources_registry.remove_source(entry["url"])
         self.refresh_sources()
@@ -654,7 +727,9 @@ class SproutDesktopHub:
 
     def _run_async_op(self, label: str, fn: Any, on_done: Any) -> None:
         if self._busy:
-            messagebox.showinfo("Busy", "Another operation is already in progress.", parent=self.root)
+            messagebox.showinfo(
+                "Busy", "Another operation is already in progress.", parent=self.root
+            )
             return
         self._busy = True
         self._set_status(label)
@@ -686,7 +761,9 @@ class SproutDesktopHub:
         entry = self._selected_source_entry()
         sel = self.catalog_tree.selection()
         if entry is None or not sel:
-            messagebox.showinfo("Install App", "Select a catalog and an application first.", parent=self.root)
+            messagebox.showinfo(
+                "Install App", "Select a catalog and an application first.", parent=self.root
+            )
             return
         app_id = str(sel[0])
         ch = self.channel_var.get()
@@ -694,7 +771,9 @@ class SproutDesktopHub:
         source_url = str(entry["url"])
         self._run_async_op(
             f"Installing {app_id} from {source_url} ...",
-            lambda: self.installer.install_from_catalog(source=source_url, app_id=app_id, channel=channel),
+            lambda: self.installer.install_from_catalog(
+                source=source_url, app_id=app_id, channel=channel
+            ),
             lambda rec: self._set_status(f"Installed {rec.app_id} v{rec.version}"),
         )
 
@@ -703,7 +782,11 @@ class SproutDesktopHub:
         app_sel = self.catalog_tree.selection()
         ver_sel = self.catalog_versions_tree.selection()
         if entry is None or not app_sel or not ver_sel:
-            messagebox.showinfo("Install Version", "Select a catalog application and version first.", parent=self.root)
+            messagebox.showinfo(
+                "Install Version",
+                "Select a catalog application and version first.",
+                parent=self.root,
+            )
             return
         app_id = str(app_sel[0])
         ver_key = str(ver_sel[0])
@@ -765,13 +848,15 @@ class SproutDesktopHub:
             try:
                 port_override = int(raw_port)
             except ValueError:
-                messagebox.showerror("Invalid Port", f"Port must be an integer, got {raw_port!r}", parent=self.root)
+                messagebox.showerror(
+                    "Invalid Port", f"Port must be an integer, got {raw_port!r}", parent=self.root
+                )
                 return
 
         extra_args: Optional[List[str]] = None
         raw_args = self.launch_args_var.get().strip() if hasattr(self, "launch_args_var") else ""
         if raw_args:
-            extra_args = shlex.split(raw_args, posix=(platform.system().lower() != "windows"))
+            extra_args = split_command_tokens(raw_args)
 
         try:
             proc = self.installer.launch_entry_point(
@@ -786,7 +871,9 @@ class SproutDesktopHub:
             return
 
         ep_label = entry_point_name or "default"
-        cmd_preview = " ".join(str(x) for x in (proc.args if isinstance(proc.args, (list, tuple)) else [proc.args]))
+        cmd_preview = " ".join(
+            str(x) for x in (proc.args if isinstance(proc.args, (list, tuple)) else [proc.args])
+        )
         self._launched_procs.append(
             {"appId": app_id, "entryPoint": ep_label, "proc": proc, "command": cmd_preview}
         )
@@ -821,7 +908,9 @@ class SproutDesktopHub:
         app_id = self._selected_app_id()
         if not app_id:
             return
-        if not messagebox.askyesno("Rollback App", f"Roll back '{app_id}' to its previous version?", parent=self.root):
+        if not messagebox.askyesno(
+            "Rollback App", f"Roll back '{app_id}' to its previous version?", parent=self.root
+        ):
             return
         self._run_async_op(
             f"Rolling back {app_id} ...",
@@ -843,7 +932,9 @@ class SproutDesktopHub:
         self._run_async_op(
             f"Uninstalling {app_id} ...",
             lambda: self.installer.uninstall_app(app_id, remove_mvenv=remove_mvenv),
-            lambda ok: self._set_status(f"Uninstalled {app_id}" if ok else f"{app_id} was not installed"),
+            lambda ok: self._set_status(
+                f"Uninstalled {app_id}" if ok else f"{app_id} was not installed"
+            ),
         )
 
     def open_web_portal(self) -> str:
@@ -866,9 +957,19 @@ class SproutDesktopHub:
 
 def launch_desktop_hub(paths: Optional[SproutPaths] = None) -> int:
     if not HAS_TK:
-        print("[AuraSprout GUI] Tkinter is not available in this Python environment.", file=sys.stderr)
+        print(
+            "[AuraSprout GUI] Tkinter is not available in this Python environment.", file=sys.stderr
+        )
         return 1
     root = tk.Tk()
-    SproutDesktopHub(root=root, paths=paths)
+    hub = SproutDesktopHub(root=root, paths=paths)
+
+    def _on_close() -> None:
+        try:
+            hub.close()
+        finally:
+            root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", _on_close)
     root.mainloop()
     return 0

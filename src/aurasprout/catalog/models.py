@@ -17,7 +17,7 @@ from aurasprout.contracts.paths import validate_identifier
 
 RELEASE_CHANNELS = ("stable", "preview", "canary", "nightly")
 MAS_MODES = ("LocalOnly", "CellSingleton", "Distributed")
-EXECUTION_RUNTIMES = ("Python", "Container", "CSharp", "PowerShell", "Wasm")
+EXECUTION_RUNTIMES = ("Python", "Container", "CSharp", "PowerShell", "Wasm", "WrappedTask")
 TRIAGE_POLICIES = ("SUPERVISED", "BOUNDED_AUTONOMOUS")
 
 
@@ -47,7 +47,9 @@ class ExecutableDefinition:
         ctx = str(data.get("context", "Python"))
         if ctx not in EXECUTION_RUNTIMES:
             raise ValueError(f"Unsupported execution runtime: {ctx!r}")
-        cmd = str(data.get("entryCommand") or data.get("entry_command") or data.get("path") or "").strip()
+        cmd = str(
+            data.get("entryCommand") or data.get("entry_command") or data.get("path") or ""
+        ).strip()
         if not cmd:
             raise ValueError("ExecutableDefinition requires non-empty entryCommand")
         return cls(
@@ -121,7 +123,9 @@ class PythonMasConfig:
         return cls(
             script_path=data.get("scriptPath") or data.get("script_path"),
             arguments=data.get("arguments"),
-            python_executable=str(data.get("pythonExecutable") or data.get("python_executable") or "python"),
+            python_executable=str(
+                data.get("pythonExecutable") or data.get("python_executable") or "python"
+            ),
             managed_venv=data.get("managedVenv") or data.get("managed_venv"),
         )
 
@@ -178,7 +182,9 @@ class MasDefinition:
             working_directory=data.get("workingDirectory"),
             manifest_directory=data.get("manifestDirectory"),
             preferred_instruction_sets=list(data.get("preferredInstructionSets") or []),
-            metadata_requirements={str(k): str(v) for k, v in (data.get("metadataRequirements") or {}).items()},
+            metadata_requirements={
+                str(k): str(v) for k, v in (data.get("metadataRequirements") or {}).items()
+            },
             appraisal_threshold=data.get("appraisalThreshold"),
             remoting=data.get("remoting"),
             python_config=py_cfg,
@@ -240,12 +246,18 @@ class DistributionConfig:
             wheelhouse_path=data.get("wheelhousePath") or data.get("wheelhouse_path"),
             subprojects=list(data.get("subprojects") or []),
             pip_install_args=list(data.get("pipInstallArgs") or data.get("pip_install_args") or []),
-            post_install_commands=list(data.get("postInstallCommands") or data.get("post_install_commands") or []),
+            post_install_commands=list(
+                data.get("postInstallCommands") or data.get("post_install_commands") or []
+            ),
             artifacts=list(data.get("artifacts") or []),
             skills=list(data.get("skills") or []),
             hooks={str(k): str(v) for k, v in (data.get("hooks") or {}).items()},
-            entrypoint_command=str(data.get("entrypointCommand") or data.get("entrypoint_command") or ""),
-            default_port=data.get("defaultPort") if data.get("defaultPort") is not None else data.get("default_port"),
+            entrypoint_command=str(
+                data.get("entrypointCommand") or data.get("entrypoint_command") or ""
+            ),
+            default_port=data.get("defaultPort")
+            if data.get("defaultPort") is not None
+            else data.get("default_port"),
             default_dest=data.get("defaultDest") or data.get("default_dest"),
             create_desktop_shortcut=bool(
                 data.get("createDesktopShortcut", data.get("create_desktop_shortcut", True))
@@ -325,9 +337,7 @@ class SloConfig:
             else data.get("max_endpoint_latency_ms")
         )
         raw_rss = (
-            data.get("maxRssMb")
-            if data.get("maxRssMb") is not None
-            else data.get("max_rss_mb")
+            data.get("maxRssMb") if data.get("maxRssMb") is not None else data.get("max_rss_mb")
         )
         raw_restarts = (
             data.get("maxRestartCount")
@@ -437,7 +447,11 @@ class AppManifest:
             raise ValueError("app.manifest.json requires 'services' array or map")
         gui_eps = [GuiEntryPoint.from_dict(g) for g in (data.get("guiEntryPoints") or [])]
         dist_raw = data.get("distribution")
-        dist = DistributionConfig.from_dict(dist_raw) if isinstance(dist_raw, dict) else DistributionConfig()
+        dist = (
+            DistributionConfig.from_dict(dist_raw)
+            if isinstance(dist_raw, dict)
+            else DistributionConfig()
+        )
         obs_raw = data.get("observability")
         obs = ObservabilityConfig.from_dict(obs_raw) if isinstance(obs_raw, dict) else None
         return cls(
@@ -447,10 +461,18 @@ class AppManifest:
             description=str(data.get("description") or ""),
             services=services,
             gui_entry_points=gui_eps,
-            installer=ExecutableDefinition.from_dict(data["installer"]) if isinstance(data.get("installer"), dict) else None,
-            startup=ExecutableDefinition.from_dict(data["startup"]) if isinstance(data.get("startup"), dict) else None,
-            shutdown=ExecutableDefinition.from_dict(data["shutdown"]) if isinstance(data.get("shutdown"), dict) else None,
-            uninstall=ExecutableDefinition.from_dict(data["uninstall"]) if isinstance(data.get("uninstall"), dict) else None,
+            installer=ExecutableDefinition.from_dict(data["installer"])
+            if isinstance(data.get("installer"), dict)
+            else None,
+            startup=ExecutableDefinition.from_dict(data["startup"])
+            if isinstance(data.get("startup"), dict)
+            else None,
+            shutdown=ExecutableDefinition.from_dict(data["shutdown"])
+            if isinstance(data.get("shutdown"), dict)
+            else None,
+            uninstall=ExecutableDefinition.from_dict(data["uninstall"])
+            if isinstance(data.get("uninstall"), dict)
+            else None,
             provides_contracts=list(data.get("providesContracts") or []),
             dependencies=list(data.get("dependencies") or []),
             distribution=dist,
@@ -548,11 +570,19 @@ class AppVersionEntry:
             bundle_filename=str(data.get("bundleFilename") or data.get("bundle_filename") or ""),
             bundle_url=str(data.get("bundleUrl") or data.get("bundle_url") or ""),
             bundle_sha256=str(data.get("bundleSha256") or data.get("bundle_sha256") or ""),
-            bundle_size_bytes=int(data.get("bundleSizeBytes") if data.get("bundleSizeBytes") is not None else data.get("bundle_size_bytes", 0)),
+            bundle_size_bytes=int(
+                data.get("bundleSizeBytes")
+                if data.get("bundleSizeBytes") is not None
+                else data.get("bundle_size_bytes", 0)
+            ),
             manifest_sha256=str(data.get("manifestSha256") or data.get("manifest_sha256") or ""),
             manifest_uri=str(data.get("manifestUri") or data.get("manifest_uri") or ""),
-            entrypoint_command=str(data.get("entrypointCommand") or data.get("entrypoint_command") or ""),
-            default_port=data.get("defaultPort") if data.get("defaultPort") is not None else data.get("default_port"),
+            entrypoint_command=str(
+                data.get("entrypointCommand") or data.get("entrypoint_command") or ""
+            ),
+            default_port=data.get("defaultPort")
+            if data.get("defaultPort") is not None
+            else data.get("default_port"),
             wheelhouse_path=data.get("wheelhousePath") or data.get("wheelhouse_path"),
             delta_from_version=data.get("deltaFromVersion") or data.get("delta_from_version"),
             subprojects=list(data.get("subprojects") or []),
@@ -615,7 +645,9 @@ class CatalogAppEntry:
     updated_at: str = field(default_factory=now_utc_iso)
     metadata: Dict[str, str] = field(default_factory=dict)
 
-    def get_version(self, ver: Optional[str] = None, channel: Optional[str] = None) -> Optional[AppVersionEntry]:
+    def get_version(
+        self, ver: Optional[str] = None, channel: Optional[str] = None
+    ) -> Optional[AppVersionEntry]:
         if not self.versions:
             return None
         if ver and ver != "latest":
@@ -752,7 +784,11 @@ class CatalogManifest:
         apps_raw = data.get("apps") or {}
         apps = {str(k): CatalogAppEntry.from_dict(v) for k, v in apps_raw.items()}
         return cls(
-            catalog_name=str(data.get("catalogName") or data.get("catalog_name") or "AuraSprout Application Catalog"),
+            catalog_name=str(
+                data.get("catalogName")
+                or data.get("catalog_name")
+                or "AuraSprout Application Catalog"
+            ),
             description=str(data.get("description") or ""),
             version=str(data.get("version") or "1.0.0"),
             base_url=data.get("baseUrl") or data.get("base_url"),
@@ -791,4 +827,3 @@ class CatalogManifest:
         tmp = target.with_name(f"{target.name}.tmp")
         tmp.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
         os.replace(tmp, target)
-

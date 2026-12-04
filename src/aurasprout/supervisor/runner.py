@@ -18,7 +18,6 @@ import logging
 import os
 import platform
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -32,7 +31,12 @@ from typing import IO, Any, Callable, Deque, Dict, List, Optional, Tuple
 from auraseed.mvenv.manager import MvenvManager
 
 from aurasprout.catalog.models import AppManifest, MasDefinition, ObservabilityConfig
-from aurasprout.contracts.paths import SproutPaths, validate_identifier, validate_within_root
+from aurasprout.contracts.paths import (
+    SproutPaths,
+    split_command_tokens,
+    validate_identifier,
+    validate_within_root,
+)
 from aurasprout.installer.autostart import resolve_entry_point_invocation
 from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
 from aurasprout.ipc.server import IpcBridgeServer
@@ -214,11 +218,7 @@ class _LogStreamParser:
                         if parsed.get("exceptionType")
                         else None
                     )
-                    stack_trace = (
-                        str(parsed["stackTrace"])
-                        if parsed.get("stackTrace")
-                        else None
-                    )
+                    stack_trace = str(parsed["stackTrace"]) if parsed.get("stackTrace") else None
                     self._last_logger = logger_name
                     self._last_level = lvl
                     self._emit_structured_error(
@@ -576,7 +576,7 @@ class SproutSupervisor:
                 cand = Path(py_cfg.python_executable)
                 if cand.exists():
                     target_py = str(cand.resolve())
-            args = shlex.split(py_cfg.arguments) if py_cfg.arguments else []
+            args = split_command_tokens(py_cfg.arguments) if py_cfg.arguments else []
             if py_cfg.script_path:
                 script = validate_within_root(cwd, py_cfg.script_path)
                 return [target_py, str(script), *args], cwd
@@ -606,8 +606,16 @@ class SproutSupervisor:
         svc_state = next((s for s in app.services if s.mas_id == target_svc.mas_id), None)
         vol_enabled = bool(svc_state.volunteer_enabled) if svc_state else False
 
-        python_exe = Path(app.python_path).resolve() if app.python_path else Path(sys.executable).resolve()
+        python_exe = (
+            Path(app.python_path).resolve() if app.python_path else Path(sys.executable).resolve()
+        )
         cmd, cwd = self._build_mas_command(target_svc, src_root, python_exe)
+        svc_env = dict(extra_env or {})
+        if app.mvenv_path:
+            mv_root = Path(app.mvenv_path).resolve()
+            mv_bin = mv_root / ("Scripts" if platform.system().lower() == "windows" else "bin")
+            svc_env.setdefault("VIRTUAL_ENV", str(mv_root))
+            svc_env.setdefault("PATH", f"{mv_bin}{os.pathsep}{os.environ.get('PATH', '')}")
 
         provenance = self._build_provenance(
             app_id=app.app_id,
@@ -624,7 +632,7 @@ class SproutSupervisor:
             command=cmd,
             cwd=cwd,
             volunteer_enabled=vol_enabled,
-            extra_env=extra_env,
+            extra_env=svc_env,
             provenance=provenance,
             observability=manifest.observability,
         )
@@ -840,7 +848,9 @@ class SproutSupervisor:
             else:
                 prov = self._build_provenance(app_id="unknown", mas_id=safe_mas)
 
-        op_clean = str(operation).strip() if operation is not None and str(operation).strip() else None
+        op_clean = (
+            str(operation).strip() if operation is not None and str(operation).strip() else None
+        )
         fp = _compute_fingerprint(
             prov["appId"],
             safe_mas,
@@ -882,7 +892,11 @@ class SproutSupervisor:
         st._exit_done.wait(timeout=2.0)
 
         if st.mode != "LocalOnly" and st.fencing_token is not None:
-            self.ipc_server.state.lease_manager.release_lease(safe_mas, st.fencing_token)
+            self.ipc_server.state.lease_manager.release_lease(
+                safe_mas,
+                st.fencing_token,
+                node_id=self.ipc_server.state.node_id,
+            )
             self.ipc_server.state.registry_manager.unregister_node_service(
                 safe_mas, self.ipc_server.state.node_id
             )
@@ -902,7 +916,9 @@ class SproutSupervisor:
         install_root = Path(app.install_path).resolve()
         manifest, src_root = self._resolve_app_manifest_and_src_root(app)
 
-        python_exe = Path(app.python_path).resolve() if app.python_path else Path(sys.executable).resolve()
+        python_exe = (
+            Path(app.python_path).resolve() if app.python_path else Path(sys.executable).resolve()
+        )
         app_data_dir = install_root / "app_data"
         launch_cwd = app_data_dir if app_data_dir.exists() else src_root
 
@@ -910,7 +926,9 @@ class SproutSupervisor:
             if entrypoint_name:
                 matches = [ep for ep in manifest.gui_entry_points if ep.name == entrypoint_name]
                 if not matches:
-                    raise KeyError(f"GUI entry point {entrypoint_name!r} not found for {app.app_id!r}")
+                    raise KeyError(
+                        f"GUI entry point {entrypoint_name!r} not found for {app.app_id!r}"
+                    )
                 chosen = matches[0]
             else:
                 chosen = manifest.gui_entry_points[0]
@@ -923,7 +941,7 @@ class SproutSupervisor:
                 )
             else:
                 rendered = chosen.entry_command.replace("{port}", str(app.port))
-                cmd = shlex.split(rendered, posix=(platform.system().lower() != "windows"))
+                cmd = split_command_tokens(rendered)
                 env_updates = None
             mas_gui_id = f"{app.app_id}-gui-{chosen.name}"
             provenance = self._build_provenance(

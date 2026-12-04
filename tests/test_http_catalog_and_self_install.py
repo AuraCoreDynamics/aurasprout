@@ -94,7 +94,9 @@ def test_http_catalog_push_host_download_and_install(tmp_path: Path) -> None:
 
     client_paths = SproutPaths(cell_root=tmp_path / "cli_cell", user_root=tmp_path / "cli_user")
     mvenv_mgr = MvenvManager(tmp_path / "mvenvs")
-    mvenv_mgr.create_venv(MvenvCreateRequest(name="sprout-http-demo", base_python=sys.executable, sovereign=False))
+    mvenv_mgr.create_venv(
+        MvenvCreateRequest(name="sprout-http-demo", base_python=sys.executable, sovereign=False)
+    )
 
     src_dir = _build_sample_http_app(tmp_path / "src_app")
     apkg_path, expected_sha, _ = SproutPackager(src_dir).package(tmp_path / "dist")
@@ -147,7 +149,9 @@ def test_http_catalog_push_host_download_and_install(tmp_path: Path) -> None:
         assert rec.app_id == "http-demo"
         assert rec.version == "1.2.0"
         hook_out = Path(rec.install_path) / "post_hook_verified.txt"
-        assert hook_out.exists() and json.loads(hook_out.read_text(encoding="utf-8")) == {"ok": True}
+        assert hook_out.exists() and json.loads(hook_out.read_text(encoding="utf-8")) == {
+            "ok": True
+        }
 
         # Verify generated launcher runs cleanly without double `-m` bugs
         launcher = rec.launchers.get("ps1") or rec.launchers.get("bat") or rec.launchers.get("sh")
@@ -177,7 +181,9 @@ def test_generate_launchers_handles_console_script_and_dash_m(tmp_path: Path) ->
         assert "CREATE_NO_WINDOW" in pyw_text and "console_scripts" in pyw_text
 
     # 2. `-m module` should never duplicate `-m -m`
-    l2 = generate_launchers(tmp_path / "app2", "modapp", py_exe, "-m modapp.cli --port {port}", port=9001)
+    l2 = generate_launchers(
+        tmp_path / "app2", "modapp", py_exe, "-m modapp.cli --port {port}", port=9001
+    )
     script_text2 = Path(l2["bat"] if is_win else l2["sh"]).read_text(encoding="utf-8")
     assert "-m -m" not in script_text2
     assert "-m modapp.cli --port 9001" in script_text2
@@ -190,7 +196,14 @@ def test_uninstall_self_cleans_os_registry_env_and_dirs(tmp_path: Path) -> None:
     desktop_dir = tmp_path / "Desktop"
     cfg_dir = tmp_path / "cfg"
     posix_bin = tmp_path / "posix_bin"
-    for d in (user_root, cell_root / ".sprout", standalone_dir / "bin", desktop_dir, cfg_dir, posix_bin):
+    for d in (
+        user_root,
+        cell_root / ".sprout",
+        standalone_dir / "bin",
+        desktop_dir,
+        cfg_dir,
+        posix_bin,
+    ):
         d.mkdir(parents=True, exist_ok=True)
 
     (user_root / "standalone_install.json").write_text(
@@ -244,7 +257,8 @@ def test_uninstall_self_cleans_os_registry_env_and_dirs(tmp_path: Path) -> None:
             posix_bin_dir=posix_bin,
             clean_os_registry=(platform.system().lower() == "windows"),
             registry_root_key=win_root or r"Software\AuraCore\AuraSprout",
-            uninstall_reg_key=win_uninst or r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraSprout",
+            uninstall_reg_key=win_uninst
+            or r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraSprout",
             env_reg_subkey=win_env or "Environment",
         )
         assert not user_root.exists()
@@ -282,7 +296,9 @@ def test_stage_icon_asset_selects_first_existing_and_copies(tmp_path: Path) -> N
     assert _stage_icon_asset([None, missing], tmp_path / "staged" / "none.ico") is None
 
 
-def test_install_standalone_stages_icons_and_passes_to_start_menu(tmp_path: Path, monkeypatch) -> None:
+def test_install_standalone_stages_icons_and_passes_to_start_menu(
+    tmp_path: Path, monkeypatch
+) -> None:
     user_root = tmp_path / "user_root"
     cell_root = tmp_path / "cell_root"
     dest_dir = tmp_path / "standalone"
@@ -297,7 +313,9 @@ def test_install_standalone_stages_icons_and_passes_to_start_menu(tmp_path: Path
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout="CLEANROOM_OK\n", stderr=""),
+        lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd, 0, stdout="CLEANROOM_OK\n", stderr=""
+        ),
     )
 
     sm_calls = []
@@ -307,7 +325,9 @@ def test_install_standalone_stages_icons_and_passes_to_start_menu(tmp_path: Path
         sc_path = tmp_path / "start_menu" / f"{kwargs['display_name']}.lnk"
         return {"shortcut_path": str(sc_path)}
 
-    monkeypatch.setattr("auraseed.lifecycle.register_start_menu_launcher", _fake_register_start_menu_launcher)
+    monkeypatch.setattr(
+        "auraseed.lifecycle.register_start_menu_launcher", _fake_register_start_menu_launcher
+    )
 
     report = install_standalone(
         dest_dir=dest_dir,

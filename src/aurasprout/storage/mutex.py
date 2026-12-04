@@ -8,7 +8,6 @@ import os
 import platform
 import shutil
 import socket
-import subprocess
 import threading
 import time
 import uuid
@@ -45,20 +44,21 @@ def _is_pid_alive(pid: int) -> Optional[bool]:
     sys_name = platform.system().lower()
     if sys_name == "windows":
         try:
-            res = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {int(pid)}", "/NH"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                shell=False,
-            )
-            if res.returncode != 0:
-                return None
-            out = res.stdout.strip()
-            if not out or "no tasks are running" in out.lower():
+            import ctypes
+
+            process_query_limited = 0x1000
+            still_active = 259
+            handle = ctypes.windll.kernel32.OpenProcess(process_query_limited, False, int(pid))
+            if not handle:
                 return False
-            return f" {int(pid)} " in f" {out} " or str(int(pid)) in out.split()
-        except (OSError, subprocess.SubprocessError):
+            try:
+                exit_code = ctypes.c_uint32(0)
+                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == still_active
+                return None
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
             return None
     try:
         os.kill(pid, 0)
@@ -169,54 +169,62 @@ class SproutMutex:
     def acquire(self, timeout_seconds: Optional[float] = None) -> "SproutMutex":
         timeout = self.timeout_seconds if timeout_seconds is None else float(timeout_seconds)
         deadline = time.monotonic() + max(0.05, timeout)
+        backoff = 0.01
 
-        if not self._thread_lock.acquire(timeout=max(0.05, timeout)):
-            raise MutexTimeoutError(f"Timed out waiting on thread lock for {self.lock_dir}")
+        while True:
+            remaining = max(0.01, deadline - time.monotonic())
+            if not self._thread_lock.acquire(timeout=remaining):
+                raise MutexTimeoutError(f"Timed out waiting on thread lock for {self.lock_dir}")
 
-        try:
-            if self._held:
-                self._depth += 1
-                return self
-
-            self.lock_dir.parent.mkdir(parents=True, exist_ok=True)
-            backoff = 0.01
-            while True:
-                try:
-                    os.mkdir(self.lock_dir)
-                    try:
-                        self._write_owner()
-                    except Exception:
-                        shutil.rmtree(self.lock_dir, ignore_errors=True)
-                        raise
-                    self._held = True
-                    self._depth = 1
+            acquired = False
+            reclaimed = False
+            try:
+                if self._held:
+                    self._depth += 1
+                    acquired = True
                     return self
-                except FileExistsError:
-                    if self._is_stale():
-                        if self._try_reclaim_stale():
-                            continue
-                except PermissionError:
-                    # Windows SMB / AV brief handle contention while sibling renames or removes
-                    pass
 
-                if time.monotonic() >= deadline:
-                    raise MutexTimeoutError(
-                        f"Timed out acquiring SproutMutex at {self.lock_dir} after {timeout:.2f}s"
-                    )
-                time.sleep(backoff)
-                backoff = min(backoff * 1.5, 0.1)
-        except BaseException:
-            self._thread_lock.release()
-            raise
+                self.lock_dir.parent.mkdir(parents=True, exist_ok=True)
+                if not self.lock_dir.exists():
+                    try:
+                        os.mkdir(self.lock_dir)
+                        try:
+                            self._write_owner()
+                        except Exception:
+                            shutil.rmtree(self.lock_dir, ignore_errors=True)
+                            raise
+                        self._held = True
+                        self._depth = 1
+                        acquired = True
+                        return self
+                    except FileExistsError:
+                        pass
+                else:
+                    if self._is_stale() and self._try_reclaim_stale():
+                        reclaimed = True
+            except PermissionError:
+                pass
+            finally:
+                if not acquired:
+                    self._thread_lock.release()
+
+            if reclaimed:
+                continue
+            if time.monotonic() >= deadline:
+                raise MutexTimeoutError(
+                    f"Timed out acquiring SproutMutex at {self.lock_dir} after {timeout:.2f}s"
+                )
+            time.sleep(backoff)
+            backoff = min(backoff * 1.5, 0.1)
 
     def refresh_heartbeat(self) -> None:
         if self._held and self.lock_dir.exists():
             self._write_owner()
 
     def release(self) -> None:
+        if not self._held:
+            return
         try:
-            if not self._held:
-                return
             self._depth = max(0, self._depth - 1)
             if self._depth > 0:
                 return
@@ -241,4 +249,3 @@ class SproutMutex:
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         del exc_type, exc_val, exc_tb
         self.release()
-

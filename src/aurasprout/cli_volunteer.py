@@ -12,7 +12,9 @@ from aurasprout.installer.registry import InstalledAppsRegistry
 
 
 def register_volunteer_commands(subparsers: argparse._SubParsersAction) -> None:
-    p_vol = subparsers.add_parser("volunteer", help="Manage opt-in peer volunteering for cell services")
+    p_vol = subparsers.add_parser(
+        "volunteer", help="Manage opt-in peer volunteering for cell services"
+    )
     vol_sub = p_vol.add_subparsers(dest="vol_cmd", required=True)
 
     p_vstatus = vol_sub.add_parser("status", help="Show volunteer status and active lease holders")
@@ -24,20 +26,28 @@ def register_volunteer_commands(subparsers: argparse._SubParsersAction) -> None:
     p_venable.add_argument("--mode", default=None, choices=["CellSingleton", "Distributed"])
     p_venable.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_vdisable = vol_sub.add_parser("disable", help="Disable volunteering and release held lease for masId")
+    p_vdisable = vol_sub.add_parser(
+        "disable", help="Disable volunteering and release held lease for masId"
+    )
     p_vdisable.add_argument("mas_id", help="MAS service ID")
     p_vdisable.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_conf = subparsers.add_parser("conflicts", help="Inspect or resolve split-brain lease/batch conflicts")
+    p_conf = subparsers.add_parser(
+        "conflicts", help="Inspect or resolve split-brain lease/batch conflicts"
+    )
     conf_sub = p_conf.add_subparsers(dest="conf_cmd", required=True)
 
     p_clist = conf_sub.add_parser("list", help="List pending lease/batch conflicts")
     p_clist.add_argument("--mas-id", default=None, help="Filter conflicts by MAS ID")
     p_clist.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_cres = conf_sub.add_parser("resolve", help="Resolve a pending conflict with an explicit policy")
+    p_cres = conf_sub.add_parser(
+        "resolve", help="Resolve a pending conflict with an explicit policy"
+    )
     p_cres.add_argument("conflict_id", help="Conflict identifier")
-    p_cres.add_argument("action", choices=list(CONFLICT_RESOLUTION_ACTIONS), help="Resolution action")
+    p_cres.add_argument(
+        "action", choices=list(CONFLICT_RESOLUTION_ACTIONS), help="Resolution action"
+    )
     p_cres.add_argument("--json", action="store_true", help="Emit JSON output")
 
 
@@ -71,7 +81,9 @@ def handle_volunteer_command(args: argparse.Namespace, paths: SproutPaths) -> Op
                 print(json.dumps({"services": items}, indent=2))
             else:
                 for it in items:
-                    print(f"{it['masId']} mode={it['mode']} volunteer={it['volunteerEnabled']} state={it['state']}")
+                    print(
+                        f"{it['masId']} mode={it['mode']} volunteer={it['volunteerEnabled']} state={it['state']}"
+                    )
             return 0
 
         if args.vol_cmd in ("enable", "disable"):
@@ -93,7 +105,9 @@ def handle_volunteer_command(args: argparse.Namespace, paths: SproutPaths) -> Op
             if args.json:
                 print(json.dumps(res, indent=2))
             else:
-                print(f"{res['masId']}: volunteerEnabled={res['volunteerEnabled']} state={res['state']}")
+                print(
+                    f"{res['masId']}: volunteerEnabled={res['volunteerEnabled']} state={res['state']}"
+                )
             return 0
 
     if args.command == "conflicts":
@@ -115,8 +129,9 @@ def handle_volunteer_command(args: argparse.Namespace, paths: SproutPaths) -> Op
             if args.json:
                 print(json.dumps(resolved, indent=2))
             else:
-                print(f"Resolved {args.conflict_id} -> {resolved['state']} (token={resolved['fencingToken']})")
+                print(
+                    f"Resolved {args.conflict_id} -> {resolved['state']} (token={resolved['fencingToken']})"
+                )
             return 0
 
     return None
-
