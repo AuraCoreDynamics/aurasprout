@@ -870,6 +870,39 @@ class SproutSupervisor:
         finally:
             state._exit_done.set()
 
+    @staticmethod
+    def _resolve_csharp_assembly(cwd: Path, app_root: Path, assembly_path: str) -> Path:
+        cand = validate_within_root(cwd, assembly_path)
+        if cand.exists():
+            return cand
+        rel_name = Path(assembly_path).name
+        for search_sub in ("artifacts", "publish"):
+            sub_dir = app_root / search_sub
+            if sub_dir.is_dir():
+                nested = validate_within_root(sub_dir, assembly_path)
+                if nested.exists():
+                    return nested
+                for match in sorted(sub_dir.rglob(rel_name)):
+                    if match.is_file():
+                        return validate_within_root(app_root, str(match.relative_to(app_root)))
+        if (app_root / "src").is_dir():
+            for match in sorted((app_root / "src").rglob(rel_name)):
+                if match.is_file() and "bin" in match.parts:
+                    return validate_within_root(app_root, str(match.relative_to(app_root)))
+        return cand
+
+    @staticmethod
+    def _resolve_mas_environment(svc: MasDefinition) -> Dict[str, str]:
+        if svc.runtime == "Python" and svc.python_config is not None:
+            return dict(svc.python_config.environment)
+        if svc.runtime == "CSharp" and svc.csharp_config is not None:
+            return dict(svc.csharp_config.environment)
+        if svc.runtime == "PowerShell" and svc.powershell_config is not None:
+            return dict(svc.powershell_config.environment)
+        if svc.runtime in ("Container", "WrappedTask") and svc.container_config is not None:
+            return dict(svc.container_config.environment)
+        return {}
+
     def _build_mas_command(
         self,
         svc: MasDefinition,
@@ -881,8 +914,10 @@ class SproutSupervisor:
         if svc.working_directory:
             cwd = validate_within_root(app_root, svc.working_directory)
 
-        if svc.python_config is not None:
+        if svc.runtime == "Python" and svc.python_config is not None:
             py_cfg = svc.python_config
+            if py_cfg.working_directory and not svc.working_directory:
+                cwd = validate_within_root(app_root, py_cfg.working_directory)
             target_py = str(python_exe)
             if py_cfg.python_executable and py_cfg.python_executable not in ("python", "python3"):
                 cand = Path(py_cfg.python_executable)
@@ -896,6 +931,90 @@ class SproutSupervisor:
                 script = validate_within_root(cwd, py_cfg.script_path)
                 return [target_py, str(script), *args], cwd
             return [target_py, *args], cwd
+
+        if svc.runtime == "CSharp":
+            cs_cfg = svc.csharp_config
+            if cs_cfg is None:
+                raise ValueError(f"MAS {svc.mas_id!r} uses CSharp runtime but has no csharpConfig")
+            assembly = self._resolve_csharp_assembly(cwd, app_root, cs_cfg.assembly_path)
+            if assembly.suffix.lower() == ".dll":
+                dotnet_exe = shutil.which("dotnet")
+                if not dotnet_exe:
+                    raise RuntimeError(
+                        f"dotnet executable not found on PATH for CSharp MAS {svc.mas_id!r}"
+                    )
+                return [dotnet_exe, str(assembly)], cwd
+            return [str(assembly)], cwd
+
+        if svc.runtime == "PowerShell":
+            ps_cfg = svc.powershell_config
+            if ps_cfg is None:
+                raise ValueError(
+                    f"MAS {svc.mas_id!r} uses PowerShell runtime but has no powerShellConfig"
+                )
+            if ps_cfg.working_directory and not svc.working_directory:
+                cwd = validate_within_root(app_root, ps_cfg.working_directory)
+            script = validate_within_root(cwd, ps_cfg.script_path)
+            ps_exe = (
+                shutil.which("pwsh") or shutil.which("powershell.exe") or shutil.which("powershell")
+            )
+            if not ps_exe:
+                raise RuntimeError(
+                    f"PowerShell executable not found on PATH for PowerShell MAS {svc.mas_id!r}"
+                )
+            raw_args = ps_cfg.arguments or ""
+            if port is not None and "{port}" in raw_args:
+                raw_args = raw_args.replace("{port}", str(int(port)))
+            args = split_command_tokens(raw_args) if raw_args else []
+            return [ps_exe, "-NoProfile", "-File", str(script), *args], cwd
+
+        if svc.runtime in ("Container", "WrappedTask"):
+            cont_cfg = svc.container_config
+            if cont_cfg is None:
+                raise ValueError(
+                    f"MAS {svc.mas_id!r} uses {svc.runtime} runtime but has no containerConfig"
+                )
+            is_wrapped = svc.runtime == "WrappedTask"
+            if is_wrapped and cont_cfg.extra_args:
+                raise ValueError(
+                    f"MAS {svc.mas_id!r}: extraArgs are strictly prohibited for WrappedTask sandboxed execution"
+                )
+            engine = (
+                shutil.which("docker") or shutil.which("podman") or shutil.which("nerdctl")
+            )
+            if not engine:
+                raise RuntimeError(
+                    f"No container runtime (docker, podman, nerdctl) found on PATH for MAS {svc.mas_id!r}"
+                )
+            cmd: List[str] = [engine, "run", "--rm", "--init"]
+            if cont_cfg.memory_limit_mb is not None:
+                mem_mb = int(cont_cfg.memory_limit_mb)
+                cmd.extend([f"--memory={mem_mb}m", f"--memory-swap={mem_mb}m"])
+            if cont_cfg.cpu_shares is not None:
+                cmd.append(f"--cpu-shares={int(cont_cfg.cpu_shares)}")
+            cmd.extend(["--pids-limit=512", "--cap-drop=ALL", "--security-opt=no-new-privileges"])
+            if is_wrapped:
+                cmd.extend(["--read-only", "--network=none", "--label", "auragrid.ci=1"])
+            if cont_cfg.container_name:
+                cmd.extend(["--name", cont_cfg.container_name])
+            if not is_wrapped:
+                for host_port, cont_port in cont_cfg.ports.items():
+                    cmd.extend(["-p", f"{host_port}:{cont_port}"])
+            for host_vol, cont_vol in cont_cfg.volumes.items():
+                cmd.extend(["-v", f"{host_vol}:{cont_vol}"])
+            for env_k, env_v in cont_cfg.environment.items():
+                cmd.extend(["-e", f"{env_k}={env_v}"])
+            if cont_cfg.extra_args and not is_wrapped:
+                cmd.extend(split_command_tokens(cont_cfg.extra_args))
+            cmd.append(cont_cfg.image)
+            if cont_cfg.command:
+                if isinstance(cont_cfg.command, list):
+                    cmd.extend(str(c) for c in cont_cfg.command)
+                else:
+                    cmd.extend(split_command_tokens(str(cont_cfg.command)))
+            if cont_cfg.args:
+                cmd.extend(str(a) for a in cont_cfg.args)
+            return cmd, cwd
 
         raise ValueError(f"Unsupported runtime config for supervised service {svc.mas_id!r}")
 
@@ -931,7 +1050,9 @@ class SproutSupervisor:
             Path(app.python_path).resolve() if app.python_path else Path(sys.executable).resolve()
         )
         cmd, cwd = self._build_mas_command(target_svc, src_root, python_exe, port=assigned_port)
-        svc_env = dict(extra_env or {})
+        svc_env = self._resolve_mas_environment(target_svc)
+        if extra_env:
+            svc_env.update(extra_env)
         svc_env.setdefault("AURASPROUT_APP_ID", app.app_id)
         svc_env.setdefault("AURASPROUT_INSTALL_DIR", str(Path(app.install_path).resolve()))
         if assigned_port is not None:
@@ -963,6 +1084,7 @@ class SproutSupervisor:
             kind="service",
             port=assigned_port,
             allow_local_override=bool(allow_local_override and not vol_enabled),
+            sandbox_no_ipc=(target_svc.runtime == "WrappedTask"),
         )
 
     def start_process(
@@ -982,6 +1104,7 @@ class SproutSupervisor:
         extra_args: Optional[List[str]] = None,
         allow_local_override: bool = False,
         instance_id: Optional[str] = None,
+        sandbox_no_ipc: bool = False,
     ) -> ManagedProcessState:
         safe_mas = validate_identifier(mas_id, "masId")
         safe_app = validate_identifier(app_id, "appId")
@@ -1045,16 +1168,25 @@ class SproutSupervisor:
 
         env = os.environ.copy()
         env.setdefault("PYTHONUNBUFFERED", "1")
-        env["AURAGRID_LOCAL_URL"] = self.ipc_server.base_url
-        env["AURAGRID_IPC_PORT"] = str(self.ipc_server.port)
-        env["AURAGRID_IPC_TOKEN"] = self.ipc_server.ipc_token
         env["AURAGRID_MAS_ID"] = safe_mas
         env["AURAGRID_NODE_ID"] = self.ipc_server.state.node_id
         env["AURAGRID_MAS_MODE"] = effective_mode
-        if fencing_token is not None:
-            env["AURAGRID_FENCING_TOKEN"] = str(fencing_token)
+        if sandbox_no_ipc:
+            for ipc_var in (
+                "AURAGRID_LOCAL_URL",
+                "AURAGRID_IPC_PORT",
+                "AURAGRID_IPC_TOKEN",
+                "AURAGRID_FENCING_TOKEN",
+            ):
+                env.pop(ipc_var, None)
         else:
-            env.pop("AURAGRID_FENCING_TOKEN", None)
+            env["AURAGRID_LOCAL_URL"] = self.ipc_server.base_url
+            env["AURAGRID_IPC_PORT"] = str(self.ipc_server.port)
+            env["AURAGRID_IPC_TOKEN"] = self.ipc_server.ipc_token
+            if fencing_token is not None:
+                env["AURAGRID_FENCING_TOKEN"] = str(fencing_token)
+            else:
+                env.pop("AURAGRID_FENCING_TOKEN", None)
         if extra_env:
             env.update({str(k): str(v) for k, v in extra_env.items()})
 
