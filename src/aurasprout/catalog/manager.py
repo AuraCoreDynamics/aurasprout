@@ -18,6 +18,12 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import httpx
 
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
+from aurasprout.catalog.git_catalog import (
+    is_git_source,
+    pull_git_repo,
+    push_git_repo,
+    sync_git_checkout,
+)
 from aurasprout.catalog.html_generator import generate_catalog_html
 from aurasprout.catalog.models import (
     RELEASE_CHANNELS,
@@ -64,6 +70,7 @@ class SproutCatalogManager:
         timeout: float = 30.0,
     ) -> None:
         resolved_paths = paths or SproutPaths()
+        self.paths = resolved_paths
         self.catalog_dir = (
             Path(catalog_dir).resolve() if catalog_dir is not None else resolved_paths.catalog_dir
         )
@@ -90,10 +97,77 @@ class SproutCatalogManager:
                 )
         return CatalogManifest(base_url=self.base_url)
 
+    def reload(self) -> CatalogManifest:
+        """Reload `catalog.json` from disk so out-of-band/git updates are reflected."""
+        self.manifest = self._load_or_create()
+        return self.manifest
+
     def save(self, build_html: bool = True) -> None:
         self.manifest.to_file(self.catalog_file)
         if build_html:
             self.build_static_site()
+
+    def resolve_git_source(
+        self,
+        source: str,
+        *,
+        branch: Optional[str] = None,
+        refresh: bool = True,
+    ) -> Path:
+        """Sync a Git catalog source into `catalog_cache` and return its local checkout directory."""
+        res = sync_git_checkout(
+            source,
+            self.paths.catalog_cache_dir,
+            branch=branch,
+            refresh=refresh,
+            timeout=max(self.timeout, 60.0),
+        )
+        return res.repo_dir
+
+    def pull_git(
+        self,
+        source: Optional[str] = None,
+        *,
+        branch: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Pull/clone a Git catalog directly into `self.catalog_dir` and reload the manifest."""
+        res = pull_git_repo(
+            self.catalog_dir,
+            remote_url=source,
+            branch=branch,
+            timeout=max(self.timeout, 60.0),
+        )
+        self.apps_dir.mkdir(parents=True, exist_ok=True)
+        self.channels_dir.mkdir(parents=True, exist_ok=True)
+        self.reload()
+        return {
+            **res.to_dict(),
+            "appCount": len(self.manifest.apps),
+            "apps": sorted(self.manifest.apps.keys()),
+        }
+
+    def push_git(
+        self,
+        remote_url: Optional[str] = None,
+        *,
+        branch: Optional[str] = None,
+        commit_message: Optional[str] = None,
+        build_html: bool = True,
+    ) -> Dict[str, Any]:
+        """Save `catalog.json` (+ HTML site), commit changes, and push `self.catalog_dir` to Git."""
+        self.save(build_html=build_html)
+        res = push_git_repo(
+            self.catalog_dir,
+            remote_url=remote_url,
+            branch=branch,
+            commit_message=commit_message,
+            timeout=max(self.timeout, 60.0),
+        )
+        return {
+            **res.to_dict(),
+            "appCount": len(self.manifest.apps),
+            "apps": sorted(self.manifest.apps.keys()),
+        }
 
     def build_static_site(
         self,
@@ -295,8 +369,26 @@ class SproutCatalogManager:
         self.save()
         return True
 
-    def fetch_remote_manifest(self, source: str) -> CatalogManifest:
+    def fetch_remote_manifest(
+        self,
+        source: str,
+        *,
+        branch: Optional[str] = None,
+        refresh: bool = True,
+    ) -> CatalogManifest:
         raw = (source or "").strip()
+        if is_git_source(raw):
+            checkout_dir = self.resolve_git_source(raw, branch=branch, refresh=refresh)
+            manifest_file = checkout_dir / "catalog.json"
+            if not manifest_file.exists():
+                raise FileNotFoundError(
+                    f"Catalog manifest not found in Git checkout at {manifest_file}"
+                )
+            manifest = CatalogManifest.from_file(manifest_file)
+            if not manifest.base_url:
+                manifest.base_url = str(checkout_dir)
+            return manifest
+
         if raw.startswith(("http://", "https://")):
             url = raw if raw.endswith(".json") else f"{raw.rstrip('/')}/catalog.json"
             with httpx.Client(timeout=self.timeout) as client:
@@ -324,8 +416,20 @@ class SproutCatalogManager:
         version: Optional[str] = None,
         channel: Optional[str] = None,
         dest_dir: Optional[Path] = None,
+        *,
+        branch: Optional[str] = None,
+        refresh: bool = True,
     ) -> Tuple[Path, AppVersionEntry]:
-        manifest = self.fetch_remote_manifest(source)
+        git_source = is_git_source(source)
+        src_root_override: Optional[Path] = None
+        if git_source:
+            src_root_override = self.resolve_git_source(source, branch=branch, refresh=refresh)
+            manifest = CatalogManifest.from_file(src_root_override / "catalog.json")
+            if not manifest.base_url:
+                manifest.base_url = str(src_root_override)
+        else:
+            manifest = self.fetch_remote_manifest(source)
+
         app = manifest.get_app(app_id)
         if not app:
             raise KeyError(f"Application {app_id!r} not found in catalog source {source!r}")
@@ -342,8 +446,9 @@ class SproutCatalogManager:
         out_file = validate_within_root(target_dir, Path(v_entry.bundle_filename).name)
 
         bundle_loc = v_entry.bundle_url or f"apps/{app_id}/{v_entry.bundle_filename}"
-        if bundle_loc.startswith(("http://", "https://")) or source.startswith(
-            ("http://", "https://")
+        if not git_source and (
+            bundle_loc.startswith(("http://", "https://"))
+            or source.startswith(("http://", "https://"))
         ):
             dl_url = (
                 bundle_loc
@@ -359,10 +464,18 @@ class SproutCatalogManager:
                         for chunk in resp.iter_bytes(65536):
                             handle.write(chunk)
         else:
-            src_root = Path(source).resolve()
-            if src_root.is_file():
-                src_root = src_root.parent
-            src_bundle = validate_within_root(src_root, bundle_loc)
+            if src_root_override is not None:
+                src_root = src_root_override
+            else:
+                src_root = Path(source).resolve()
+                if src_root.is_file():
+                    src_root = src_root.parent
+            if bundle_loc.startswith(("http://", "https://")):
+                src_bundle = validate_within_root(
+                    src_root, Path("apps") / app_id / v_entry.bundle_filename
+                )
+            else:
+                src_bundle = validate_within_root(src_root, bundle_loc)
             if not src_bundle.exists():
                 src_bundle = validate_within_root(
                     src_root, Path("apps") / app_id / v_entry.bundle_filename

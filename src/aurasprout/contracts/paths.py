@@ -236,6 +236,10 @@ class SproutPaths:
         return self.user_root / "catalog"
 
     @property
+    def catalog_cache_dir(self) -> Path:
+        return self.user_root / "catalog_cache"
+
+    @property
     def sources_file(self) -> Path:
         return self.user_root / "catalogs.json"
 

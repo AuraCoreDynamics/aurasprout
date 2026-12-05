@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from aurasprout.catalog.git_catalog import is_git_source
 from aurasprout.contracts.paths import SproutPaths
+
+_SCP_GIT_RE = re.compile(r"^[a-zA-Z0-9._-]+@[^:/\\]+:.+")
+_WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
 
 
 class CatalogSourcesRegistry:
-    """Manages client-attached HTTP/REST and local/shared-FS application catalogs."""
+    """Manages client-attached HTTP/REST, Git, and local/shared-FS application catalogs."""
 
     def __init__(
         self,
@@ -43,9 +48,24 @@ class CatalogSourcesRegistry:
     @staticmethod
     def _normalize_source(source: str) -> str:
         s = (source or "").strip()
-        if s.startswith(("http://", "https://", "file://")):
+        if "#" in s and s.startswith(
+            ("http://", "https://", "file://", "git://", "ssh://", "git+")
+        ):
+            base, frag = s.split("#", 1)
+            return f"{base.rstrip('/')}#{frag.strip()}"
+        if s.startswith(("http://", "https://", "file://", "git://", "ssh://", "git+")):
             return s.rstrip("/")
+        if not _WIN_DRIVE_RE.match(s) and _SCP_GIT_RE.match(s):
+            return s
         return str(Path(s).resolve())
+
+    @staticmethod
+    def _infer_kind(url: str) -> str:
+        if is_git_source(url):
+            return "git"
+        if url.lower().startswith(("http://", "https://")):
+            return "http"
+        return "local"
 
     def _read_sources(self) -> List[Dict[str, Any]]:
         if not self.config_path.exists():
@@ -53,15 +73,21 @@ class CatalogSourcesRegistry:
         raw = json.loads(self.config_path.read_text(encoding="utf-8"))
         if not isinstance(raw, list):
             return []
-        return [
-            {
-                "url": str(item.get("url", "")),
-                "label": str(item.get("label", item.get("url", ""))),
+        out: List[Dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            url = str(item.get("url", ""))
+            entry: Dict[str, Any] = {
+                "url": url,
+                "label": str(item.get("label", url)),
                 "isDefault": bool(item.get("isDefault", item.get("is_default", False))),
+                "kind": str(item.get("kind") or self._infer_kind(url)),
             }
-            for item in raw
-            if isinstance(item, dict) and item.get("url")
-        ]
+            if item.get("branch"):
+                entry["branch"] = str(item["branch"])
+            out.append(entry)
+        return out
 
     def _save_sources(self, sources: List[Dict[str, Any]]) -> None:
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -77,13 +103,19 @@ class CatalogSourcesRegistry:
         url: str,
         label: Optional[str] = None,
         set_default: bool = False,
+        branch: Optional[str] = None,
+        kind: Optional[str] = None,
     ) -> Dict[str, Any]:
         norm = self._normalize_source(url)
+        resolved_kind = str(kind or self._infer_kind(norm))
         sources = self._read_sources()
         for item in sources:
             if self._normalize_source(item["url"]) == norm:
                 if label:
                     item["label"] = label
+                item["kind"] = resolved_kind
+                if branch:
+                    item["branch"] = branch
                 if set_default:
                     for other in sources:
                         other["isDefault"] = False
@@ -95,11 +127,14 @@ class CatalogSourcesRegistry:
             for other in sources:
                 other["isDefault"] = False
 
-        entry = {
+        entry: Dict[str, Any] = {
             "url": norm,
             "label": label or norm,
             "isDefault": bool(set_default or len(sources) == 0),
+            "kind": resolved_kind,
         }
+        if branch:
+            entry["branch"] = branch
         sources.append(entry)
         self._save_sources(sources)
         return entry

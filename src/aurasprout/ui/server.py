@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import secrets
+import tempfile
 import threading
 import urllib.parse
 from email.parser import BytesParser
@@ -209,6 +210,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         catalog_base = self._catalog_http_base_url()
 
         if path in ("/catalog", "/catalog/", "/catalog/index.html"):
+            st.catalog_manager.reload()
             html_doc = generate_catalog_html(st.catalog_manager.manifest, catalog_url=catalog_base)
             data = html_doc.encode("utf-8")
             self.send_response(200)
@@ -225,6 +227,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             return True
 
         if path == "/catalog/catalog.json":
+            st.catalog_manager.reload()
             manifest_dict = st.catalog_manager.manifest.to_dict()
             manifest_dict["baseUrl"] = catalog_base
             apps_block = manifest_dict.get("apps")
@@ -432,7 +435,13 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     rec = st.installer.install_from_package(src, dest_dir=dest_dir, channel=channel)
             elif app_id:
                 installed_rec = None
-                if st.catalog_manager.get_app(str(app_id)) is not None:
+                local_app = st.catalog_manager.reload() and st.catalog_manager.get_app(str(app_id))
+                local_ver = (
+                    local_app.get_version(version, channel=channel)
+                    if local_app is not None
+                    else None
+                )
+                if local_app is not None and local_ver is not None:
                     installed_rec = st.installer.install_from_catalog(
                         source=str(st.catalog_manager.catalog_dir),
                         app_id=str(app_id),
@@ -488,7 +497,15 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/v1/catalog":
             q = query.get("q", [None])[0]
             channel = query.get("channel", [None])[0]
+            st.catalog_manager.reload()
             seen: Dict[str, Dict[str, Any]] = {}
+
+            def _ver_key(v_str: Optional[str]) -> tuple:
+                parts = []
+                for tok in str(v_str or "0").replace("-", ".").split("."):
+                    parts.append((0, int(tok)) if tok.isdigit() else (1, tok))
+                return tuple(parts)
+
             for app in st.catalog_manager.list_apps(query=q, channel=channel):
                 v_entry = app.get_version(channel=channel)
                 seen[app.app_id] = {
@@ -503,15 +520,21 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 }
             for src_item in st.sources_registry.list_sources():
                 try:
-                    remote_manifest = st.catalog_manager.fetch_remote_manifest(src_item["url"])
+                    remote_manifest = st.catalog_manager.fetch_remote_manifest(
+                        src_item["url"],
+                        branch=src_item.get("branch"),
+                    )
                 except Exception as exc:
                     _LOG.debug("Skipping unreachable catalog source %s: %s", src_item["url"], exc)
                     continue
                 for app in remote_manifest.apps.values():
-                    if app.app_id in seen:
-                        continue
                     v_entry = app.get_version(channel=channel)
                     if channel and (v_entry is None or v_entry.channel != channel):
+                        continue
+                    cand_ver = v_entry.version if v_entry else app.latest_version
+                    if app.app_id in seen and _ver_key(cand_ver) <= _ver_key(
+                        seen[app.app_id].get("latestVersion")
+                    ):
                         continue
                     if q:
                         hay = " ".join(
@@ -524,7 +547,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                         "name": app.name,
                         "displayName": app.display_name,
                         "description": app.description,
-                        "latestVersion": v_entry.version if v_entry else app.latest_version,
+                        "latestVersion": cand_ver,
                         "channel": v_entry.channel if v_entry else app.channel,
                         "bundleSha256": v_entry.bundle_sha256 if v_entry else None,
                         "tags": list(app.tags),
@@ -545,6 +568,8 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     url=str(body["url"]),
                     label=str(body.get("label") or body["url"]),
                     set_default=bool(body.get("isDefault", False)),
+                    branch=body.get("branch"),
+                    kind=body.get("kind"),
                 )
                 self._send_json(200, src)
                 return
@@ -560,6 +585,51 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 removed = st.sources_registry.remove_source(str(target_url))
                 self._send_json(200, {"url": str(target_url), "removed": removed})
                 return
+
+        if method == "POST" and path == "/api/v1/catalog/pull":
+            body = self._read_json()
+            source = body.get("source")
+            branch = body.get("branch")
+            pulled_local: Optional[Dict[str, Any]] = None
+            if source or (st.catalog_manager.catalog_dir / ".git").is_dir():
+                pulled_local = st.catalog_manager.pull_git(source=source, branch=branch)
+
+            synced_sources: List[Dict[str, Any]] = []
+            for src_item in st.sources_registry.list_sources():
+                if src_item.get("kind") == "git" or (source and src_item.get("url") == source):
+                    try:
+                        man = st.catalog_manager.fetch_remote_manifest(
+                            src_item["url"],
+                            branch=branch or src_item.get("branch"),
+                            refresh=True,
+                        )
+                        synced_sources.append(
+                            {
+                                "url": src_item["url"],
+                                "appCount": len(man.apps),
+                                "apps": sorted(man.apps.keys()),
+                            }
+                        )
+                    except Exception as exc:
+                        synced_sources.append({"url": src_item["url"], "error": str(exc)})
+            self._send_json(
+                200,
+                {
+                    "pulledLocal": pulled_local,
+                    "syncedSources": synced_sources,
+                },
+            )
+            return
+
+        if method == "POST" and path == "/api/v1/catalog/git-push":
+            body = self._read_json()
+            res = st.catalog_manager.push_git(
+                remote_url=body.get("remoteUrl"),
+                branch=body.get("branch"),
+                commit_message=body.get("commitMessage"),
+            )
+            self._send_json(200, res)
+            return
 
         if method == "POST" and path == "/api/v1/catalog/publish":
             ctype = (
@@ -663,16 +733,37 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             )
             ver = query.get("version", [None])[0]
             ch = query.get("channel", [None])[0]
+            st.catalog_manager.reload()
             bundle_path = st.catalog_manager.get_bundle_path(app_id, version=ver, channel=ch)
-            if bundle_path is None:
-                raise KeyError(f"Bundle for application {app_id!r} not found")
-            self._send_bytes(
-                200,
-                bundle_path.read_bytes(),
-                content_type="application/octet-stream",
-                filename=bundle_path.name,
-            )
-            return
+            if bundle_path is not None:
+                self._send_bytes(
+                    200,
+                    bundle_path.read_bytes(),
+                    content_type="application/octet-stream",
+                    filename=bundle_path.name,
+                )
+                return
+            for src_item in st.sources_registry.list_sources():
+                try:
+                    with tempfile.TemporaryDirectory(prefix="aurasprout_api_dl_") as tmp_dl:
+                        dl_path, _ = st.catalog_manager.download_verified_package(
+                            source=src_item["url"],
+                            app_id=app_id,
+                            version=ver,
+                            channel=ch,
+                            dest_dir=Path(tmp_dl),
+                            branch=src_item.get("branch"),
+                        )
+                        self._send_bytes(
+                            200,
+                            dl_path.read_bytes(),
+                            content_type="application/octet-stream",
+                            filename=dl_path.name,
+                        )
+                        return
+                except (KeyError, FileNotFoundError):
+                    continue
+            raise KeyError(f"Bundle for application {app_id!r} not found")
 
         if method == "GET" and path == "/api/v1/volunteer":
             items: List[Dict[str, Any]] = []

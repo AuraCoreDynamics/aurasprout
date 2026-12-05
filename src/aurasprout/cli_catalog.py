@@ -137,11 +137,34 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     p_cbuild.add_argument("--base-url", default=None, help="Base URL embedded in links")
 
     p_csrc_add = cat_sub.add_parser(
-        "add-source", help="Attach a remote or shared-FS catalog source"
+        "add-source", help="Attach a remote, Git, or shared-FS catalog source"
     )
-    p_csrc_add.add_argument("url", help="Catalog URL or shared path")
+    p_csrc_add.add_argument("url", help="Catalog URL, Git repository URL/path, or shared path")
     p_csrc_add.add_argument("--label", default=None, help="Friendly label")
+    p_csrc_add.add_argument("--branch", default=None, help="Optional Git branch/ref")
     p_csrc_add.add_argument("--default", action="store_true", help="Mark as default source")
+
+    p_cpull = cat_sub.add_parser(
+        "pull", help="Clone or pull updates for a Git-backed catalog directory"
+    )
+    p_cpull.add_argument(
+        "source",
+        nargs="?",
+        default=None,
+        help="Git repository URL/path (defaults to configured origin in catalog dir)",
+    )
+    p_cpull.add_argument("--catalog-dir", default=None, help="Target catalog root directory")
+    p_cpull.add_argument("--branch", default=None, help="Git branch/ref to pull")
+    p_cpull.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_cgpush = cat_sub.add_parser(
+        "git-push", help="Commit and push local catalog updates to a Git remote"
+    )
+    p_cgpush.add_argument("--catalog-dir", default=None, help="Target catalog root directory")
+    p_cgpush.add_argument("--remote", default=None, help="Git remote URL/path (defaults to origin)")
+    p_cgpush.add_argument("--branch", default=None, help="Target Git branch")
+    p_cgpush.add_argument("--message", default=None, help="Commit message")
+    p_cgpush.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_csrc_list = cat_sub.add_parser("sources", help="List attached catalog sources")
     p_csrc_list.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -386,8 +409,44 @@ def handle_catalog_and_install_command(
 
         if args.catalog_cmd == "add-source":
             reg = CatalogSourcesRegistry(paths=paths)
-            saved = reg.attach_source(args.url, label=args.label, set_default=args.default)
+            saved = reg.attach_source(
+                args.url,
+                label=args.label,
+                set_default=args.default,
+                branch=getattr(args, "branch", None),
+            )
             print(json.dumps(saved, indent=2))
+            return 0
+
+        if args.catalog_cmd == "pull":
+            cat_dir = Path(args.catalog_dir) if args.catalog_dir else None
+            cat = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+            res = cat.pull_git(source=args.source, branch=args.branch)
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Pulled catalog ({res.get('action')}) at {res.get('repoDir')} "
+                    f"[{res.get('branch') or 'HEAD'}@{str(res.get('commitSha', ''))[:8]}] "
+                    f"({res.get('appCount', 0)} apps)"
+                )
+            return 0
+
+        if args.catalog_cmd == "git-push":
+            cat_dir = Path(args.catalog_dir) if args.catalog_dir else None
+            cat = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+            res = cat.push_git(
+                remote_url=args.remote,
+                branch=args.branch,
+                commit_message=args.message,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Pushed catalog to {res.get('remoteUrl')} "
+                    f"[{res.get('branch')}@{str(res.get('commitSha', ''))[:8]}]"
+                )
             return 0
 
         if args.catalog_cmd == "sources":

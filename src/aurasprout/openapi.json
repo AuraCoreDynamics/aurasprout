@@ -394,6 +394,26 @@
         }
       }
     },
+    "/api/v1/catalog/pull": {
+      "post": {
+        "summary": "Pull or clone updates from a Git-backed catalog source",
+        "responses": {
+          "200": {
+            "description": "Git catalog pull status"
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/git-push": {
+      "post": {
+        "summary": "Commit and push local catalog updates to a Git remote",
+        "responses": {
+          "200": {
+            "description": "Git catalog push status"
+          }
+        }
+      }
+    },
     "/api/v1/volunteer": {
       "get": {
         "summary": "List opt-in volunteer statuses for all supervised MAS services",
@@ -907,6 +927,13 @@
           },
           "isDefault": {
             "type": "boolean"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["local", "http", "git"]
+          },
+          "branch": {
+            "type": "string"
           }
         }
       },
