@@ -16,6 +16,7 @@ from aurasprout.cli_catalog import (
 )
 from aurasprout.cli_volunteer import handle_volunteer_command, register_volunteer_commands
 from aurasprout.contracts.paths import SproutPaths
+from aurasprout.demo.sandbox.cli import handle_demo_command, register_demo_commands
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.self_install import install_standalone, uninstall_self
 from aurasprout.ipc.server import IpcBridgeServer
@@ -42,6 +43,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     register_catalog_and_install_commands(subparsers)
     register_volunteer_commands(subparsers)
+    register_demo_commands(subparsers)
 
     p_ui = subparsers.add_parser("ui", help="Start Tier 3 loopback Management Web UI server")
     p_ui.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default 127.0.0.1)")
@@ -159,6 +161,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return res
 
     res = handle_volunteer_command(args, paths)
+    if res is not None:
+        return res
+
+    res = handle_demo_command(args, paths)
     if res is not None:
         return res
 

@@ -5,9 +5,9 @@ Zero-privilege, user-space application distribution, local supervision, and shar
 ## Architecture Boundaries
 
 - **`auragrid-api`**: Canonical OpenAPI (`ipc-bridge.openapi.json`) and JSON Schemas (`app.manifest.schema.json`, `catalog.schema.json`, `lease-collaboration.schema.json`, `ops-telemetry.schema.json`, `service-descriptor.schema.json`).
-- **`auragrid-py`**: Typed Python SDK consumed by `LocalOnly`, `CellSingleton`, and `Distributed` MAS workloads.
+- **`auragrid-py`**: Typed Python SDK (`GridContext`, `ManagementClient`, `AsyncManagementClient`) consumed by MAS workloads and external tools to inspect and manage live **AuraGrid** cells (telemetry, services, leases, deployments, logs) without re-implementing grid server state.
 - **`auraseed`**: Strictly Python discovery & sovereign virtual environment (`mvenv`) management (`aurasprout` composes `auraseed.gui.MvenvManagerPanel`).
-- **`aurasprout`**: Application cataloging & packaging (`.apkg`), HTTP catalog hosting/push, user-space installation/updates/rollback (`active_version.json` + preserved `app_data/`), cleanroom standalone self-install/cleanup, SMB-safe SQLite event bus (`PRAGMA journal_mode = TRUNCATE`), atomic directory mutex & fenced leases/batches (`SproutMutex`), Tier 2 loopback IPC bridge (`X-AuraGrid-IPC-Token`), Tier 3 loopback Management Web UI (`aurasprout_session` + `X-CSRF-Token`), and Tkinter Desktop Hub.
+- **`aurasprout`**: Off-grid single-machine **`auragrid-api` runtime & packager**: `.apkg` packaging, HTTP/Git/FS catalog hosting and app-as-source distribution, user-space installation/updates/rollback (`active_version.json` + preserved `app_data/`), cleanroom standalone self-install/cleanup, local `SproutSupervisor` process & MAS runner with `ops.*` SQLite telemetry (`PRAGMA journal_mode = TRUNCATE`), Tier 2 loopback IPC shim, Tier 3 loopback Management Web UI (`aurasprout_session` + `X-CSRF-Token`), and Tkinter Desktop Hub. (Multi-node cell execution, volunteering, and cluster health belong to **AuraGrid** itself.)
 
 ## Quick Start
 
@@ -53,14 +53,24 @@ aurasprout conflicts resolve <conflictId> TakeOverStaleLock --json
 aurasprout ui --port 8765 --token-file ui_daemon.json --json
 aurasprout ipc --port 8766
 aurasprout desktop
+
+# Host-backed bare Git demo catalog & Windows Sandbox clean-room demos / automated E2E tests
+aurasprout demo sandbox gui
+aurasprout demo sandbox init --json
+aurasprout demo sandbox discover --register --json
+aurasprout demo sandbox publish --json
+aurasprout demo sandbox spawn --mode interactive --ui desktop --json
 ```
+
+See [`docs/windows-sandbox-demo-and-testing.md`](docs/windows-sandbox-demo-and-testing.md) for the complete step-by-step human demo walkthrough and agent/CI non-interactive testing guide.
 
 ## HTTP Endpoints & Storage
 
 - **Tier 3 Management UI & Hosted Catalog (`aurasprout ui`)**:
   - Public: `GET /`, `GET /api/health`, `GET /api/v1/health`, `GET /catalog/`, `GET /catalog/index.html`, `GET /catalog/catalog.json`, `GET /catalog/apps/<path>`, `GET /catalog/channels/<path>`.
-  - Auth & CSRF (`POST /api/v1/auth/session`): `/api/v1/apps`, `/api/v1/apps/install`, `/api/v1/apps/{appId}`, `/api/v1/apps/{appId}/launch`, `/api/v1/catalog`, `/api/v1/catalog/sources`, `POST /api/v1/catalog/publish` (binary/multipart/base64/path), `/api/v1/catalog/apps/{appId}/download`, `/api/v1/volunteer*`, `/api/v1/conflicts*`, `/api/v1/runtimes`.
-- **Tier 2 IPC Bridge (`aurasprout ipc`)**: Loopback `X-AuraGrid-IPC-Token` endpoints under `/health`, `/ready`, `/cell/config*`, `/cell/members*`, `/cell/governance*`, `/cell/events*`, `/cell/lease*`, `/cell/collaboration*`, `/cell/registry*`, `/cell/storage*`, `/cell/tattle`, and `/cell/chaos*`.
+  - Auth & CSRF (`POST /api/v1/auth/session`): `/api/v1/apps`, `/api/v1/apps/install`, `/api/v1/apps/{appId}`, `/api/v1/apps/{appId}/launch`, `/api/v1/apps/{appId}/services/{masId}/{start|stop|restart}`, `/api/v1/processes`, `/api/v1/processes/{processId}/{logs|stop|restart}`, `/api/v1/processes/clear`, `/api/v1/catalog`, `/api/v1/catalog/sources`, `POST /api/v1/catalog/publish` (binary/multipart/base64/path), `/api/v1/catalog/apps/{appId}/download`, `/api/v1/runtimes` (plus deprecated `/api/v1/volunteer*` and `/api/v1/conflicts*`).
+- **Tier 2 IPC Bridge (`aurasprout ipc`)**: Off-grid loopback `X-AuraGrid-IPC-Token` bridge (`/health`, `/ready`, `/cell/config*`, `/cell/members*`, `/cell/governance*`, `/cell/events*`, `/cell/lease*`, `/cell/collaboration*`, `/cell/registry*`, `/cell/storage*`, `/cell/tattle`, `/cell/chaos*`) enabling `auragrid-api`-compatible apps to run locally off-grid with `ops.*` SQLite telemetry (`events.sqlite`).
+- **Process & MAS Monitoring (`SproutSupervisor` / `processes.json`)**: Persistent PID tracking across UI restarts, bounded `stdout`/`stderr` log tailing, OS process-tree stop/kill (`taskkill /T /F` on Windows, `killpg` on POSIX), and manual off-grid MAS service launching in both Desktop Hub and Web UI.
 - **User Data Roots**: Resolved via `AURASPROUT_HOME` -> `%LOCALAPPDATA%\AuraSprout` (Windows), `~/Library/Application Support/aurasprout` (macOS), or `$XDG_DATA_HOME/aurasprout` / `~/.local/share/aurasprout` (Linux).
 - **Environment Variables**: `AURASPROUT_HOME`, `AURASPROUT_CELL_ROOT`, `AURAGRID_CELL_ROOT`, `AURASPROUT_STANDALONE_DIR`, `AURASPROUT_UI_HOST`, `AURASPROUT_UI_PORT`, `AURASPROUT_UI_TOKEN`, `AURASPROUT_DEFAULT_CATALOG`, `AURAGRID_IPC_TOKEN`, `AURAGRID_NODE_ID`.
 
@@ -87,6 +97,9 @@ To guarantee CI/CD parity, all changes must pass the exact same checks locally b
 
    # Unit and integration tests (fully offline, using cleanroom stubs)
    pytest tests/ -v
+
+   # Cleanroom Windows Sandbox E2E suite (add AURASPROUT_LIVE_SANDBOX_E2E=1 for real container boot)
+   pytest tests/test_demo_sandbox.py tests/test_demo_sandbox_e2e.py -v
 
    # Package distribution build
    python -m build

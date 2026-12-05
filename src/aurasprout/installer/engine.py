@@ -235,9 +235,21 @@ class SproutInstallerEngine:
         timeout: int = 300,
     ) -> None:
         cmd = [str(Path(python_exe).resolve()), "-m", "pip", *args]
+        env = os.environ.copy()
+        if not env.get("PIP_CACHE_DIR"):
+            local_app = env.get("LOCALAPPDATA", "").strip()
+            pip_cache = (
+                Path(local_app) / "pip" / "Cache"
+                if local_app
+                else Path(tempfile.gettempdir()) / "aurasprout_pip_cache"
+            )
+            pip_cache.mkdir(parents=True, exist_ok=True)
+            env["PIP_CACHE_DIR"] = str(pip_cache.resolve())
         res = subprocess.run(
             cmd,
             cwd=str(cwd) if cwd else None,
+            env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             shell=False,
@@ -333,6 +345,26 @@ class SproutInstallerEngine:
         )
         return self.mvenv_manager.create_venv(req)
 
+    @staticmethod
+    def _detect_gui_extras(manifest: AppManifest, src_root: Path) -> List[str]:
+        if not manifest.gui_entry_points:
+            return []
+        pyproject = src_root / "pyproject.toml"
+        if not pyproject.is_file():
+            return []
+        try:
+            import tomllib
+        except ImportError:
+            return []
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        opt_deps = data.get("project", {}).get("optional-dependencies", {})
+        if not isinstance(opt_deps, dict):
+            return []
+        return [extra for extra in ("gui", "ui") if extra in opt_deps]
+
     def _install_dependencies_and_source(
         self,
         manifest: AppManifest,
@@ -399,10 +431,15 @@ class SproutInstallerEngine:
                     )
                 elif self._can_skip_build_isolation(python_exe, src_root):
                     pip_args.append("--no-build-isolation")
+                target_spec = str(src_root)
+                if resolved_wh is None:
+                    extras = self._detect_gui_extras(manifest, src_root)
+                    if extras:
+                        target_spec = f"{src_root}[{','.join(extras)}]"
                 if editable:
-                    pip_args.extend(["-e", str(src_root)])
+                    pip_args.extend(["-e", target_spec])
                 else:
-                    pip_args.append(str(src_root))
+                    pip_args.append(target_spec)
             elif pip_args[0] != "install":
                 pip_args = ["install", *pip_args]
             self._run_pip(python_exe, pip_args, cwd=src_root)
@@ -1352,10 +1389,17 @@ class SproutInstallerEngine:
         if record is None:
             return None
         install_root = Path(record.install_path).resolve()
-        manifest_path = install_root / "versions" / record.version / "app.manifest.json"
-        if not manifest_path.exists():
-            return None
-        return AppManifest.from_file(manifest_path)
+        candidates: List[Path] = [
+            install_root / "versions" / record.version / "app.manifest.json",
+            install_root / "active" / "app.manifest.json",
+        ]
+        if record.source_path:
+            candidates.append(Path(record.source_path).resolve() / "app.manifest.json")
+        candidates.append(install_root / "app.manifest.json")
+        for manifest_path in candidates:
+            if manifest_path.is_file():
+                return AppManifest.from_file(manifest_path)
+        return None
 
     def get_app_details(self, app_id: str) -> Dict[str, Any]:
         """Return full installed app metadata, manifest fields, services, and GUI entry points."""

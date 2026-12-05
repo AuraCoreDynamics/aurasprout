@@ -45,9 +45,11 @@ aurasprout uninstall my-app --remove-mvenv --json
 - Cross-platform non-admin version activation uses atomic `active_version.json` pointers alongside `app_data/` preservation across updates and rollbacks.
 - Lifecycle hooks (`preInstall`, `postInstall`, `preUninstall`, `postUninstall`) and `postInstallCommands` run inside the app's sovereign `auraseed` MVenv with `shell=False` and validated paths.
 
-## 3. Opt-In Volunteering & Conflict Resolution
+## 3. Off-Grid Local Execution & Legacy Volunteer CLI
 
-New installations set `volunteerEnabled = false` by default and never touch shared `.sprout/` cell coordination directories for `LocalOnly` services or non-volunteered workloads.
+AuraSprout runs `auragrid-api`-compatible MAS services and GUI entry points locally in **Off-Grid Local Mode** (`SproutSupervisor`, persistent `processes.json`, stdout/stderr log tailing, and process-tree stop/kill via Web UI and Desktop Hub) so apps work standalone or in rapid local development without a full AuraGrid cell. Multi-node cell health, volunteering, and distributed execution belong to **AuraGrid** (`auragrid-py` `ManagementClient` inspects live cells).
+
+For legacy/automated local-FS coordination tests, the CLI retains `volunteer` and `conflicts` commands (`volunteerEnabled = false` by default):
 
 ```bash
 aurasprout volunteer status --json

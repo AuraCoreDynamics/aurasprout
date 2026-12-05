@@ -67,7 +67,12 @@
     });
     var resp = await fetch(path, opts);
     if (!resp.ok) {
-      throw new Error("HTTP " + resp.status + " on " + path);
+      var detail = "";
+      try {
+        var errJson = await resp.json();
+        detail = errJson && (errJson.detail || errJson.error) ? (": " + (errJson.detail || errJson.error)) : "";
+      } catch (_) {}
+      throw new Error("HTTP " + resp.status + " on " + path + detail);
     }
     return resp.json();
   }
@@ -80,20 +85,145 @@
       .replace(/"/g, "&quot;");
   }
 
+  function formatStateBadge(state) {
+    var s = String(state || "Unknown");
+    var cls = "badge-stopped";
+    if (s === "Running" || s === "Active") cls = "badge-running";
+    else if (s === "Crashed" || s === "ConflictPending") cls = "badge-crashed";
+    return "<span class='badge " + cls + "'>" + escapeHtml(s) + "</span>";
+  }
+
+  function formatDuration(sec) {
+    if (sec == null) return "-";
+    var s = Math.max(0, Math.floor(Number(sec)));
+    if (s < 60) return s + "s";
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + "m " + (s % 60) + "s";
+    var h = Math.floor(m / 60);
+    return h + "h " + (m % 60) + "m";
+  }
+
   var selectedAppId = "";
+  var activeLogProcessId = "";
 
   async function refreshAll() {
     await Promise.all([
       loadApps(),
       loadSources(),
       loadCatalog(),
-      loadVolunteer(),
-      loadConflicts(),
-      loadRuntimes()
+      loadRuntimes(),
+      loadProcesses()
     ]);
     if (selectedAppId) {
       await loadAppDetails(selectedAppId);
     }
+    if (activeLogProcessId) {
+      await loadProcessLogs(activeLogProcessId);
+    }
+  }
+
+  async function loadProcessLogs(processId) {
+    var panel = document.getElementById("process-logs-panel");
+    var titleEl = document.getElementById("process-logs-title");
+    var outEl = document.getElementById("process-logs-stdout");
+    var errEl = document.getElementById("process-logs-stderr");
+    if (!panel || !outEl || !errEl) return;
+    activeLogProcessId = processId;
+    panel.style.display = "block";
+    try {
+      var data = await apiFetch("/api/v1/processes/" + encodeURIComponent(processId) + "/logs?tail=250");
+      if (titleEl) {
+        titleEl.textContent = "Logs: " + (data.appId || "") + " / " + (data.masId || processId) +
+          " (PID " + (data.pid != null ? data.pid : "-") + " · " + (data.state || "") + ")";
+      }
+      outEl.textContent = (data.stdout && data.stdout.length) ? data.stdout.join("\n") : "(no stdout captured)";
+      errEl.textContent = (data.stderr && data.stderr.length) ? data.stderr.join("\n") : "(no stderr captured)";
+    } catch (err) {
+      if (titleEl) titleEl.textContent = "Logs unavailable for " + processId;
+      outEl.textContent = err.message || String(err);
+      errEl.textContent = "";
+    }
+  }
+
+  async function loadProcesses() {
+    var box = document.getElementById("processes-list");
+    if (!box) return;
+    var data = await apiFetch("/api/v1/processes");
+    var procs = data.processes || [];
+    if (!procs.length) {
+      box.textContent = "No managed processes recorded yet.";
+      return;
+    }
+    var html = "<table><tr><th>Kind</th><th>App</th><th>Target</th><th>PID</th><th>Port</th><th>State</th><th>Uptime / Exit</th><th>RSS</th><th>Actions</th></tr>";
+    procs.forEach(function (p) {
+      var target = p.kind === "entrypoint" ? (p.entryPoint || p.masId) : p.masId;
+      var timing = p.state === "Running"
+        ? formatDuration(p.uptimeSeconds)
+        : (p.exitCode != null ? ("exit " + p.exitCode) : "-");
+      var rss = p.rssMb != null ? (Number(p.rssMb).toFixed(1) + " MB") : "-";
+      var isRunning = p.state === "Running";
+      var actions = "<button class='secondary' data-proc-logs='" + escapeHtml(p.processId) + "'>Logs</button>";
+      if (isRunning) {
+        actions += "<button class='warn' data-proc-stop='" + escapeHtml(p.processId) + "'>Stop</button>" +
+          "<button class='danger' data-proc-kill='" + escapeHtml(p.processId) + "'>Kill Tree</button>";
+      } else {
+        actions += "<button data-proc-restart='" + escapeHtml(p.processId) + "'>Restart</button>";
+      }
+      html += "<tr><td>" + escapeHtml(p.kind) + "</td><td><strong>" + escapeHtml(p.appId) +
+        "</strong></td><td><code>" + escapeHtml(target) + "</code></td><td>" +
+        escapeHtml(p.pid != null ? p.pid : "-") + "</td><td>" +
+        escapeHtml(p.port != null ? p.port : "-") + "</td><td>" +
+        formatStateBadge(p.state) + "</td><td>" + escapeHtml(timing) + "</td><td>" +
+        escapeHtml(rss) + "</td><td>" + actions + "</td></tr>";
+    });
+    box.innerHTML = html + "</table>";
+
+    box.querySelectorAll("[data-proc-logs]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await loadProcessLogs(btn.dataset.procLogs);
+        });
+      });
+    });
+    box.querySelectorAll("[data-proc-stop]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/processes/" + encodeURIComponent(btn.dataset.procStop) + "/stop", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ force: false })
+          });
+          setStatus("Stopped process " + btn.dataset.procStop, true);
+          await refreshAll();
+        });
+      });
+    });
+    box.querySelectorAll("[data-proc-kill]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/processes/" + encodeURIComponent(btn.dataset.procKill) + "/stop", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ force: true })
+          });
+          setStatus("Killed process tree " + btn.dataset.procKill, true);
+          await refreshAll();
+        });
+      });
+    });
+    box.querySelectorAll("[data-proc-restart]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/processes/" + encodeURIComponent(btn.dataset.procRestart) + "/restart", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          setStatus("Restarted process " + btn.dataset.procRestart, true);
+          await refreshAll();
+        });
+      });
+    });
   }
 
   async function loadAppDetails(appId) {
@@ -111,7 +241,11 @@
         "<span class='muted'>Install Path: <code>" + escapeHtml(d.installPath) + "</code> &middot; MVenv: <code>" +
         escapeHtml(d.mvenvName || "-") + "</code></span></div>";
 
-      html += "<h3 style='font-size:0.95rem;margin:0.5rem 0;'>GUI Entry Points (" + eps.length + ")</h3>";
+      html += "<div class='toolbar-inline'>" +
+        "<h3 style='font-size:0.95rem;margin:0;'>GUI Entry Points (" + eps.length + ")</h3>" +
+        "<label>Port <input id='ep-port-input' type='number' value='" + escapeHtml(d.port || 8000) + "' style='width:88px;' /></label>" +
+        "<label>Extra Args <input id='ep-args-input' type='text' placeholder='--reload' style='width:180px;' /></label>" +
+        "</div>";
       if (eps.length) {
         html += "<table><tr><th>Name</th><th>Context</th><th>Command</th><th>Description</th><th>Launch</th></tr>";
         eps.forEach(function (ep) {
@@ -126,11 +260,26 @@
       }
 
       if (svcs.length) {
-        html += "<h3 style='font-size:0.95rem;margin:0.75rem 0 0.4rem 0;'>Services (" + svcs.length + ")</h3>";
-        html += "<table><tr><th>MAS ID</th><th>Mode</th><th>Runtime</th><th>State</th></tr>";
+        html += "<h3 style='font-size:0.95rem;margin:0.85rem 0 0.4rem 0;'>MAS Services (" + svcs.length + ")</h3>";
+        html += "<table><tr><th>MAS ID</th><th>Declared Mode</th><th>Runtime</th><th>Live State</th><th>PID</th><th>Actions</th></tr>";
         svcs.forEach(function (s) {
+          var liveState = s.liveState || s.state || "Stopped";
+          var isRunning = Boolean(s.running || liveState === "Running");
+          var btns = "";
+          if (isRunning) {
+            btns += "<button class='warn' data-svc-stop='" + escapeHtml(s.masId) + "'>Stop</button>" +
+              "<button class='danger' data-svc-kill='" + escapeHtml(s.masId) + "'>Kill</button>" +
+              "<button class='secondary' data-svc-restart='" + escapeHtml(s.masId) + "'>Restart</button>";
+          } else {
+            btns += "<button class='ok' data-svc-start='" + escapeHtml(s.masId) + "' data-local='true'>Start</button>";
+          }
+          if (s.processId) {
+            btns += "<button class='secondary' data-svc-logs='" + escapeHtml(s.processId) + "'>Logs</button>";
+          }
           html += "<tr><td><code>" + escapeHtml(s.masId) + "</code></td><td>" + escapeHtml(s.mode) +
-            "</td><td>" + escapeHtml(s.runtime) + "</td><td>" + escapeHtml(s.state) + "</td></tr>";
+            "</td><td>" + escapeHtml(s.runtime) +
+            "</td><td>" + formatStateBadge(liveState) + "</td><td>" +
+            escapeHtml(s.pid != null ? s.pid : "-") + "</td><td>" + btns + "</td></tr>";
         });
         html += "</table>";
       }
@@ -138,11 +287,92 @@
       box.querySelectorAll("[data-launch-ep]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           runAction(async function () {
-            await apiFetch("/api/v1/apps/" + encodeURIComponent(d.appId) + "/launch", {
+            var pEl = document.getElementById("ep-port-input");
+            var aEl = document.getElementById("ep-args-input");
+            var payload = { entrypointName: btn.dataset.launchEp };
+            if (pEl && pEl.value.trim()) payload.port = Number(pEl.value.trim());
+            if (aEl && aEl.value.trim()) payload.extraArgs = aEl.value.trim();
+            var res = await apiFetch("/api/v1/apps/" + encodeURIComponent(d.appId) + "/launch", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ entrypointName: btn.dataset.launchEp })
+              body: JSON.stringify(payload)
             });
+            setStatus("Launched " + d.appId + " (" + btn.dataset.launchEp + ") PID " + res.pid, true);
+            await refreshAll();
+          });
+        });
+      });
+      box.querySelectorAll("[data-svc-start]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          runAction(async function () {
+            var pEl = document.getElementById("ep-port-input");
+            var payload = { allowLocalOverride: btn.dataset.local === "true" };
+            if (pEl && pEl.value.trim()) payload.port = Number(pEl.value.trim());
+            var res = await apiFetch(
+              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcStart) + "/start",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+              }
+            );
+            setStatus("Started service " + btn.dataset.svcStart + " (PID " + (res.process ? res.process.pid : "-") + ")", true);
+            await refreshAll();
+          });
+        });
+      });
+      box.querySelectorAll("[data-svc-stop]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          runAction(async function () {
+            await apiFetch(
+              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcStop) + "/stop",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ force: false })
+              }
+            );
+            setStatus("Stopped service " + btn.dataset.svcStop, true);
+            await refreshAll();
+          });
+        });
+      });
+      box.querySelectorAll("[data-svc-kill]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          runAction(async function () {
+            await apiFetch(
+              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcKill) + "/stop",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ force: true })
+              }
+            );
+            setStatus("Killed service " + btn.dataset.svcKill, true);
+            await refreshAll();
+          });
+        });
+      });
+      box.querySelectorAll("[data-svc-restart]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          runAction(async function () {
+            await apiFetch(
+              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcRestart) + "/restart",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ allowLocalOverride: true })
+              }
+            );
+            setStatus("Restarted service " + btn.dataset.svcRestart, true);
+            await refreshAll();
+          });
+        });
+      });
+      box.querySelectorAll("[data-svc-logs]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          runAction(async function () {
+            await loadProcessLogs(btn.dataset.svcLogs);
           });
         });
       });
@@ -249,67 +479,6 @@
     });
   }
 
-  async function loadVolunteer() {
-    var box = document.getElementById("volunteer-list");
-    var data = await apiFetch("/api/v1/volunteer");
-    var svcs = data.services || [];
-    if (!svcs.length) {
-      box.textContent = "No services installed.";
-      return;
-    }
-    var html = "<table><tr><th>MAS ID</th><th>Mode</th><th>Volunteer</th><th>State</th></tr>";
-    svcs.forEach(function (s) {
-      var label = s.volunteerEnabled ? "Disable" : "Enable";
-      html += "<tr><td>" + escapeHtml(s.masId) + "</td><td>" + escapeHtml(s.mode) +
-        "</td><td>" + (s.mode === "LocalOnly" ? "N/A (Local)" :
-        "<button data-vol='" + escapeHtml(s.masId) + "' data-next='" + (!s.volunteerEnabled) + "'>" + label + "</button>") +
-        "</td><td>" + escapeHtml(s.state) + "</td></tr>";
-    });
-    box.innerHTML = html + "</table>";
-    box.querySelectorAll("[data-vol]").forEach(function (btn) {
-      btn.addEventListener("click", async function () {
-        await apiFetch("/api/v1/volunteer/" + encodeURIComponent(btn.dataset.vol), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: btn.dataset.next === "true" })
-        });
-        await refreshAll();
-      });
-    });
-  }
-
-  async function loadConflicts() {
-    var box = document.getElementById("conflicts-list");
-    var data = await apiFetch("/api/v1/conflicts");
-    var conflicts = data.conflicts || [];
-    if (!conflicts.length) {
-      box.textContent = "No active conflicts.";
-      return;
-    }
-    var html = "";
-    conflicts.forEach(function (c) {
-      html += "<div style='margin-bottom:0.75rem;'><strong>" + escapeHtml(c.masId) +
-        "</strong> (Remote: " + escapeHtml(c.remoteHolderUser) + "@" + escapeHtml(c.remoteHolderNodeId) +
-        ")<br/>";
-      (c.availableResolutions || []).forEach(function (act) {
-        html += "<button class='warn' data-cid='" + escapeHtml(c.conflictId) +
-          "' data-action='" + escapeHtml(act) + "'>" + escapeHtml(act) + "</button>";
-      });
-      html += "</div>";
-    });
-    box.innerHTML = html;
-    box.querySelectorAll("[data-cid]").forEach(function (btn) {
-      btn.addEventListener("click", async function () {
-        await apiFetch("/api/v1/conflicts/" + encodeURIComponent(btn.dataset.cid) + "/resolve", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: btn.dataset.action })
-        });
-        await refreshAll();
-      });
-    });
-  }
-
   async function loadRuntimes() {
     var box = document.getElementById("runtimes-list");
     var data = await apiFetch("/api/v1/runtimes");
@@ -347,6 +516,51 @@
         await refreshAll();
       });
     }
+    var refreshProcsBtn = document.getElementById("btn-refresh-procs");
+    if (refreshProcsBtn) {
+      refreshProcsBtn.addEventListener("click", function () {
+        runAction(async function () {
+          await loadProcesses();
+          if (selectedAppId) await loadAppDetails(selectedAppId);
+        });
+      });
+    }
+    var clearProcsBtn = document.getElementById("btn-clear-procs");
+    if (clearProcsBtn) {
+      clearProcsBtn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/processes/clear", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          await loadProcesses();
+        });
+      });
+    }
+    var refreshLogsBtn = document.getElementById("btn-refresh-logs");
+    if (refreshLogsBtn) {
+      refreshLogsBtn.addEventListener("click", function () {
+        if (activeLogProcessId) {
+          runAction(async function () { await loadProcessLogs(activeLogProcessId); });
+        }
+      });
+    }
+    var closeLogsBtn = document.getElementById("btn-close-logs");
+    if (closeLogsBtn) {
+      closeLogsBtn.addEventListener("click", function () {
+        activeLogProcessId = "";
+        var panel = document.getElementById("process-logs-panel");
+        if (panel) panel.style.display = "none";
+      });
+    }
+    window.setInterval(function () {
+      var chk = document.getElementById("auto-refresh-procs");
+      if (!chk || !chk.checked || !csrfToken) return;
+      loadProcesses().catch(function () {});
+      if (selectedAppId) loadAppDetails(selectedAppId).catch(function () {});
+      if (activeLogProcessId) loadProcessLogs(activeLogProcessId).catch(function () {});
+    }, 2500);
     if (await exchangeTokenIfPresent()) {
       await refreshAll();
     }

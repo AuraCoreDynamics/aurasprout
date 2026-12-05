@@ -248,6 +248,10 @@ class SproutPaths:
         return self.user_root / "installed_apps.json"
 
     @property
+    def processes_registry_file(self) -> Path:
+        return self.user_root / "processes.json"
+
+    @property
     def audit_log_file(self) -> Path:
         return self.sprout_dir / "governance_audit.json"
 

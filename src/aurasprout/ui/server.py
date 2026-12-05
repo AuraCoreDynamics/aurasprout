@@ -25,7 +25,7 @@ from aurasprout import __version__
 from aurasprout.catalog.html_generator import generate_catalog_html
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
-from aurasprout.contracts.paths import SproutPaths, validate_identifier, validate_within_root
+from aurasprout.contracts.paths import SproutPaths, split_command_tokens, validate_identifier, validate_within_root
 from aurasprout.coordination.leases import VolunteerLeaseManager
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.registry import InstalledAppsRegistry
@@ -403,6 +403,8 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "NotFound", "detail": str(exc)})
         except FileNotFoundError as exc:
             self._send_json(404, {"error": "NotFound", "detail": str(exc)})
+        except PermissionError as exc:
+            self._send_json(409, {"error": "Conflict", "detail": str(exc)})
         except ValueError as exc:
             self._send_json(400, {"error": "BadRequest", "detail": str(exc)})
         except Exception as exc:
@@ -477,22 +479,139 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             if rest.endswith("/launch") and method == "POST":
                 app_id = rest[: -len("/launch")]
                 body = self._read_json()
-                pid = st.supervisor.launch_app_entrypoint(
+                raw_port = body.get("port")
+                port_val = int(raw_port) if raw_port is not None and str(raw_port).strip() else None
+                raw_args = body.get("extraArgs")
+                if isinstance(raw_args, list):
+                    extra_args = [str(a) for a in raw_args if str(a).strip()]
+                elif isinstance(raw_args, str) and raw_args.strip():
+                    extra_args = split_command_tokens(raw_args)
+                else:
+                    extra_args = None
+                proc_st = st.supervisor.start_app_entrypoint(
                     app_id=app_id,
                     entrypoint_name=body.get("entrypointName"),
+                    port=port_val,
+                    extra_args=extra_args,
                 )
-                self._send_json(200, {"appId": app_id, "launched": pid is not None, "pid": pid})
+                self._send_json(
+                    200,
+                    {
+                        "appId": app_id,
+                        "launched": proc_st is not None,
+                        "pid": proc_st.pid if proc_st else None,
+                        "processId": proc_st.instance_id if proc_st else None,
+                    },
+                )
                 return
+            if "/services/" in rest and method == "POST":
+                svc_app_part, svc_tail = rest.split("/services/", 1)
+                app_id = validate_identifier(svc_app_part, "appId")
+                for action in ("start", "stop", "restart"):
+                    suffix = f"/{action}"
+                    if svc_tail.endswith(suffix):
+                        mas_id = validate_identifier(svc_tail[: -len(suffix)], "masId")
+                        body = self._read_json()
+                        if action == "stop":
+                            force = bool(body.get("force", False))
+                            live = st.supervisor.get_service_live_state(app_id, mas_id)
+                            if live is not None:
+                                st.supervisor.stop_process(live["processId"], force=force)
+                                stopped = True
+                            else:
+                                stopped = st.supervisor.stop_service(mas_id, force=force)
+                            self._send_json(
+                                200,
+                                {
+                                    "appId": app_id,
+                                    "masId": mas_id,
+                                    "stopped": stopped,
+                                    "process": st.supervisor.get_service_live_state(app_id, mas_id),
+                                },
+                            )
+                            return
+                        raw_port = body.get("port")
+                        port_val = (
+                            int(raw_port)
+                            if raw_port is not None and str(raw_port).strip()
+                            else None
+                        )
+                        allow_local = bool(body.get("allowLocalOverride", False))
+                        if action == "restart":
+                            live = st.supervisor.get_service_live_state(app_id, mas_id)
+                            if live is not None and live.get("state") == "Running":
+                                st.supervisor.stop_process(live["processId"], force=False)
+                        proc_st = st.supervisor.start_installed_service(
+                            app_id=app_id,
+                            mas_id=mas_id,
+                            allow_local_override=allow_local,
+                            port=port_val,
+                        )
+                        self._send_json(
+                            200,
+                            {
+                                "appId": app_id,
+                                "masId": mas_id,
+                                "started": True,
+                                "process": st.supervisor.get_process(proc_st.instance_id),
+                            },
+                        )
+                        return
             if "/" not in rest:
                 app_id = rest
                 if method == "GET":
                     details = st.installer.get_app_details(app_id)
+                    for svc in details.get("services") or []:
+                        live = st.supervisor.get_service_live_state(app_id, str(svc.get("masId", "")))
+                        svc["running"] = bool(live and live.get("state") == "Running")
+                        svc["liveState"] = live.get("state") if live else svc.get("state", "Stopped")
+                        svc["pid"] = live.get("pid") if live else None
+                        svc["processId"] = live.get("processId") if live else None
+                        svc["uptimeSeconds"] = live.get("uptimeSeconds") if live else None
+                        svc["exitCode"] = live.get("exitCode") if live else None
+                        svc["allowLocalOverride"] = (
+                            bool(live.get("allowLocalOverride")) if live else False
+                        )
                     self._send_json(200, details)
                     return
                 if method == "DELETE":
                     removed = st.installer.uninstall_app(app_id)
                     self._send_json(200, {"appId": app_id, "uninstalled": removed})
                     return
+
+        if method == "GET" and path == "/api/v1/processes":
+            app_filter = query.get("appId", [None])[0]
+            state_filter = query.get("state", [None])[0]
+            self._send_json(
+                200,
+                {"processes": st.supervisor.list_processes(app_id=app_filter, state=state_filter)},
+            )
+            return
+
+        if method == "POST" and path == "/api/v1/processes/clear":
+            body = self._read_json()
+            cleared = st.supervisor.clear_exited_processes(app_id=body.get("appId"))
+            self._send_json(200, {"cleared": cleared})
+            return
+
+        if path.startswith("/api/v1/processes/"):
+            rest = path[len("/api/v1/processes/") :]
+            if method == "GET" and rest.endswith("/logs"):
+                proc_id = validate_identifier(rest[: -len("/logs")], "processId")
+                tail_raw = query.get("tail", ["200"])[0]
+                self._send_json(200, st.supervisor.get_process_logs(proc_id, tail=int(tail_raw)))
+                return
+            if method == "POST" and rest.endswith("/stop"):
+                proc_id = validate_identifier(rest[: -len("/stop")], "processId")
+                body = self._read_json()
+                res = st.supervisor.stop_process(proc_id, force=bool(body.get("force", False)))
+                self._send_json(200, res)
+                return
+            if method == "POST" and rest.endswith("/restart"):
+                proc_id = validate_identifier(rest[: -len("/restart")], "processId")
+                restarted = st.supervisor.restart_process(proc_id)
+                self._send_json(200, st.supervisor.get_process(restarted.instance_id))
+                return
 
         if method == "GET" and path == "/api/v1/catalog":
             q = query.get("q", [None])[0]

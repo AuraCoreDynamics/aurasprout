@@ -71,6 +71,50 @@
     }
     button.warn { background: #d97706; }
     button.danger { background: #dc2626; }
+    button.secondary { background: #475569; }
+    button.ok { background: #059669; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .badge-running { background: #064e3b; color: #34d399; }
+    .badge-stopped { background: #334155; color: #cbd5e1; }
+    .badge-crashed { background: #7f1d1d; color: #fca5a5; }
+    .log-box {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.65rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      max-height: 240px;
+      overflow: auto;
+      white-space: pre-wrap;
+      margin: 0.4rem 0 0 0;
+      color: #e2e8f0;
+    }
+    .toolbar-inline {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 0.6rem;
+    }
+    .toolbar-inline input[type="text"],
+    .toolbar-inline input[type="number"] {
+      width: auto;
+      margin-bottom: 0;
+    }
+    .toolbar-inline label {
+      font-size: 0.82rem;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
     input {
       background: #0f172a;
       border: 1px solid var(--border);
@@ -88,9 +132,12 @@
   <header>
     <div>
       <span class="brand">AuraSprout</span>
-      <span class="muted">Zero-Privilege Cell &amp; Application Manager</span>
+      <span class="muted">Off-Grid Local App Hub &amp; Runner (Single Machine)</span>
     </div>
-    <span id="auth-status" class="status-pill">Connecting...</span>
+    <div style="display:flex;gap:0.5rem;align-items:center;">
+      <span class="status-pill" style="background:#1e293b;color:#38bdf8;border:1px solid #334155;">Off-Grid Local Mode</span>
+      <span id="auth-status" class="status-pill">Connecting...</span>
+    </div>
   </header>
   <main>
     <div class="grid">
@@ -112,16 +159,32 @@
         <div id="catalog-list" class="muted">Loading...</div>
       </section>
       <section class="card" style="grid-column: 1 / -1;">
-        <h2>Application Details &amp; GUI Entry Points</h2>
+        <h2>Application Details, GUI Entry Points &amp; MAS Services</h2>
         <div id="app-details" class="muted">Select an installed application (&ldquo;Details&rdquo;) to inspect its metadata, services, and launchable GUI entry points.</div>
       </section>
-      <section class="card">
-        <h2>Volunteer Opt-In &amp; Leases</h2>
-        <div id="volunteer-list" class="muted">Loading...</div>
-      </section>
-      <section class="card">
-        <h2>Conflicts &amp; Deconfliction</h2>
-        <div id="conflicts-list" class="muted">No active conflicts.</div>
+      <section class="card" style="grid-column: 1 / -1;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.5rem;">
+          <h2 style="margin:0;">Running &amp; Managed Processes</h2>
+          <div class="toolbar-inline" style="margin:0;">
+            <label><input id="auto-refresh-procs" type="checkbox" checked style="width:auto;margin:0;" /> Auto-refresh (2.5s)</label>
+            <button id="btn-refresh-procs" type="button">Refresh</button>
+            <button id="btn-clear-procs" class="secondary" type="button">Clear Exited</button>
+          </div>
+        </div>
+        <div id="processes-list" class="muted">Loading processes...</div>
+        <div id="process-logs-panel" style="display:none;margin-top:0.85rem;border-top:1px solid var(--border);padding-top:0.75rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong id="process-logs-title" style="font-size:0.9rem;color:var(--accent);">Process Logs</strong>
+            <div>
+              <button id="btn-refresh-logs" type="button">Refresh Logs</button>
+              <button id="btn-close-logs" class="secondary" type="button">Close</button>
+            </div>
+          </div>
+          <div class="muted" style="margin-top:0.4rem;">STDOUT</div>
+          <pre id="process-logs-stdout" class="log-box">(empty)</pre>
+          <div class="muted" style="margin-top:0.5rem;">STDERR</div>
+          <pre id="process-logs-stderr" class="log-box">(empty)</pre>
+        </div>
       </section>
       <section class="card" style="grid-column: 1 / -1;">
         <h2>Discovered Runtimes &amp; Sovereign MVenvs (AuraSeed)</h2>

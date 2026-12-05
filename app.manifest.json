@@ -1,9 +1,9 @@
 {
   "$schema": "https://auragrid.io/schemas/app.manifest.schema.json",
   "appId": "aurasprout",
-  "name": "AuraSprout - User-Space Cell & Application Hub",
+  "name": "AuraSprout - Off-Grid Local App Hub & Packager",
   "version": "0.2.0",
-  "description": "User-space zero-privilege AuraGrid cell coordination, application catalog, installer, desktop hub, and supervision layer.",
+  "description": "Zero-privilege .apkg packager, catalog/source distributor, user-space installer, and off-grid single-machine auragrid-api process & MAS runner.",
   "websiteUrl": "https://auracoredynamics.com/aurasprout/",
   "repositoryUrl": "https://github.com/AuraCoreDynamics/aurasprout.git",
   "services": [
@@ -24,7 +24,7 @@
       "context": "Python",
       "entryCommand": "-m aurasprout desktop",
       "iconPath": "assets/aurasprout.ico",
-      "description": "Launch AuraSprout Desktop Hub (Application Catalog, Details & MVenv Manager)"
+      "description": "Launch AuraSprout Desktop Hub (Catalogs, Process Monitor, MAS Services & MVenv Manager)"
     },
     {
       "name": "web-ui",
@@ -37,7 +37,12 @@
   "distribution": {
     "channels": ["stable"],
     "artifacts": ["assets/*.ico", "assets/*.png"],
-    "skills": ["skills/aurasprout", "skills/aurasprout-catalog", "skills/aurasprout-deploy-app"],
+    "skills": [
+      "skills/aurasprout",
+      "skills/aurasprout-catalog",
+      "skills/aurasprout-deploy-app",
+      "skills/aurasprout-demo-sandbox"
+    ],
     "entrypointCommand": "-m aurasprout desktop",
     "defaultPort": 8770,
     "createDesktopShortcut": true,

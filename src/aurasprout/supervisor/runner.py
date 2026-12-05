@@ -18,11 +18,13 @@ import logging
 import os
 import platform
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,9 +39,10 @@ from aurasprout.contracts.paths import (
     validate_identifier,
     validate_within_root,
 )
-from aurasprout.installer.autostart import resolve_entry_point_invocation
+from aurasprout.installer.autostart import resolve_entry_point_invocation, windowless_creationflags
 from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
 from aurasprout.ipc.server import IpcBridgeServer
+from aurasprout.storage.mutex import _is_pid_alive
 
 _LOG = logging.getLogger(__name__)
 
@@ -73,6 +76,182 @@ def _utc_now_iso() -> str:
 def _compute_fingerprint(*parts: str) -> str:
     joined = "|".join(str(p) for p in parts)
     return f"sha256:{hashlib.sha256(joined.encode('utf-8')).hexdigest()}"
+
+
+def _get_process_rss_mb(pid: Optional[int]) -> Optional[float]:
+    """Return current resident set size in MiB when available, else None."""
+    if not pid or pid <= 0:
+        return None
+    sys_name = platform.system().lower()
+    if sys_name == "windows":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            proc_query = 0x1000 | 0x0400  # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+            handle = ctypes.windll.kernel32.OpenProcess(proc_query, False, int(pid))
+            if not handle:
+                return None
+            try:
+                counters = _PROCESS_MEMORY_COUNTERS()
+                counters.cb = ctypes.sizeof(counters)
+                ok = ctypes.windll.psapi.GetProcessMemoryInfo(
+                    handle, ctypes.byref(counters), counters.cb
+                )
+                if not ok:
+                    ok = ctypes.windll.kernel32.K32GetProcessMemoryInfo(
+                        handle, ctypes.byref(counters), counters.cb
+                    )
+                if ok:
+                    return round(counters.WorkingSetSize / (1024.0 * 1024.0), 2)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            return None
+        return None
+
+    statm = Path(f"/proc/{int(pid)}/statm")
+    if statm.is_file():
+        try:
+            parts = statm.read_text(encoding="utf-8").split()
+            if len(parts) >= 2:
+                pages = int(parts[1])
+                page_size = os.sysconf("SC_PAGE_SIZE")
+                return round((pages * page_size) / (1024.0 * 1024.0), 2)
+        except Exception:
+            return None
+    return None
+
+
+def _run_windows_taskkill(pid: int, force: bool = True) -> bool:
+    """Terminate an entire Windows process tree using taskkill /T."""
+    cmd = ["taskkill", "/PID", str(int(pid)), "/T"]
+    if force:
+        cmd.append("/F")
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=5.0,
+            creationflags=windowless_creationflags(),
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _terminate_pid_or_proc(
+    proc: Optional[subprocess.Popen[bytes]],
+    pid: Optional[int],
+    *,
+    force: bool = False,
+    timeout: float = 5.0,
+) -> None:
+    """Gracefully stop or force-kill a process and its entire descendant tree."""
+    target_pid = proc.pid if proc is not None else pid
+    if not target_pid or target_pid <= 0:
+        return
+
+    sys_name = platform.system().lower()
+    if sys_name == "windows":
+        if force:
+            _run_windows_taskkill(target_pid, force=True)
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            return
+
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            deadline = time.monotonic() + max(0.2, timeout)
+            while proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if proc.poll() is None:
+                _run_windows_taskkill(target_pid, force=True)
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+            return
+
+        # Re-attached external PID on Windows
+        if _is_pid_alive(target_pid):
+            _run_windows_taskkill(target_pid, force=True)
+        return
+
+    # POSIX: process was launched with start_new_session=True, so kill its process group.
+    sig_first = signal.SIGKILL if force else signal.SIGTERM
+    try:
+        pgid = os.getpgid(target_pid)
+        os.killpg(pgid, sig_first)
+    except Exception:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill() if force else proc.terminate()
+            except Exception:
+                pass
+        else:
+            try:
+                os.kill(target_pid, sig_first)
+            except Exception:
+                pass
+
+    if force:
+        if proc is not None:
+            try:
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        return
+
+    deadline = time.monotonic() + max(0.2, timeout)
+    while time.monotonic() < deadline:
+        if proc is not None:
+            if proc.poll() is not None:
+                return
+        elif _is_pid_alive(target_pid) is False:
+            return
+        time.sleep(0.05)
+
+    try:
+        pgid = os.getpgid(target_pid)
+        os.killpg(pgid, signal.SIGKILL)
+    except Exception:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        else:
+            try:
+                os.kill(target_pid, signal.SIGKILL)
+            except Exception:
+                pass
 
 
 class _LogStreamParser:
@@ -309,8 +488,74 @@ class ManagedProcessState:
     observability: Optional[ObservabilityConfig] = None
     started_monotonic: float = field(default_factory=time.monotonic)
     exit_code: Optional[int] = None
+    instance_id: str = ""
+    kind: str = "service"
+    entry_point: Optional[str] = None
+    port: Optional[int] = None
+    started_at: str = field(default_factory=_utc_now_iso)
+    stopped_at: Optional[str] = None
+    cwd: Optional[str] = None
+    extra_args: List[str] = field(default_factory=list)
+    allow_local_override: bool = False
+    persisted_only: bool = False
     _stopping: bool = False
     _exit_done: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.instance_id:
+            self.instance_id = f"{self.mas_id}-{uuid.uuid4().hex[:8]}"
+
+    def to_persisted_dict(self) -> Dict[str, Any]:
+        return {
+            "processId": self.instance_id,
+            "kind": self.kind,
+            "appId": self.app_id,
+            "masId": self.mas_id,
+            "entryPoint": self.entry_point,
+            "mode": self.mode,
+            "pid": self.pid,
+            "port": self.port,
+            "fencingToken": self.fencing_token,
+            "state": self.state,
+            "exitCode": self.exit_code,
+            "restartCount": self.restart_count,
+            "command": list(self.command),
+            "cwd": self.cwd,
+            "extraArgs": list(self.extra_args),
+            "allowLocalOverride": self.allow_local_override,
+            "startedAt": self.started_at,
+            "stoppedAt": self.stopped_at,
+        }
+
+    @classmethod
+    def from_persisted_dict(cls, data: Dict[str, Any]) -> "ManagedProcessState":
+        state_val = str(data.get("state") or "Stopped")
+        evt = threading.Event()
+        if state_val != "Running":
+            evt.set()
+        return cls(
+            mas_id=str(data.get("masId") or "unknown"),
+            app_id=str(data.get("appId") or "unknown"),
+            mode=str(data.get("mode") or "LocalOnly"),
+            process=None,
+            fencing_token=data.get("fencingToken"),
+            pid=data.get("pid"),
+            state=state_val,
+            restart_count=int(data.get("restartCount") or 0),
+            command=[str(c) for c in (data.get("command") or [])],
+            instance_id=str(data.get("processId") or ""),
+            kind=str(data.get("kind") or "service"),
+            entry_point=data.get("entryPoint"),
+            port=data.get("port"),
+            started_at=str(data.get("startedAt") or _utc_now_iso()),
+            stopped_at=data.get("stoppedAt"),
+            cwd=data.get("cwd"),
+            extra_args=[str(a) for a in (data.get("extraArgs") or [])],
+            allow_local_override=bool(data.get("allowLocalOverride", False)),
+            exit_code=data.get("exitCode"),
+            persisted_only=True,
+            _exit_done=evt,
+        )
 
 
 class SproutSupervisor:
@@ -332,6 +577,69 @@ class SproutSupervisor:
         )
         self._lock = threading.RLock()
         self._processes: Dict[str, ManagedProcessState] = {}
+        self._instances: Dict[str, ManagedProcessState] = {}
+        self._load_persisted_processes()
+
+    def _load_persisted_processes(self) -> None:
+        reg_file = self.paths.processes_registry_file
+        if not reg_file.exists():
+            return
+        try:
+            raw = json.loads(reg_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        entries = raw.get("processes") if isinstance(raw, dict) else None
+        if not isinstance(entries, list):
+            return
+        changed = False
+        with self._lock:
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                st = ManagedProcessState.from_persisted_dict(item)
+                if st.state == "Running":
+                    alive = _is_pid_alive(st.pid) if st.pid else False
+                    if alive is False:
+                        st.state = "Stopped"
+                        st.stopped_at = st.stopped_at or _utc_now_iso()
+                        changed = True
+                self._instances[st.instance_id] = st
+                self._processes[st.mas_id] = st
+        if changed:
+            self._save_persisted_processes()
+
+    def _save_persisted_processes(self) -> None:
+        reg_file = self.paths.processes_registry_file
+        with self._lock:
+            ordered = list(self._instances.values())[-200:]
+            payload = {"processes": [st.to_persisted_dict() for st in ordered]}
+        try:
+            reg_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = reg_file.with_name(f".{reg_file.name}.{uuid.uuid4().hex[:6]}.tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp, reg_file)
+        except OSError as exc:
+            _LOG.debug("Could not persist process registry: %s", exc)
+
+    def _refresh_state_unlocked(self, st: ManagedProcessState) -> bool:
+        """Reconcile in-memory/persisted process state with OS liveness; returns True if changed."""
+        if st.state != "Running":
+            return False
+        if st.process is not None:
+            rc = st.process.poll()
+            if rc is not None:
+                st.exit_code = int(rc)
+                st.state = "Stopped" if (st._stopping or rc == 0) else "Crashed"
+                st.stopped_at = st.stopped_at or _utc_now_iso()
+                return True
+            return False
+        if st.persisted_only:
+            alive = _is_pid_alive(st.pid) if st.pid else False
+            if alive is False:
+                st.state = "Stopped"
+                st.stopped_at = st.stopped_at or _utc_now_iso()
+                return True
+        return False
 
     def _get_mvenv_manager(self) -> MvenvManager:
         if self._mvenv_manager is None:
@@ -355,9 +663,9 @@ class SproutSupervisor:
 
     def shutdown(self) -> None:
         with self._lock:
-            states = list(self._processes.values())
+            states = [st for st in self._instances.values() if st.process is not None]
         for st in states:
-            self.stop_service(st.mas_id)
+            self.stop_process(st.instance_id)
             st._exit_done.wait(timeout=3.0)
         if self._owns_ipc:
             self.ipc_server.stop()
@@ -520,11 +828,14 @@ class SproutSupervisor:
                 stderr_thread.join(timeout=2.0)
 
             state.exit_code = int(rc)
+            state.stopped_at = _utc_now_iso()
             if state._stopping or rc == 0:
                 state.state = "Stopped"
+                self._save_persisted_processes()
                 return
 
             state.state = "Crashed"
+            self._save_persisted_processes()
             uptime = round(max(0.0, time.monotonic() - state.started_monotonic), 6)
             sig_name: Optional[str] = None
             if rc < 0:
@@ -564,6 +875,7 @@ class SproutSupervisor:
         svc: MasDefinition,
         app_root: Path,
         python_exe: Path,
+        port: Optional[int] = None,
     ) -> Tuple[List[str], Path]:
         cwd = app_root
         if svc.working_directory:
@@ -576,7 +888,10 @@ class SproutSupervisor:
                 cand = Path(py_cfg.python_executable)
                 if cand.exists():
                     target_py = str(cand.resolve())
-            args = split_command_tokens(py_cfg.arguments) if py_cfg.arguments else []
+            raw_args = py_cfg.arguments or ""
+            if port is not None and "{port}" in raw_args:
+                raw_args = raw_args.replace("{port}", str(int(port)))
+            args = split_command_tokens(raw_args) if raw_args else []
             if py_cfg.script_path:
                 script = validate_within_root(cwd, py_cfg.script_path)
                 return [target_py, str(script), *args], cwd
@@ -589,6 +904,8 @@ class SproutSupervisor:
         app_id: str,
         mas_id: Optional[str] = None,
         extra_env: Optional[Dict[str, str]] = None,
+        allow_local_override: bool = False,
+        port: Optional[int] = None,
     ) -> ManagedProcessState:
         app = self.registry.get(validate_identifier(app_id, "appId"))
         if app is None:
@@ -605,12 +922,20 @@ class SproutSupervisor:
 
         svc_state = next((s for s in app.services if s.mas_id == target_svc.mas_id), None)
         vol_enabled = bool(svc_state.volunteer_enabled) if svc_state else False
+        effective_mode = target_svc.mode
+        if allow_local_override and not vol_enabled and effective_mode != "LocalOnly":
+            effective_mode = "LocalOnly"
 
+        assigned_port = int(port) if port is not None else app.port
         python_exe = (
             Path(app.python_path).resolve() if app.python_path else Path(sys.executable).resolve()
         )
-        cmd, cwd = self._build_mas_command(target_svc, src_root, python_exe)
+        cmd, cwd = self._build_mas_command(target_svc, src_root, python_exe, port=assigned_port)
         svc_env = dict(extra_env or {})
+        svc_env.setdefault("AURASPROUT_APP_ID", app.app_id)
+        svc_env.setdefault("AURASPROUT_INSTALL_DIR", str(Path(app.install_path).resolve()))
+        if assigned_port is not None:
+            svc_env.setdefault("AURASPROUT_PORT", str(assigned_port))
         if app.mvenv_path:
             mv_root = Path(app.mvenv_path).resolve()
             mv_bin = mv_root / ("Scripts" if platform.system().lower() == "windows" else "bin")
@@ -628,13 +953,16 @@ class SproutSupervisor:
         return self.start_process(
             mas_id=target_svc.mas_id,
             app_id=app.app_id,
-            mode=target_svc.mode,
+            mode=effective_mode,
             command=cmd,
             cwd=cwd,
-            volunteer_enabled=vol_enabled,
+            volunteer_enabled=(False if effective_mode == "LocalOnly" else vol_enabled),
             extra_env=svc_env,
             provenance=provenance,
             observability=manifest.observability,
+            kind="service",
+            port=assigned_port,
+            allow_local_override=bool(allow_local_override and not vol_enabled),
         )
 
     def start_process(
@@ -648,26 +976,35 @@ class SproutSupervisor:
         extra_env: Optional[Dict[str, str]] = None,
         provenance: Optional[Dict[str, Any]] = None,
         observability: Optional[ObservabilityConfig] = None,
+        kind: str = "service",
+        entry_point: Optional[str] = None,
+        port: Optional[int] = None,
+        extra_args: Optional[List[str]] = None,
+        allow_local_override: bool = False,
+        instance_id: Optional[str] = None,
     ) -> ManagedProcessState:
         safe_mas = validate_identifier(mas_id, "masId")
         safe_app = validate_identifier(app_id, "appId")
-        if mode in ("CellSingleton", "Distributed") and not volunteer_enabled:
+        effective_mode = mode
+        if allow_local_override and not volunteer_enabled and mode in ("CellSingleton", "Distributed"):
+            effective_mode = "LocalOnly"
+        if effective_mode in ("CellSingleton", "Distributed") and not volunteer_enabled:
             raise PermissionError(
-                f"Cannot start cell service {safe_mas!r} ({mode}): volunteerEnabled is False (opt-in required)"
+                f"Cannot start cell service {safe_mas!r} ({effective_mode}): volunteerEnabled is False (opt-in required)"
             )
 
         t_start = time.monotonic()
         self.ensure_bridge_started()
 
         fencing_token: Optional[int] = None
-        if mode != "LocalOnly" and volunteer_enabled:
+        if effective_mode != "LocalOnly" and volunteer_enabled:
             res = self.ipc_server.state.lease_manager.try_acquire_lease(
                 mas_id=safe_mas,
-                mode=mode,
+                mode=effective_mode,
                 volunteer_enabled=True,
-                activity_summary=f"Starting {safe_mas} ({mode})",
+                activity_summary=f"Starting {safe_mas} ({effective_mode})",
             )
-            if mode == "CellSingleton" and not res["acquired"]:
+            if effective_mode == "CellSingleton" and not res["acquired"]:
                 raise RuntimeError(
                     f"CellSingleton lease for {safe_mas!r} is held by another node: {res.get('reason')}"
                 )
@@ -713,7 +1050,7 @@ class SproutSupervisor:
         env["AURAGRID_IPC_TOKEN"] = self.ipc_server.ipc_token
         env["AURAGRID_MAS_ID"] = safe_mas
         env["AURAGRID_NODE_ID"] = self.ipc_server.state.node_id
-        env["AURAGRID_MAS_MODE"] = mode
+        env["AURAGRID_MAS_MODE"] = effective_mode
         if fencing_token is not None:
             env["AURAGRID_FENCING_TOKEN"] = str(fencing_token)
         else:
@@ -737,10 +1074,11 @@ class SproutSupervisor:
 
         proc = subprocess.Popen(command, **kwargs)
         spawned_monotonic = time.monotonic()
+        proc_instance_id = instance_id or f"{safe_mas}-{uuid.uuid4().hex[:8]}"
         state = ManagedProcessState(
             mas_id=safe_mas,
             app_id=safe_app,
-            mode=mode,
+            mode=effective_mode,
             process=proc,
             fencing_token=fencing_token,
             pid=proc.pid,
@@ -753,9 +1091,19 @@ class SproutSupervisor:
             provenance=dict(provenance),
             observability=observability,
             started_monotonic=spawned_monotonic,
+            instance_id=proc_instance_id,
+            kind=kind,
+            entry_point=entry_point,
+            port=port,
+            started_at=_utc_now_iso(),
+            cwd=str(resolved_cwd) if resolved_cwd else None,
+            extra_args=list(extra_args or []),
+            allow_local_override=bool(allow_local_override),
         )
         with self._lock:
             self._processes[safe_mas] = state
+            self._instances[state.instance_id] = state
+        self._save_persisted_processes()
 
         stdout_thread: Optional[threading.Thread] = None
         stderr_thread: Optional[threading.Thread] = None
@@ -871,50 +1219,108 @@ class SproutSupervisor:
         self._publish_ops_event("ops.perf.anomaly", anomaly_payload)
         return anomaly_payload
 
-    def stop_service(self, mas_id: str, timeout: float = 5.0) -> bool:
+    def _stop_state(
+        self,
+        st: ManagedProcessState,
+        *,
+        timeout: float = 5.0,
+        force: bool = False,
+    ) -> bool:
+        st._stopping = True
+        _terminate_pid_or_proc(st.process, st.pid, force=force, timeout=timeout)
+        st._exit_done.wait(timeout=2.0)
+
+        if st.mode != "LocalOnly" and st.fencing_token is not None:
+            self.ipc_server.state.lease_manager.release_lease(
+                st.mas_id,
+                st.fencing_token,
+                node_id=self.ipc_server.state.node_id,
+            )
+            self.ipc_server.state.registry_manager.unregister_node_service(
+                st.mas_id, self.ipc_server.state.node_id
+            )
+
+        if st.process is not None and st.process.poll() is not None:
+            st.exit_code = int(st.process.returncode)
+        st.state = "Stopped"
+        st.stopped_at = st.stopped_at or _utc_now_iso()
+        self._save_persisted_processes()
+        return True
+
+    def stop_service(self, mas_id: str, timeout: float = 5.0, force: bool = False) -> bool:
         safe_mas = validate_identifier(mas_id, "masId")
         with self._lock:
             st = self._processes.get(safe_mas)
         if st is None:
             return False
+        return self._stop_state(st, timeout=timeout, force=force)
 
-        st._stopping = True
-        proc = st.process
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            deadline = time.monotonic() + timeout
-            while proc.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=2.0)
+    def stop_process(
+        self,
+        process_id: str,
+        *,
+        force: bool = False,
+        timeout: float = 3.0,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            st = self._instances.get(process_id) or self._processes.get(process_id)
+        if st is None:
+            raise KeyError(f"Process {process_id!r} not found")
+        stopped = self._stop_state(st, timeout=timeout, force=force)
+        return {
+            "processId": st.instance_id,
+            "masId": st.mas_id,
+            "appId": st.app_id,
+            "pid": st.pid,
+            "stopped": stopped,
+            "state": st.state,
+            "exitCode": st.exit_code,
+        }
 
-        st._exit_done.wait(timeout=2.0)
+    def restart_process(self, process_id: str) -> ManagedProcessState:
+        with self._lock:
+            st = self._instances.get(process_id) or self._processes.get(process_id)
+        if st is None:
+            raise KeyError(f"Process {process_id!r} not found")
+        app_id = st.app_id
+        kind = st.kind
+        mas_id = st.mas_id
+        entry_point = st.entry_point
+        port = st.port
+        extra_args = list(st.extra_args)
+        allow_local = bool(st.allow_local_override)
 
-        if st.mode != "LocalOnly" and st.fencing_token is not None:
-            self.ipc_server.state.lease_manager.release_lease(
-                safe_mas,
-                st.fencing_token,
-                node_id=self.ipc_server.state.node_id,
+        if st.state == "Running":
+            self._stop_state(st, timeout=3.0, force=False)
+
+        if kind == "entrypoint":
+            return self.start_app_entrypoint(
+                app_id=app_id,
+                entrypoint_name=entry_point,
+                port=port,
+                extra_args=extra_args or None,
             )
-            self.ipc_server.state.registry_manager.unregister_node_service(
-                safe_mas, self.ipc_server.state.node_id
-            )
+        return self.start_installed_service(
+            app_id=app_id,
+            mas_id=mas_id,
+            allow_local_override=allow_local,
+            port=port,
+        )
 
-        st.state = "Stopped"
-        return True
-
-    def launch_app_entrypoint(
+    def start_app_entrypoint(
         self,
         app_id: str,
         entrypoint_name: Optional[str] = None,
-    ) -> Optional[int]:
+        port: Optional[int] = None,
+        extra_args: Optional[List[str]] = None,
+    ) -> Optional[ManagedProcessState]:
         app = self.registry.get(validate_identifier(app_id, "appId"))
         if app is None:
             raise KeyError(f"Application {app_id!r} not found")
 
         install_root = Path(app.install_path).resolve()
         manifest, src_root = self._resolve_app_manifest_and_src_root(app)
+        assigned_port = int(port) if port is not None else int(app.port or 8000)
 
         python_exe = (
             Path(app.python_path).resolve() if app.python_path else Path(sys.executable).resolve()
@@ -922,6 +1328,9 @@ class SproutSupervisor:
         app_data_dir = install_root / "app_data"
         launch_cwd = app_data_dir if app_data_dir.exists() else src_root
 
+        chosen_name = entrypoint_name
+        chosen_ctx = "Python"
+        chosen_cmd = ""
         if manifest.gui_entry_points:
             if entrypoint_name:
                 matches = [ep for ep in manifest.gui_entry_points if ep.name == entrypoint_name]
@@ -932,57 +1341,233 @@ class SproutSupervisor:
                 chosen = matches[0]
             else:
                 chosen = manifest.gui_entry_points[0]
-            if chosen.context == "Python":
-                cmd, env_updates = resolve_entry_point_invocation(
-                    python_exe=python_exe,
-                    entry_command=chosen.entry_command,
-                    port=app.port,
-                    mvenv_root=Path(app.mvenv_path) if app.mvenv_path else None,
+            chosen_name = chosen.name
+            chosen_ctx = chosen.context
+            chosen_cmd = chosen.entry_command
+        elif manifest.distribution.entrypoint_command:
+            if entrypoint_name and entrypoint_name != "default":
+                raise KeyError(
+                    f"GUI entry point {entrypoint_name!r} not found for {app.app_id!r}"
                 )
+            chosen_name = "default"
+            chosen_cmd = manifest.distribution.entrypoint_command
+        else:
+            for svc in manifest.services:
+                if svc.mode == "LocalOnly":
+                    return self.start_installed_service(
+                        app.app_id, mas_id=svc.mas_id, port=assigned_port
+                    )
+            return None
+
+        env_updates: Dict[str, str] = {
+            "AURASPROUT_APP_ID": app.app_id,
+            "AURASPROUT_INSTALL_DIR": str(install_root),
+            "AURASPROUT_PORT": str(assigned_port),
+        }
+        if chosen_ctx == "Python":
+            cmd, py_env = resolve_entry_point_invocation(
+                python_exe=python_exe,
+                entry_command=chosen_cmd,
+                port=assigned_port,
+                mvenv_root=Path(app.mvenv_path) if app.mvenv_path else None,
+                extra_args=extra_args,
+            )
+            if len(cmd) >= 2 and cmd[1].lower().endswith(".py") and not Path(cmd[1]).is_absolute():
+                if not (launch_cwd / cmd[1]).exists() and (src_root / cmd[1]).exists():
+                    cmd[1] = str(validate_within_root(src_root, cmd[1]))
+            env_updates.update(py_env)
+        elif chosen_ctx == "PowerShell":
+            rendered = chosen_cmd.replace("{port}", str(assigned_port))
+            ps_exe = (
+                shutil.which("pwsh") or shutil.which("powershell.exe") or shutil.which("powershell")
+            )
+            if not ps_exe:
+                raise RuntimeError("PowerShell executable not found on PATH")
+            cmd = [ps_exe, "-NoProfile", "-Command", rendered]
+            if extra_args:
+                cmd.extend(str(a) for a in extra_args)
+        else:
+            rendered = chosen_cmd.replace("{port}", str(assigned_port))
+            cmd = split_command_tokens(rendered)
+            if extra_args:
+                cmd.extend(str(a) for a in extra_args)
+
+        mas_gui_id = validate_identifier(f"{app.app_id}-gui-{chosen_name}", "masId")
+        provenance = self._build_provenance(
+            app_id=app.app_id,
+            mas_id=mas_gui_id,
+            version=manifest.version or app.version,
+            commit_sha=self._resolve_commit_sha(src_root),
+            mvenv_digest=self._resolve_mvenv_digest(app.mvenv_name, app.mvenv_path),
+        )
+        return self.start_process(
+            mas_id=mas_gui_id,
+            app_id=app.app_id,
+            mode="LocalOnly",
+            command=cmd,
+            cwd=launch_cwd,
+            extra_env=env_updates,
+            volunteer_enabled=False,
+            provenance=provenance,
+            observability=manifest.observability,
+            kind="entrypoint",
+            entry_point=chosen_name,
+            port=assigned_port,
+            extra_args=list(extra_args or []),
+        )
+
+    def launch_app_entrypoint(
+        self,
+        app_id: str,
+        entrypoint_name: Optional[str] = None,
+        port: Optional[int] = None,
+        extra_args: Optional[List[str]] = None,
+    ) -> Optional[int]:
+        st = self.start_app_entrypoint(
+            app_id=app_id,
+            entrypoint_name=entrypoint_name,
+            port=port,
+            extra_args=extra_args,
+        )
+        return st.pid if st is not None else None
+
+    def _serialize_process(self, st: ManagedProcessState) -> Dict[str, Any]:
+        uptime: Optional[float] = None
+        if st.state == "Running":
+            if not st.persisted_only:
+                uptime = round(max(0.0, time.monotonic() - st.started_monotonic), 2)
             else:
-                rendered = chosen.entry_command.replace("{port}", str(app.port))
-                cmd = split_command_tokens(rendered)
-                env_updates = None
-            mas_gui_id = f"{app.app_id}-gui-{chosen.name}"
-            provenance = self._build_provenance(
-                app_id=app.app_id,
-                mas_id=mas_gui_id,
-                version=manifest.version or app.version,
-                commit_sha=self._resolve_commit_sha(src_root),
-                mvenv_digest=self._resolve_mvenv_digest(app.mvenv_name, app.mvenv_path),
-            )
-            st = self.start_process(
-                mas_id=mas_gui_id,
-                app_id=app.app_id,
-                mode="LocalOnly",
-                command=cmd,
-                cwd=launch_cwd,
-                extra_env=env_updates,
-                volunteer_enabled=False,
-                provenance=provenance,
-                observability=manifest.observability,
-            )
-            return st.pid
+                try:
+                    dt = datetime.fromisoformat(st.started_at.replace("Z", "+00:00"))
+                    uptime = round(max(0.0, (datetime.now(timezone.utc) - dt).total_seconds()), 2)
+                except ValueError:
+                    uptime = None
+        rss_mb = _get_process_rss_mb(st.pid) if st.state == "Running" else None
+        return {
+            "processId": st.instance_id,
+            "kind": st.kind,
+            "appId": st.app_id,
+            "masId": st.mas_id,
+            "entryPoint": st.entry_point,
+            "mode": st.mode,
+            "pid": st.pid,
+            "port": st.port,
+            "fencingToken": st.fencing_token,
+            "state": st.state,
+            "exitCode": st.exit_code,
+            "restartCount": st.restart_count,
+            "startedAt": st.started_at,
+            "stoppedAt": st.stopped_at,
+            "uptimeSeconds": uptime,
+            "rssMb": rss_mb,
+            "command": " ".join(str(x) for x in st.command),
+            "hasLivePipes": (st.process is not None and not st.persisted_only),
+            "logLineCount": len(st.stdout_ring) + len(st.stderr_ring),
+            "allowLocalOverride": st.allow_local_override,
+        }
 
-        for svc in manifest.services:
-            if svc.mode == "LocalOnly":
-                st = self.start_installed_service(app.app_id, mas_id=svc.mas_id)
-                return st.pid
+    def list_processes(
+        self,
+        app_id: Optional[str] = None,
+        state: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        changed = False
+        with self._lock:
+            for st in self._instances.values():
+                if self._refresh_state_unlocked(st):
+                    changed = True
+            items: List[Dict[str, Any]] = []
+            for st in reversed(list(self._instances.values())):
+                if app_id and st.app_id != app_id:
+                    continue
+                if state and st.state != state:
+                    continue
+                items.append(self._serialize_process(st))
+        if changed:
+            self._save_persisted_processes()
+        return items
 
-        return None
+    def get_process(self, process_id: str) -> Optional[Dict[str, Any]]:
+        changed = False
+        with self._lock:
+            st = self._instances.get(process_id) or self._processes.get(process_id)
+            if st is None:
+                return None
+            changed = self._refresh_state_unlocked(st)
+            data = self._serialize_process(st)
+        if changed:
+            self._save_persisted_processes()
+        return data
+
+    def get_process_state(self, process_id: str) -> Optional[ManagedProcessState]:
+        with self._lock:
+            return self._instances.get(process_id) or self._processes.get(process_id)
+
+    def get_process_logs(self, process_id: str, tail: int = 200) -> Dict[str, Any]:
+        limit = max(1, min(2000, int(tail)))
+        changed = False
+        with self._lock:
+            st = self._instances.get(process_id) or self._processes.get(process_id)
+            if st is None:
+                raise KeyError(f"Process {process_id!r} not found")
+            changed = self._refresh_state_unlocked(st)
+            meta = self._serialize_process(st)
+            stdout_lines = list(st.stdout_ring)[-limit:]
+            stderr_lines = list(st.stderr_ring)[-limit:]
+        if changed:
+            self._save_persisted_processes()
+        return {
+            **meta,
+            "stdout": stdout_lines,
+            "stderr": stderr_lines,
+        }
+
+    def clear_exited_processes(self, app_id: Optional[str] = None) -> int:
+        removed = 0
+        with self._lock:
+            for st in list(self._instances.values()):
+                self._refresh_state_unlocked(st)
+            keep: Dict[str, ManagedProcessState] = {}
+            for pid_key, st in self._instances.items():
+                should_drop = st.state != "Running" and (not app_id or st.app_id == app_id)
+                if should_drop:
+                    removed += 1
+                    if self._processes.get(st.mas_id) is st:
+                        self._processes.pop(st.mas_id, None)
+                else:
+                    keep[pid_key] = st
+            self._instances = keep
+        if removed:
+            self._save_persisted_processes()
+        return removed
+
+    def get_service_live_state(self, app_id: str, mas_id: str) -> Optional[Dict[str, Any]]:
+        changed = False
+        with self._lock:
+            st = None
+            for cand in reversed(list(self._instances.values())):
+                if cand.app_id == app_id and cand.mas_id == mas_id and cand.kind == "service":
+                    st = cand
+                    break
+            if st is None:
+                cand = self._processes.get(mas_id)
+                if cand is not None and cand.app_id == app_id:
+                    st = cand
+            if st is None:
+                return None
+            changed = self._refresh_state_unlocked(st)
+            data = self._serialize_process(st)
+        if changed:
+            self._save_persisted_processes()
+        return data
 
     def list_statuses(self) -> List[Dict[str, Any]]:
+        changed = False
         with self._lock:
             items: List[Dict[str, Any]] = []
             for st in self._processes.values():
-                running = st.process is not None and st.process.poll() is None
-                state_str = st.state
-                if not running and state_str == "Running":
-                    rc = st.process.returncode if st.process else 0
-                    if st._stopping or rc in (0, None):
-                        state_str = "Stopped"
-                    else:
-                        state_str = "Crashed"
+                if self._refresh_state_unlocked(st):
+                    changed = True
                 items.append(
                     {
                         "masId": st.mas_id,
@@ -990,7 +1575,10 @@ class SproutSupervisor:
                         "mode": st.mode,
                         "pid": st.pid,
                         "fencingToken": st.fencing_token,
-                        "state": state_str,
+                        "state": st.state,
+                        "processId": st.instance_id,
                     }
                 )
-            return items
+        if changed:
+            self._save_persisted_processes()
+        return items

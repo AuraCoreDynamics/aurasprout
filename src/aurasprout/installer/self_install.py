@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from aurasprout import __version__ as _AURASPROUT_VERSION
 from aurasprout.contracts.paths import SproutPaths, default_user_data_root
 from aurasprout.installer.autostart import (
     create_user_desktop_shortcut,
@@ -22,6 +23,8 @@ from aurasprout.installer.autostart import (
     write_windowless_pyw_launcher,
 )
 from aurasprout.installer.engine import SproutInstallerEngine
+from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
+from aurasprout.skills_bundle import stage_aurasprout_bundle
 
 _LOG = logging.getLogger(__name__)
 
@@ -539,6 +542,44 @@ def install_standalone(
             )
             registered_keys.append(str(cfg_dir / "installation.json"))
 
+    staged_bundle = stage_aurasprout_bundle(
+        dest_dir=target_dir,
+        source_dir=resolved_src if resolved_src and resolved_src.exists() else None,
+    )
+    registered_skill_paths = [str(p) for p in staged_bundle["skill_dirs"].values()]
+
+    sprout_paths = SproutPaths(cell_root=resolved_cell_root, user_root=resolved_user_root)
+    apps_registry = InstalledAppsRegistry(paths=sprout_paths)
+    existing_self = apps_registry.get("aurasprout")
+    app_version = _AURASPROUT_VERSION
+    manifest_staged = staged_bundle.get("manifest_path")
+    if isinstance(manifest_staged, Path) and manifest_staged.is_file():
+        try:
+            manifest_data = json.loads(manifest_staged.read_text(encoding="utf-8"))
+            if isinstance(manifest_data, dict) and manifest_data.get("version"):
+                app_version = str(manifest_data["version"])
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    is_editable_src = bool(editable and resolved_src is not None and resolved_src.exists())
+    self_record = InstalledAppRecord(
+        app_id="aurasprout",
+        name="AuraSprout",
+        version=app_version,
+        install_path=str(target_dir),
+        python_path=str(venv_py),
+        launchers=launchers,
+        registered_skills=registered_skill_paths,
+        installed_at=(
+            existing_self.installed_at
+            if existing_self is not None
+            else datetime.now(timezone.utc).isoformat()
+        ),
+        attached_mode="editable" if is_editable_src else "standalone",
+        source_path=str(resolved_src.resolve()) if is_editable_src else None,
+    )
+    apps_registry.register(self_record)
+
     receipt_path = resolved_user_root / "standalone_install.json"
     receipt = {
         "install_dir": str(target_dir),
@@ -548,6 +589,9 @@ def install_standalone(
         "user_root": str(resolved_user_root),
         "cell_root": str(resolved_cell_root),
         "base_python": str(py_base),
+        "skills_dir": str((target_dir / "skills").resolve()),
+        "registered_skills": registered_skill_paths,
+        "installed_registry_file": str(apps_registry.registry_file),
         "launchers": launchers,
         "desktop_shortcut": str(shortcut_path) if shortcut_path else None,
         "start_menu_shortcuts": start_menu_shortcuts,
@@ -595,6 +639,7 @@ def uninstall_self(
     cell_root: Optional[Path] = None,
     dest_dir: Optional[Path] = None,
     desktop_dir: Optional[Path] = None,
+    start_menu_dir: Optional[Path] = None,
     config_dir: Optional[Path] = None,
     posix_bin_dir: Optional[Path] = None,
     clean_os_registry: bool = True,
@@ -658,12 +703,15 @@ def uninstall_self(
         if reg_bin:
             path_dirs_to_strip.append(Path(reg_bin).resolve())
 
-    # 1. Uninstall every registered application cleanly via SproutInstallerEngine before purging roots
-    if remove_apps and paths.installed_registry_file.exists():
-        engine = SproutInstallerEngine(paths=paths)
-        for app_rec in list(engine.registry.list_all()):
-            if engine.uninstall_app(app_rec.app_id, remove_mvenv=remove_mvenvs):
-                removed_apps.append(app_rec.app_id)
+    # 1. Unregister AuraSprout itself and uninstall every registered application cleanly
+    if paths.installed_registry_file.exists():
+        apps_registry = InstalledAppsRegistry(paths=paths)
+        apps_registry.unregister("aurasprout")
+        if remove_apps:
+            engine = SproutInstallerEngine(paths=paths)
+            for app_rec in list(engine.registry.list_all()):
+                if engine.uninstall_app(app_rec.app_id, remove_mvenv=remove_mvenvs):
+                    removed_apps.append(app_rec.app_id)
 
     # 2. Clean Desktop & POSIX shims/config
     desktop_candidates = (
@@ -688,7 +736,11 @@ def uninstall_self(
     try:
         from auraseed.lifecycle import refresh_os_shell_cache, resolve_user_start_menu_dir
 
-        sm_dir = resolve_user_start_menu_dir()
+        sm_dir = (
+            Path(start_menu_dir).resolve()
+            if start_menu_dir is not None
+            else resolve_user_start_menu_dir()
+        )
         for sub in (sm_dir / "AuraSprout", sm_dir / "AuraSeed", sm_dir):
             if not sub.exists():
                 continue

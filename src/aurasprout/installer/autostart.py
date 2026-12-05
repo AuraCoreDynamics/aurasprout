@@ -341,6 +341,8 @@ def create_user_start_menu_shortcut(
     refresh_cache: bool = True,
 ) -> Optional[Path]:
     """Register a user-space Start Menu shortcut via AuraSeed and refresh OS shell cache."""
+    if os.environ.get("AURASEED_DISABLE_SHORTCUTS", "").strip().lower() in ("1", "true", "yes"):
+        return None
     from auraseed.lifecycle import register_start_menu_launcher
 
     safe_id = validate_identifier(app_id, "appId")

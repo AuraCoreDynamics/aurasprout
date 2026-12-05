@@ -88,7 +88,8 @@ def _build_sample_http_app(root: Path, app_id: str = "http-demo", version: str =
     return root
 
 
-def test_http_catalog_push_host_download_and_install(tmp_path: Path) -> None:
+def test_http_catalog_push_host_download_and_install(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AURASEED_DISABLE_SHORTCUTS", "1")
     server_paths = SproutPaths(cell_root=tmp_path / "srv_cell", user_root=tmp_path / "srv_user")
     state = ManagementServerState(paths=server_paths)
 
@@ -253,6 +254,7 @@ def test_uninstall_self_cleans_os_registry_env_and_dirs(tmp_path: Path) -> None:
             cell_root=cell_root,
             dest_dir=standalone_dir,
             desktop_dir=desktop_dir,
+            start_menu_dir=tmp_path / "start_menu",
             config_dir=cfg_dir,
             posix_bin_dir=posix_bin,
             clean_os_registry=(platform.system().lower() == "windows"),
@@ -351,3 +353,202 @@ def test_install_standalone_stages_icons_and_passes_to_start_menu(
     by_app = {call["app_name"]: call for call in sm_calls}
     assert by_app["aurasprout"]["icon_path"] == expected_sprout_ico
     assert by_app["auraseed"]["icon_path"] == expected_seed_ico
+
+
+def test_install_standalone_registers_innate_skills_and_uninstall_cleans_up(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from aurasprout.installer.registry import InstalledAppsRegistry
+    from aurasprout.skills_bundle import discover_aurasprout_skills
+
+    user_root = tmp_path / "user_root"
+    cell_root = tmp_path / "cell_root"
+    dest_dir = tmp_path / "standalone"
+    is_win = platform.system().lower() == "windows"
+    scripts_dir = dest_dir / ("Scripts" if is_win else "bin")
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    (dest_dir / "pyvenv.cfg").write_text("home = mock\n", encoding="utf-8")
+    (scripts_dir / ("python.exe" if is_win else "python")).write_text("", encoding="utf-8")
+    if is_win:
+        (scripts_dir / "pythonw.exe").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd, 0, stdout="CLEANROOM_OK\n", stderr=""
+        ),
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    report = install_standalone(
+        dest_dir=dest_dir,
+        user_root=user_root,
+        cell_root=cell_root,
+        source_dir=repo_root,
+        editable=False,
+        dep_sources=(),
+        register_os=False,
+        add_to_path=False,
+        create_shortcut=False,
+        create_start_menu=False,
+    )
+
+    expected_skills = {
+        "aurasprout",
+        "aurasprout-catalog",
+        "aurasprout-demo-sandbox",
+        "aurasprout-deploy-app",
+    }
+    assert expected_skills <= set(discover_aurasprout_skills(dest_dir).keys())
+    assert (dest_dir / "app.manifest.json").is_file()
+    for sname in expected_skills:
+        assert (dest_dir / "skills" / sname / "SKILL.md").is_file()
+
+    reg = InstalledAppsRegistry(
+        paths=SproutPaths(cell_root=cell_root, user_root=user_root),
+    )
+    self_rec = reg.get("aurasprout")
+    assert self_rec is not None
+    assert self_rec.attached_mode == "standalone"
+    assert self_rec.source_path is None
+    assert len(self_rec.registered_skills) >= 4
+    assert Path(report["installed_registry_file"]).is_file()
+
+    # Preserve external user apps if remove_apps=False while still unregistering aurasprout
+    other_app_dir = user_root / "apps" / "sample-app"
+    other_app_dir.mkdir(parents=True, exist_ok=True)
+    from aurasprout.installer.registry import InstalledAppRecord
+
+    reg.register(
+        InstalledAppRecord(
+            app_id="sample-app",
+            name="Sample App",
+            version="0.1.0",
+            install_path=str(other_app_dir),
+        )
+    )
+    assert reg.get("sample-app") is not None
+
+    uninstall_self(
+        remove_apps=False,
+        remove_mvenvs=False,
+        remove_package=False,
+        user_root=user_root,
+        cell_root=cell_root,
+        dest_dir=dest_dir,
+        start_menu_dir=tmp_path / "start_menu",
+        clean_os_registry=False,
+    )
+    assert not dest_dir.exists()
+    assert other_app_dir.exists()
+    assert reg.get("aurasprout") is None
+
+
+def test_skills_bundle_resolves_packaged_bundled_layout(tmp_path: Path, monkeypatch) -> None:
+    import aurasprout.skills_bundle as sb
+
+    fake_pkg = tmp_path / "site-packages" / "aurasprout"
+    bundled = fake_pkg / "_bundled"
+    (bundled / "skills" / "aurasprout-demo-sandbox").mkdir(parents=True)
+    (bundled / "skills" / "aurasprout-demo-sandbox" / "SKILL.md").write_text(
+        "---\nname: aurasprout-demo-sandbox\n---\n", encoding="utf-8"
+    )
+    (bundled / "app.manifest.json").write_text(
+        json.dumps(
+            {
+                "appId": "aurasprout",
+                "version": "0.2.0",
+                "distribution": {"skills": ["skills/aurasprout-demo-sandbox"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    fake_mod = fake_pkg / "skills_bundle.py"
+    fake_mod.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sb, "__file__", str(fake_mod))
+
+    skills = sb.discover_aurasprout_skills()
+    assert list(skills.keys()) == ["aurasprout-demo-sandbox"]
+    assert (
+        skills["aurasprout-demo-sandbox"]
+        == (bundled / "skills" / "aurasprout-demo-sandbox").resolve()
+    )
+
+
+def test_get_app_manifest_and_launch_entry_point_resolve_workspace_and_standalone(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from aurasprout.installer.registry import InstalledAppRecord
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    engine = SproutInstallerEngine(paths=paths)
+
+    ws_src = tmp_path / "workspace_bw"
+    ws_src.mkdir(parents=True)
+    (ws_src / "app.manifest.json").write_text(
+        json.dumps(
+            {
+                "appId": "bw-mock",
+                "name": "BW Mock",
+                "version": "0.1.0",
+                "description": "Workspace attached mock app",
+                "guiEntryPoints": [
+                    {
+                        "name": "gui",
+                        "context": "Python",
+                        "entryCommand": "-m bw_mock.cli gui",
+                        "description": "Launch interactive GUI",
+                    }
+                ],
+                "distribution": {"entrypointCommand": "-m bw_mock.cli gui"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    install_root = paths.apps_dir / "bw-mock"
+    install_root.mkdir(parents=True)
+    # Note: deliberately NO versions/<ver>/app.manifest.json (matches workspace attach layout)
+    py_exe = tmp_path / "mvenv" / "Scripts" / "python.exe"
+    py_exe.parent.mkdir(parents=True)
+    py_exe.write_text("", encoding="utf-8")
+
+    engine.registry.register(
+        InstalledAppRecord(
+            app_id="bw-mock",
+            name="BW Mock",
+            version="0.1.0",
+            install_path=str(install_root),
+            python_path=str(py_exe),
+            attached_mode="workspace",
+            source_path=str(ws_src),
+        )
+    )
+
+    manifest = engine.get_app_manifest("bw-mock")
+    assert manifest is not None
+    assert manifest.description == "Workspace attached mock app"
+
+    details = engine.get_app_details("bw-mock")
+    assert details["description"] == "Workspace attached mock app"
+    assert details["guiEntryPoints"][0]["name"] == "gui"
+    assert details["guiEntryPoints"][0]["entryCommand"] == "-m bw_mock.cli gui"
+
+    launched: list[list[str]] = []
+
+    class _FakeProc:
+        pid = 12345
+
+        def __init__(self, args: list[str]) -> None:
+            self.args = args
+
+    def _fake_popen(argv, **kwargs):
+        launched.append(list(argv))
+        return _FakeProc(list(argv))
+
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+    proc = engine.launch_entry_point("bw-mock")
+    assert proc.pid == 12345
+    assert launched and launched[0][-3:] == ["-m", "bw_mock.cli", "gui"]
