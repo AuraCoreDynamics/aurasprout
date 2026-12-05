@@ -12,6 +12,7 @@ dependencies = [
     "auraseed>=1.1.0",
     "pydantic>=2.0.0",
     "httpx>=0.25.0",
+    "pywebview>=5.0",
 ]
 
 [project.optional-dependencies]

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from auraseed.mvenv.manager import MvenvManager
+from auraseed.mvenv.models import MvenvCreateRequest
 
 from aurasprout import __version__
 
@@ -425,45 +426,61 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             app_id = body.get("appId")
             version = body.get("version")
             channel = str(body.get("channel") or "stable")
+            source_hint = body.get("source")
+            editable = bool(body.get("editable", False))
             dest_dir = Path(body["destDir"]) if body.get("destDir") else None
 
             if pkg_path:
                 src = Path(str(pkg_path)).resolve()
                 if src.is_dir():
                     rec = st.installer.install_from_directory(
-                        src, dest_dir=dest_dir, channel=channel
+                        src, dest_dir=dest_dir, channel=channel, editable=editable
                     )
                 else:
                     rec = st.installer.install_from_package(src, dest_dir=dest_dir, channel=channel)
             elif app_id:
                 installed_rec = None
-                local_app = st.catalog_manager.reload() and st.catalog_manager.get_app(str(app_id))
-                local_ver = (
-                    local_app.get_version(version, channel=channel)
-                    if local_app is not None
-                    else None
-                )
-                if local_app is not None and local_ver is not None:
+                if source_hint and str(source_hint) != "local":
                     installed_rec = st.installer.install_from_catalog(
-                        source=str(st.catalog_manager.catalog_dir),
+                        source=str(source_hint),
                         app_id=str(app_id),
                         version=version,
                         channel=channel,
                         dest_dir=dest_dir,
+                        editable=editable,
                     )
                 else:
-                    for src_item in st.sources_registry.list_sources():
-                        try:
-                            installed_rec = st.installer.install_from_catalog(
-                                source=src_item["url"],
-                                app_id=str(app_id),
-                                version=version,
-                                channel=channel,
-                                dest_dir=dest_dir,
-                            )
-                            break
-                        except KeyError:
-                            continue
+                    local_app = st.catalog_manager.reload() and st.catalog_manager.get_app(
+                        str(app_id)
+                    )
+                    local_ver = (
+                        local_app.get_version(version, channel=channel)
+                        if local_app is not None
+                        else None
+                    )
+                    if local_app is not None and local_ver is not None:
+                        installed_rec = st.installer.install_from_catalog(
+                            source=str(st.catalog_manager.catalog_dir),
+                            app_id=str(app_id),
+                            version=version,
+                            channel=channel,
+                            dest_dir=dest_dir,
+                            editable=editable,
+                        )
+                    elif str(source_hint or "") != "local":
+                        for src_item in st.sources_registry.list_sources():
+                            try:
+                                installed_rec = st.installer.install_from_catalog(
+                                    source=src_item["url"],
+                                    app_id=str(app_id),
+                                    version=version,
+                                    channel=channel,
+                                    dest_dir=dest_dir,
+                                    editable=editable,
+                                )
+                                break
+                            except KeyError:
+                                continue
                 if installed_rec is None:
                     raise KeyError(
                         f"Application {app_id!r} not found in local or attached catalogs"
@@ -476,6 +493,15 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/v1/apps/"):
             rest = path[len("/api/v1/apps/") :]
+            if rest.endswith("/rollback") and method == "POST":
+                app_id = validate_identifier(rest[: -len("/rollback")], "appId")
+                body = self._read_json()
+                rec = st.installer.rollback_app(
+                    app_id,
+                    target_version=body.get("version"),
+                )
+                self._send_json(200, rec.to_summary_dict())
+                return
             if rest.endswith("/launch") and method == "POST":
                 app_id = rest[: -len("/launch")]
                 body = self._read_json()
@@ -616,6 +642,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/v1/catalog":
             q = query.get("q", [None])[0]
             channel = query.get("channel", [None])[0]
+            source_filter = query.get("source", [None])[0]
             st.catalog_manager.reload()
             seen: Dict[str, Dict[str, Any]] = {}
 
@@ -625,52 +652,76 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     parts.append((0, int(tok)) if tok.isdigit() else (1, tok))
                 return tuple(parts)
 
-            for app in st.catalog_manager.list_apps(query=q, channel=channel):
-                v_entry = app.get_version(channel=channel)
-                seen[app.app_id] = {
-                    "appId": app.app_id,
-                    "name": app.name,
-                    "displayName": app.display_name,
-                    "description": app.description,
-                    "latestVersion": v_entry.version if v_entry else app.latest_version,
-                    "channel": v_entry.channel if v_entry else app.channel,
-                    "bundleSha256": v_entry.bundle_sha256 if v_entry else None,
-                    "tags": list(app.tags),
-                }
-            for src_item in st.sources_registry.list_sources():
-                try:
-                    remote_manifest = st.catalog_manager.fetch_remote_manifest(
-                        src_item["url"],
-                        branch=src_item.get("branch"),
+            def _serialize_catalog_app(app_obj: Any, v_entry: Any, src_label: str) -> Dict[str, Any]:
+                vers = []
+                for ve in sorted(
+                    app_obj.versions.values(),
+                    key=lambda item: _ver_key(item.version),
+                    reverse=True,
+                ):
+                    vers.append(
+                        {
+                            "version": ve.version,
+                            "channel": ve.channel,
+                            "bundleSha256": ve.bundle_sha256,
+                            "sizeBytes": ve.bundle_size_bytes,
+                            "gitUrl": ve.git_url,
+                            "gitBranch": ve.git_ref,
+                            "gitCommit": ve.git_commit_sha,
+                            "changelog": ve.changelog,
+                            "defaultPort": ve.default_port,
+                        }
                     )
-                except Exception as exc:
-                    _LOG.debug("Skipping unreachable catalog source %s: %s", src_item["url"], exc)
-                    continue
-                for app in remote_manifest.apps.values():
+                return {
+                    "appId": app_obj.app_id,
+                    "name": app_obj.name,
+                    "displayName": app_obj.display_name,
+                    "description": app_obj.description,
+                    "latestVersion": v_entry.version if v_entry else app_obj.latest_version,
+                    "channel": v_entry.channel if v_entry else app_obj.channel,
+                    "channels": sorted({ve.channel for ve in app_obj.versions.values()})
+                    or [app_obj.channel],
+                    "bundleSha256": v_entry.bundle_sha256 if v_entry else None,
+                    "tags": list(app_obj.tags),
+                    "source": src_label,
+                    "versions": vers,
+                }
+
+            if not source_filter or source_filter == "local":
+                for app in st.catalog_manager.list_apps(query=q, channel=channel):
                     v_entry = app.get_version(channel=channel)
-                    if channel and (v_entry is None or v_entry.channel != channel):
+                    seen[app.app_id] = _serialize_catalog_app(app, v_entry, "local")
+
+            if source_filter != "local":
+                for src_item in st.sources_registry.list_sources():
+                    if source_filter and src_item["url"] != source_filter:
                         continue
-                    cand_ver = v_entry.version if v_entry else app.latest_version
-                    if app.app_id in seen and _ver_key(cand_ver) <= _ver_key(
-                        seen[app.app_id].get("latestVersion")
-                    ):
+                    try:
+                        remote_manifest = st.catalog_manager.fetch_remote_manifest(
+                            src_item["url"],
+                            branch=src_item.get("branch"),
+                        )
+                    except Exception as exc:
+                        _LOG.debug(
+                            "Skipping unreachable catalog source %s: %s", src_item["url"], exc
+                        )
                         continue
-                    if q:
-                        hay = " ".join(
-                            [app.app_id, app.name, app.display_name, app.description, *app.tags]
-                        ).lower()
-                        if q.lower() not in hay:
+                    for app in remote_manifest.apps.values():
+                        v_entry = app.get_version(channel=channel)
+                        if channel and (v_entry is None or v_entry.channel != channel):
                             continue
-                    seen[app.app_id] = {
-                        "appId": app.app_id,
-                        "name": app.name,
-                        "displayName": app.display_name,
-                        "description": app.description,
-                        "latestVersion": cand_ver,
-                        "channel": v_entry.channel if v_entry else app.channel,
-                        "bundleSha256": v_entry.bundle_sha256 if v_entry else None,
-                        "tags": list(app.tags),
-                    }
+                        cand_ver = v_entry.version if v_entry else app.latest_version
+                        if app.app_id in seen and _ver_key(cand_ver) <= _ver_key(
+                            seen[app.app_id].get("latestVersion")
+                        ):
+                            continue
+                        if q:
+                            hay = " ".join(
+                                [app.app_id, app.name, app.display_name, app.description, *app.tags]
+                            ).lower()
+                            if q.lower() not in hay:
+                                continue
+                        seen[app.app_id] = _serialize_catalog_app(app, v_entry, src_item["url"])
             self._send_json(200, {"apps": list(seen.values())})
             return
 
@@ -808,12 +859,24 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                         channel=ch,
                         filename=safe_body_fname or fname or "package.apkg",
                     )
+                elif body.get("gitUrl"):
+                    ver_entry = st.catalog_manager.publish_git_app(
+                        str(body["gitUrl"]),
+                        branch=body.get("branch"),
+                        channel=ch,
+                        changelog=body.get("changelog"),
+                    )
                 elif body.get("packagePath"):
                     pkg_path = Path(str(body["packagePath"])).resolve()
-                    ver_entry = st.catalog_manager.publish_package(pkg_path, channel=ch)
+                    if pkg_path.is_dir():
+                        ver_entry = st.catalog_manager.publish_source_directory(
+                            pkg_path, channel=ch
+                        )
+                    else:
+                        ver_entry = st.catalog_manager.publish_package(pkg_path, channel=ch)
                 else:
                     raise ValueError(
-                        "Provide 'packagePath', 'packageBase64', or binary upload body"
+                        "Provide 'packagePath', 'gitUrl', 'packageBase64', or binary upload body"
                     )
 
             # Find published catalog entry
@@ -839,6 +902,28 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     "bundleSha256": ver_entry.bundle_sha256,
                     "tags": list(published_app.tags),
                 },
+            )
+            return
+
+        if (
+            method == "DELETE"
+            and path.startswith("/api/v1/catalog/apps/")
+            and "/" not in path[len("/api/v1/catalog/apps/") :]
+        ):
+            app_id = validate_identifier(path[len("/api/v1/catalog/apps/") :], "appId")
+            removed = st.catalog_manager.delete_app(app_id)
+            self._send_json(200, {"appId": app_id, "removed": removed})
+            return
+
+        if method == "POST" and path == "/api/v1/catalog/build-site":
+            body = self._read_json()
+            title = str(
+                body.get("title") or st.catalog_manager.manifest.catalog_name or "AuraSprout Catalog"
+            )
+            html_path = st.catalog_manager.build_static_site(title=title)
+            self._send_json(
+                200,
+                {"htmlPath": str(html_path), "catalogDir": str(st.catalog_manager.catalog_dir)},
             )
             return
 
@@ -975,6 +1060,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     caps = {
                         "hasPip": str(env.capabilities.has_pip),
                         "hasVenv": str(env.capabilities.has_venv),
+                        "hasTkinter": str(env.capabilities.has_tkinter),
                         "score": str(env.capabilities.composite_score),
                         "architecture": env.capabilities.architecture,
                     }
@@ -1003,7 +1089,138 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"runtimes": runtimes})
             return
 
+        if method == "POST" and path == "/api/v1/runtimes/mvenvs":
+            body = self._read_json()
+            name = validate_identifier(str(body.get("name") or ""), "name")
+            raw_pkgs = body.get("packages")
+            if isinstance(raw_pkgs, str):
+                pkgs = [p.strip() for p in raw_pkgs.replace(",", " ").split() if p.strip()]
+            elif isinstance(raw_pkgs, list):
+                pkgs = [str(p).strip() for p in raw_pkgs if str(p).strip()]
+            else:
+                pkgs = None
+            req = MvenvCreateRequest(
+                name=name,
+                base_python=str(body["basePython"]).strip() if body.get("basePython") else None,
+                packages=pkgs,
+                sovereign=bool(body.get("sovereign", True)),
+                force=bool(body.get("force", False)),
+                python_spec=str(body["pythonSpec"]).strip() if body.get("pythonSpec") else None,
+                adapter=str(body.get("adapter") or "all").strip(),
+            )
+            rec = st.mvenv_manager.create_venv(req)
+            self._send_json(
+                200,
+                {
+                    "name": rec.name,
+                    "pythonExecutable": rec.python_path,
+                    "version": rec.python_version,
+                    "isMvenv": True,
+                    "sovereign": rec.is_sovereign,
+                },
+            )
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/mvenvs/prune":
+            body = self._read_json()
+            hours = float(body.get("hours", 24.0))
+            pruned = st.mvenv_manager.prune_stale(hours=hours)
+            self._send_json(200, {"pruned": pruned, "count": len(pruned)})
+            return
+
+        if (
+            method == "GET"
+            and path.startswith("/api/v1/runtimes/mvenvs/")
+            and path.endswith("/packages")
+        ):
+            mvenv_name = validate_identifier(
+                path[len("/api/v1/runtimes/mvenvs/") : -len("/packages")], "name"
+            )
+            match = next((r for r in st.mvenv_manager.list_venvs() if r.name == mvenv_name), None)
+            if match is None:
+                raise KeyError(f"MVenv {mvenv_name!r} not found")
+            self._send_json(
+                200,
+                {
+                    "name": match.name,
+                    "pythonExecutable": match.python_path,
+                    "version": match.python_version,
+                    "sovereign": match.is_sovereign,
+                    "packages": list(match.packages),
+                },
+            )
+            return
+
+        if method == "DELETE" and path.startswith("/api/v1/runtimes/mvenvs/"):
+            mvenv_name = validate_identifier(path[len("/api/v1/runtimes/mvenvs/") :], "name")
+            removed = st.mvenv_manager.delete_venv(mvenv_name)
+            self._send_json(200, {"name": mvenv_name, "deleted": removed})
+            return
+
         self._send_json(404, {"error": "NotFound", "detail": f"Unknown route {method} {path}"})
+
+
+class _InProcessRequestAdapter:
+    """In-memory adapter to invoke `_ManagementRequestHandler._route_authenticated` without TCP."""
+
+    def __init__(
+        self,
+        ui_state: ManagementServerState,
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.ui_state = ui_state
+        self.headers: Dict[str, str] = {"Content-Type": "application/json"}
+        self._body = body if body is not None else {}
+        self.status: int = 200
+        self.payload: Dict[str, Any] = {}
+
+    def _read_json(self) -> Dict[str, Any]:
+        return dict(self._body)
+
+    def _read_raw_body(self) -> bytes:
+        return json.dumps(self._body).encode("utf-8")
+
+    def _send_json(self, status: int, data: Dict[str, Any]) -> None:
+        self.status = int(status)
+        self.payload = data
+
+    def _send_bytes(
+        self, status: int, data: bytes, content_type: str, headers: Optional[Dict[str, str]] = None
+    ) -> None:
+        self.status = int(status)
+        self.payload = {"bytesLength": len(data), "contentType": content_type}
+
+
+def dispatch_api_json(
+    ui_state: ManagementServerState,
+    method: str,
+    raw_path: str,
+    body: Optional[Dict[str, Any]] = None,
+) -> tuple[int, Dict[str, Any]]:
+    """Execute an `/api/v1/...` route in-process without opening a TCP socket."""
+    parsed = urllib.parse.urlsplit(raw_path)
+    path = urllib.parse.unquote(parsed.path)
+    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    norm_method = (method or "GET").upper()
+
+    if norm_method == "GET" and path in ("/api/health", "/api/v1/health"):
+        return 200, {"status": "Healthy", "version": __version__, "nodeId": ui_state.node_id}
+
+    adapter = _InProcessRequestAdapter(ui_state=ui_state, body=body)
+    try:
+        _ManagementRequestHandler._route_authenticated(adapter, norm_method, path, query)  # type: ignore[arg-type]
+    except KeyError as exc:
+        return 404, {"error": "NotFound", "detail": str(exc)}
+    except FileNotFoundError as exc:
+        return 404, {"error": "NotFound", "detail": str(exc)}
+    except PermissionError as exc:
+        return 409, {"error": "Conflict", "detail": str(exc)}
+    except ValueError as exc:
+        return 400, {"error": "BadRequest", "detail": str(exc)}
+    except Exception as exc:
+        _LOG.exception("Unhandled in-process Management UI error on %s %s", norm_method, path)
+        return 500, {"error": "InternalError", "detail": str(exc)}
+    return adapter.status, adapter.payload
 
 
 class SproutManagementServer:

@@ -2,43 +2,118 @@
   "use strict";
 
   var csrfToken = "";
+  var bridgeReady = false;
+  var activePage = "apps";
+  var activeAppSubtab = "overview";
+  var activeRuntimeTab = "mvenvs";
+  var activeCatalogTab = "browse";
+  var selectedAppId = "";
+  var selectedCatalogAppId = "";
+  var activeLogProcessId = "";
+  var cachedApps = [];
+  var cachedAppDetails = {};
+  var cachedCatalogApps = [];
+  var cachedProcesses = [];
+  var cachedMasRows = [];
+  var cachedRuntimes = [];
+
   try {
     csrfToken = window.sessionStorage.getItem("aurasprout_csrf") || "";
   } catch (_) {}
 
-  function setStatus(text, ok) {
-    var el = document.getElementById("auth-status");
-    if (!el) return;
-    el.textContent = text;
-    el.style.color = ok ? "#34d399" : "#fbbf24";
+  function hasPywebview() {
+    return Boolean(
+      window.pywebview &&
+      window.pywebview.api &&
+      typeof window.pywebview.api.request === "function"
+    );
+  }
+
+  function waitForBridge() {
+    if (hasPywebview()) return Promise.resolve(true);
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      return Promise.resolve(false);
+    }
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish(val) {
+        if (done) return;
+        done = true;
+        resolve(val);
+      }
+      window.addEventListener("pywebviewready", function () { finish(true); }, { once: true });
+      window.setTimeout(function () { finish(hasPywebview()); }, 600);
+    });
+  }
+
+  function setConnStatus(text, ok) {
+    var pill = document.getElementById("conn-pill");
+    var label = document.getElementById("auth-status");
+    if (label) label.textContent = text;
+    if (pill) pill.classList.toggle("ok", Boolean(ok));
+  }
+
+  function showToast(message, isError) {
+    var container = document.getElementById("toast-container");
+    if (!container) return;
+    var el = document.createElement("div");
+    el.className = "toast" + (isError ? " err" : "");
+    var msgSpan = document.createElement("span");
+    msgSpan.textContent = message;
+    var closeBtn = document.createElement("button");
+    closeBtn.className = "ghost btn-xs";
+    closeBtn.type = "button";
+    closeBtn.textContent = "×";
+    closeBtn.style.height = "20px";
+    closeBtn.style.padding = "0 6px";
+    closeBtn.addEventListener("click", function () { el.remove(); });
+    el.appendChild(msgSpan);
+    el.appendChild(closeBtn);
+    container.appendChild(el);
+    window.setTimeout(function () {
+      if (el.parentNode) el.remove();
+    }, isError ? 6000 : 3500);
   }
 
   async function runAction(fn) {
     try {
       await fn();
     } catch (err) {
-      setStatus("Action failed: " + (err && err.message ? err.message : String(err)), false);
+      showToast(err && err.message ? err.message : String(err), true);
     }
   }
 
   async function exchangeTokenIfPresent() {
+    if (await waitForBridge()) {
+      bridgeReady = true;
+      ["btn-browse-file", "btn-browse-dir", "btn-pub-browse-file", "btn-pub-browse-dir"].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.style.display = "inline-flex";
+      });
+      setConnStatus("Desktop Bridge (No TCP)", true);
+      return true;
+    }
     var hash = window.location.hash || "";
     var rawToken = hash.startsWith("#") ? hash.slice(1) : hash;
     if (!rawToken) {
       if (csrfToken) {
         try {
           await apiFetch("/api/v1/apps");
-          setStatus("Authenticated (Loopback)", true);
+          setConnStatus("Loopback HTTP", true);
           return true;
         } catch (_) {
           csrfToken = "";
         }
       }
-      setStatus("Missing URL #token fragment", false);
+      setConnStatus("Missing Token", false);
       return false;
     }
     try {
-      window.history.replaceState(null, document.title, window.location.pathname + window.location.search);
+      window.history.replaceState(
+        null,
+        document.title,
+        window.location.pathname + window.location.search
+      );
     } catch (_) {}
 
     var resp = await fetch("/api/v1/auth/session", {
@@ -48,7 +123,7 @@
       body: JSON.stringify({ token: rawToken })
     });
     if (!resp.ok) {
-      setStatus("Session authentication failed", false);
+      setConnStatus("Auth Failed", false);
       return false;
     }
     var data = await resp.json();
@@ -56,12 +131,33 @@
     try {
       if (csrfToken) window.sessionStorage.setItem("aurasprout_csrf", csrfToken);
     } catch (_) {}
-    setStatus("Authenticated (Loopback)", true);
+    setConnStatus("Loopback HTTP", true);
     return true;
   }
 
   async function apiFetch(path, options) {
     var opts = Object.assign({ credentials: "same-origin" }, options || {});
+    if (hasPywebview()) {
+      var method = (opts.method || "GET").toUpperCase();
+      var bodyObj = null;
+      if (opts.body) {
+        try {
+          bodyObj = typeof opts.body === "string" ? JSON.parse(opts.body) : opts.body;
+        } catch (_) {
+          bodyObj = null;
+        }
+      }
+      var res = await window.pywebview.api.request(method, path, bodyObj);
+      var status = res && typeof res.status === "number" ? res.status : 500;
+      var payload = (res && res.data) || {};
+      if (status < 200 || status >= 300) {
+        var detail = payload && (payload.detail || payload.error)
+          ? (": " + (payload.detail || payload.error))
+          : "";
+        throw new Error("HTTP " + status + " on " + path + detail);
+      }
+      return payload;
+    }
     opts.headers = Object.assign({}, opts.headers || {}, {
       "X-CSRF-Token": csrfToken
     });
@@ -70,7 +166,9 @@
       var detail = "";
       try {
         var errJson = await resp.json();
-        detail = errJson && (errJson.detail || errJson.error) ? (": " + (errJson.detail || errJson.error)) : "";
+        detail = errJson && (errJson.detail || errJson.error)
+          ? (": " + (errJson.detail || errJson.error))
+          : "";
       } catch (_) {}
       throw new Error("HTTP " + resp.status + " on " + path + detail);
     }
@@ -85,12 +183,13 @@
       .replace(/"/g, "&quot;");
   }
 
-  function formatStateBadge(state) {
-    var s = String(state || "Unknown");
-    var cls = "badge-stopped";
-    if (s === "Running" || s === "Active") cls = "badge-running";
-    else if (s === "Crashed" || s === "ConflictPending") cls = "badge-crashed";
-    return "<span class='badge " + cls + "'>" + escapeHtml(s) + "</span>";
+  function formatStatePill(state) {
+    var s = String(state || "Stopped");
+    var cls = "state-stopped";
+    if (s === "Running" || s === "Active") cls = "state-running";
+    else if (s === "Crashed" || s === "ConflictPending") cls = "state-crashed";
+    return "<span class='state-pill " + cls + "'><span class='state-dot'></span>" +
+      escapeHtml(s) + "</span>";
   }
 
   function formatDuration(sec) {
@@ -103,8 +202,28 @@
     return h + "h " + (m % 60) + "m";
   }
 
-  var selectedAppId = "";
-  var activeLogProcessId = "";
+  function formatBytes(n) {
+    if (n == null || Number.isNaN(Number(n))) return "-";
+    var num = Number(n);
+    if (num < 1024) return num + " B";
+    if (num < 1024 * 1024) return (num / 1024).toFixed(1) + " KB";
+    return (num / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function setText(id, val) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = String(val);
+  }
+
+  function switchPage(pageName) {
+    activePage = pageName;
+    document.querySelectorAll(".nav-btn").forEach(function (btn) {
+      btn.classList.toggle("active", btn.dataset.page === pageName);
+    });
+    document.querySelectorAll(".page").forEach(function (sec) {
+      sec.classList.toggle("active", sec.id === ("page-" + pageName));
+    });
+  }
 
   async function refreshAll() {
     await Promise.all([
@@ -114,6 +233,9 @@
       loadRuntimes(),
       loadProcesses()
     ]);
+    await loadAllMasServices();
+    renderAppsList();
+    renderCatalogList();
     if (selectedAppId) {
       await loadAppDetails(selectedAppId);
     }
@@ -131,13 +253,19 @@
     activeLogProcessId = processId;
     panel.style.display = "block";
     try {
-      var data = await apiFetch("/api/v1/processes/" + encodeURIComponent(processId) + "/logs?tail=250");
+      var data = await apiFetch(
+        "/api/v1/processes/" + encodeURIComponent(processId) + "/logs?tail=250"
+      );
       if (titleEl) {
-        titleEl.textContent = "Logs: " + (data.appId || "") + " / " + (data.masId || processId) +
+        titleEl.textContent = "Logs · " + (data.appId || "") + " / " + (data.masId || processId) +
           " (PID " + (data.pid != null ? data.pid : "-") + " · " + (data.state || "") + ")";
       }
-      outEl.textContent = (data.stdout && data.stdout.length) ? data.stdout.join("\n") : "(no stdout captured)";
-      errEl.textContent = (data.stderr && data.stderr.length) ? data.stderr.join("\n") : "(no stderr captured)";
+      outEl.textContent = (data.stdout && data.stdout.length)
+        ? data.stdout.join("\n")
+        : "(no stdout captured)";
+      errEl.textContent = (data.stderr && data.stderr.length)
+        ? data.stderr.join("\n")
+        : "(no stderr captured)";
     } catch (err) {
       if (titleEl) titleEl.textContent = "Logs unavailable for " + processId;
       outEl.textContent = err.message || String(err);
@@ -145,38 +273,65 @@
     }
   }
 
-  async function loadProcesses() {
+  function renderProcessesTable() {
     var box = document.getElementById("processes-list");
     if (!box) return;
-    var data = await apiFetch("/api/v1/processes");
-    var procs = data.processes || [];
-    if (!procs.length) {
-      box.textContent = "No managed processes recorded yet.";
+    var kindEl = document.getElementById("proc-filter-kind");
+    var stateEl = document.getElementById("proc-filter-state");
+    var qEl = document.getElementById("proc-filter-query");
+    var kindFilter = kindEl ? kindEl.value : "";
+    var stateFilter = stateEl ? stateEl.value : "";
+    var qFilter = qEl ? qEl.value.trim().toLowerCase() : "";
+
+    var filtered = cachedProcesses.filter(function (p) {
+      if (kindFilter && p.kind !== kindFilter) return false;
+      if (stateFilter === "Running" && p.state !== "Running") return false;
+      if (stateFilter === "Stopped" && p.state === "Running") return false;
+      if (qFilter) {
+        var hay = [p.appId, p.masId, p.entryPoint, p.pid].join(" ").toLowerCase();
+        if (hay.indexOf(qFilter) === -1) return false;
+      }
+      return true;
+    });
+
+    if (!filtered.length) {
+      box.innerHTML = "<div class='empty-state'>" +
+        (cachedProcesses.length ? "No processes match the current filters." : "No managed processes recorded yet.") +
+        "</div>";
       return;
     }
-    var html = "<table><tr><th>Kind</th><th>App</th><th>Target</th><th>PID</th><th>Port</th><th>State</th><th>Uptime / Exit</th><th>RSS</th><th>Actions</th></tr>";
-    procs.forEach(function (p) {
+
+    var html = "<div class='table-wrap'><table><thead><tr>" +
+      "<th>Kind</th><th>Application</th><th>Target</th><th class='num'>PID</th>" +
+      "<th class='num'>Port</th><th>State</th><th class='num'>Uptime / Exit</th>" +
+      "<th class='num'>RSS</th><th class='actions-head'>Actions</th></tr></thead><tbody>";
+    filtered.forEach(function (p) {
       var target = p.kind === "entrypoint" ? (p.entryPoint || p.masId) : p.masId;
       var timing = p.state === "Running"
         ? formatDuration(p.uptimeSeconds)
         : (p.exitCode != null ? ("exit " + p.exitCode) : "-");
       var rss = p.rssMb != null ? (Number(p.rssMb).toFixed(1) + " MB") : "-";
       var isRunning = p.state === "Running";
-      var actions = "<button class='secondary' data-proc-logs='" + escapeHtml(p.processId) + "'>Logs</button>";
+      var actions = "<div class='btn-row'>" +
+        "<button class='ghost btn-xs' data-proc-logs='" + escapeHtml(p.processId) + "'>Logs</button>";
       if (isRunning) {
-        actions += "<button class='warn' data-proc-stop='" + escapeHtml(p.processId) + "'>Stop</button>" +
-          "<button class='danger' data-proc-kill='" + escapeHtml(p.processId) + "'>Kill Tree</button>";
+        actions += "<button class='warn btn-xs' data-proc-stop='" + escapeHtml(p.processId) + "'>Stop</button>" +
+          "<button class='danger btn-xs' data-proc-kill='" + escapeHtml(p.processId) + "'>Kill</button>";
       } else {
-        actions += "<button data-proc-restart='" + escapeHtml(p.processId) + "'>Restart</button>";
+        actions += "<button class='secondary btn-xs' data-proc-restart='" + escapeHtml(p.processId) + "'>Restart</button>";
       }
-      html += "<tr><td>" + escapeHtml(p.kind) + "</td><td><strong>" + escapeHtml(p.appId) +
-        "</strong></td><td><code>" + escapeHtml(target) + "</code></td><td>" +
-        escapeHtml(p.pid != null ? p.pid : "-") + "</td><td>" +
-        escapeHtml(p.port != null ? p.port : "-") + "</td><td>" +
-        formatStateBadge(p.state) + "</td><td>" + escapeHtml(timing) + "</td><td>" +
-        escapeHtml(rss) + "</td><td>" + actions + "</td></tr>";
+      actions += "</div>";
+      html += "<tr><td><span class='tag'>" + escapeHtml(p.kind) + "</span></td>" +
+        "<td><strong>" + escapeHtml(p.appId) + "</strong></td>" +
+        "<td><code class='inline'>" + escapeHtml(target) + "</code></td>" +
+        "<td class='num'>" + escapeHtml(p.pid != null ? p.pid : "-") + "</td>" +
+        "<td class='num'>" + escapeHtml(p.port != null ? p.port : "-") + "</td>" +
+        "<td>" + formatStatePill(p.state) + "</td>" +
+        "<td class='num'>" + escapeHtml(timing) + "</td>" +
+        "<td class='num'>" + escapeHtml(rss) + "</td>" +
+        "<td class='actions-cell'>" + actions + "</td></tr>";
     });
-    box.innerHTML = html + "</table>";
+    box.innerHTML = html + "</tbody></table></div>";
 
     box.querySelectorAll("[data-proc-logs]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -193,7 +348,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ force: false })
           });
-          setStatus("Stopped process " + btn.dataset.procStop, true);
+          showToast("Stopped process " + btn.dataset.procStop, false);
           await refreshAll();
         });
       });
@@ -206,7 +361,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ force: true })
           });
-          setStatus("Killed process tree " + btn.dataset.procKill, true);
+          showToast("Killed process tree " + btn.dataset.procKill, false);
           await refreshAll();
         });
       });
@@ -219,11 +374,247 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({})
           });
-          setStatus("Restarted process " + btn.dataset.procRestart, true);
+          showToast("Restarted process " + btn.dataset.procRestart, false);
           await refreshAll();
         });
       });
     });
+  }
+
+  async function loadProcesses() {
+    var data = await apiFetch("/api/v1/processes");
+    cachedProcesses = data.processes || [];
+
+    var runningCount = 0;
+    var stoppedCount = 0;
+    var totalRss = 0;
+    cachedProcesses.forEach(function (p) {
+      if (p.state === "Running") runningCount += 1;
+      else stoppedCount += 1;
+      if (p.rssMb != null) totalRss += Number(p.rssMb);
+    });
+    setText("nav-count-procs", runningCount);
+    setText("stat-procs-running", runningCount);
+    setText("stat-procs-stopped", stoppedCount);
+    setText("stat-procs-rss", totalRss.toFixed(1) + " MB");
+
+    renderProcessesTable();
+  }
+
+  function bindServiceButtons(container, defaultAppId) {
+    container.querySelectorAll("[data-svc-start]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          var appId = btn.dataset.appId || defaultAppId;
+          var res = await apiFetch(
+            "/api/v1/apps/" + encodeURIComponent(appId) + "/services/" +
+            encodeURIComponent(btn.dataset.svcStart) + "/start",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ allowLocalOverride: true })
+            }
+          );
+          showToast("Started " + btn.dataset.svcStart + " (PID " + (res.process ? res.process.pid : "-") + ")", false);
+          await refreshAll();
+        });
+      });
+    });
+    container.querySelectorAll("[data-svc-stop]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          var appId = btn.dataset.appId || defaultAppId;
+          await apiFetch(
+            "/api/v1/apps/" + encodeURIComponent(appId) + "/services/" +
+            encodeURIComponent(btn.dataset.svcStop) + "/stop",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ force: false })
+            }
+          );
+          showToast("Stopped " + btn.dataset.svcStop, false);
+          await refreshAll();
+        });
+      });
+    });
+    container.querySelectorAll("[data-svc-kill]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          var appId = btn.dataset.appId || defaultAppId;
+          await apiFetch(
+            "/api/v1/apps/" + encodeURIComponent(appId) + "/services/" +
+            encodeURIComponent(btn.dataset.svcKill) + "/stop",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ force: true })
+            }
+          );
+          showToast("Killed " + btn.dataset.svcKill, false);
+          await refreshAll();
+        });
+      });
+    });
+    container.querySelectorAll("[data-svc-restart]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          var appId = btn.dataset.appId || defaultAppId;
+          await apiFetch(
+            "/api/v1/apps/" + encodeURIComponent(appId) + "/services/" +
+            encodeURIComponent(btn.dataset.svcRestart) + "/restart",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ allowLocalOverride: true })
+            }
+          );
+          showToast("Restarted " + btn.dataset.svcRestart, false);
+          await refreshAll();
+        });
+      });
+    });
+    container.querySelectorAll("[data-svc-logs]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          switchPage("processes");
+          await loadProcessLogs(btn.dataset.svcLogs);
+        });
+      });
+    });
+    container.querySelectorAll("[data-jump-app]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          selectedAppId = btn.dataset.jumpApp;
+          activeAppSubtab = "services";
+          switchPage("apps");
+          renderAppsList();
+          await loadAppDetails(selectedAppId);
+        });
+      });
+    });
+  }
+
+  function updateMasLaunchDatalist() {
+    var appSel = document.getElementById("mas-launch-app");
+    var dl = document.getElementById("mas-launch-id-list");
+    if (!appSel || !dl) return;
+    var details = cachedAppDetails[appSel.value];
+    var svcs = (details && details.services) || [];
+    dl.innerHTML = svcs.map(function (s) {
+      return "<option value='" + escapeHtml(s.masId) + "'>";
+    }).join("");
+  }
+
+  function renderMasServicesTable() {
+    var box = document.getElementById("mas-services-list");
+    if (!box) return;
+    var appFilterEl = document.getElementById("mas-filter-app");
+    var qEl = document.getElementById("mas-filter-query");
+    var runEl = document.getElementById("mas-filter-running");
+    var appFilter = appFilterEl ? appFilterEl.value : "";
+    var qFilter = qEl ? qEl.value.trim().toLowerCase() : "";
+    var runningOnly = Boolean(runEl && runEl.checked);
+
+    var filtered = cachedMasRows.filter(function (item) {
+      var s = item.svc;
+      var liveState = s.liveState || s.state || "Stopped";
+      var isRunning = Boolean(s.running || liveState === "Running");
+      if (appFilter && item.appId !== appFilter) return false;
+      if (runningOnly && !isRunning) return false;
+      if (qFilter) {
+        var hay = [item.appId, item.appName, s.masId, s.mode].join(" ").toLowerCase();
+        if (hay.indexOf(qFilter) === -1) return false;
+      }
+      return true;
+    });
+
+    if (!filtered.length) {
+      box.innerHTML = "<div class='empty-state'>" +
+        (cachedMasRows.length ? "No MAS services match the current filter." : "No MAS services declared across installed applications.") +
+        "</div>";
+      return;
+    }
+
+    var html = "<div class='table-wrap'><table><thead><tr>" +
+      "<th>Application</th><th>MAS ID</th><th>Mode</th><th>Runtime</th>" +
+      "<th>State</th><th class='num'>PID</th><th class='actions-head'>Actions</th></tr></thead><tbody>";
+    filtered.forEach(function (item) {
+      var s = item.svc;
+      var liveState = s.liveState || s.state || "Stopped";
+      var isRunning = Boolean(s.running || liveState === "Running");
+      var btns = "<div class='btn-row'>";
+      if (isRunning) {
+        btns += "<button class='warn btn-xs' data-app-id='" + escapeHtml(item.appId) + "' data-svc-stop='" + escapeHtml(s.masId) + "'>Stop</button>" +
+          "<button class='danger btn-xs' data-app-id='" + escapeHtml(item.appId) + "' data-svc-kill='" + escapeHtml(s.masId) + "'>Kill</button>" +
+          "<button class='secondary btn-xs' data-app-id='" + escapeHtml(item.appId) + "' data-svc-restart='" + escapeHtml(s.masId) + "'>Restart</button>";
+      } else {
+        btns += "<button class='ok btn-xs' data-app-id='" + escapeHtml(item.appId) + "' data-svc-start='" + escapeHtml(s.masId) + "'>Start</button>";
+      }
+      if (s.processId) {
+        btns += "<button class='ghost btn-xs' data-svc-logs='" + escapeHtml(s.processId) + "'>Logs</button>";
+      }
+      btns += "<button class='ghost btn-xs' data-jump-app='" + escapeHtml(item.appId) + "'>App</button>";
+      btns += "</div>";
+      html += "<tr><td><strong>" + escapeHtml(item.appName) + "</strong></td>" +
+        "<td><code class='inline'>" + escapeHtml(s.masId) + "</code></td>" +
+        "<td>" + escapeHtml(s.mode) + "</td>" +
+        "<td>" + escapeHtml(s.runtime) + "</td>" +
+        "<td>" + formatStatePill(liveState) + "</td>" +
+        "<td class='num'>" + escapeHtml(s.pid != null ? s.pid : "-") + "</td>" +
+        "<td class='actions-cell'>" + btns + "</td></tr>";
+    });
+    box.innerHTML = html + "</tbody></table></div>";
+    bindServiceButtons(box, "");
+  }
+
+  async function loadAllMasServices() {
+    var selectEl = document.getElementById("mas-launch-app");
+    var filterAppEl = document.getElementById("mas-filter-app");
+    if (selectEl) {
+      var prevVal = selectEl.value;
+      var optsHtml = "<option value=''>Select application...</option>";
+      cachedApps.forEach(function (a) {
+        optsHtml += "<option value='" + escapeHtml(a.appId) + "'>" + escapeHtml(a.name) + " (" + escapeHtml(a.appId) + ")</option>";
+      });
+      selectEl.innerHTML = optsHtml;
+      if (prevVal) selectEl.value = prevVal;
+    }
+    if (filterAppEl) {
+      var prevFilter = filterAppEl.value;
+      var fHtml = "<option value=''>All applications</option>";
+      cachedApps.forEach(function (a) {
+        fHtml += "<option value='" + escapeHtml(a.appId) + "'>" + escapeHtml(a.name) + "</option>";
+      });
+      filterAppEl.innerHTML = fHtml;
+      if (prevFilter) filterAppEl.value = prevFilter;
+    }
+
+    if (!cachedApps.length) {
+      cachedMasRows = [];
+      setText("nav-count-mas", 0);
+      renderMasServicesTable();
+      return;
+    }
+    var detailsList = await Promise.all(
+      cachedApps.map(function (a) {
+        return apiFetch("/api/v1/apps/" + encodeURIComponent(a.appId)).catch(function () { return null; });
+      })
+    );
+    cachedAppDetails = {};
+    var rows = [];
+    detailsList.forEach(function (d) {
+      if (!d) return;
+      cachedAppDetails[d.appId] = d;
+      if (!d.services) return;
+      d.services.forEach(function (s) {
+        rows.push({ appId: d.appId, appName: d.name, svc: s });
+      });
+    });
+    cachedMasRows = rows;
+    updateMasLaunchDatalist();
+    setText("nav-count-mas", rows.length);
+    renderMasServicesTable();
   }
 
   async function loadAppDetails(appId) {
@@ -232,58 +623,179 @@
     selectedAppId = appId;
     try {
       var d = await apiFetch("/api/v1/apps/" + encodeURIComponent(appId));
+      cachedAppDetails[appId] = d;
       var eps = d.guiEntryPoints || [];
       var svcs = d.services || [];
-      var html = "<div style='margin-bottom:0.75rem;'>" +
-        "<strong>" + escapeHtml(d.name) + "</strong> (<code>" + escapeHtml(d.appId) + "</code> v" + escapeHtml(d.version) +
-        " &middot; channel: " + escapeHtml(d.channel) + " &middot; port: " + escapeHtml(d.port) + ")<br/>" +
-        "<span class='muted'>" + escapeHtml(d.description || "No description.") + "</span><br/>" +
-        "<span class='muted'>Install Path: <code>" + escapeHtml(d.installPath) + "</code> &middot; MVenv: <code>" +
-        escapeHtml(d.mvenvName || "-") + "</code></span></div>";
+      var hasPrev = Array.isArray(d.previousVersions) && d.previousVersions.length > 0;
+      var catEntry = cachedCatalogApps.find(function (c) { return c.appId === d.appId; });
+      var canUpdate = catEntry && catEntry.latestVersion && catEntry.latestVersion !== d.version;
 
-      html += "<div class='toolbar-inline'>" +
-        "<h3 style='font-size:0.95rem;margin:0;'>GUI Entry Points (" + eps.length + ")</h3>" +
-        "<label>Port <input id='ep-port-input' type='number' value='" + escapeHtml(d.port || 8000) + "' style='width:88px;' /></label>" +
-        "<label>Extra Args <input id='ep-args-input' type='text' placeholder='--reload' style='width:180px;' /></label>" +
+      var html = "<div class='inspector-head'>" +
+        "<div style='min-width:0;flex:1;'>" +
+        "<div class='inspector-title-row'>" +
+        "<span class='inspector-name'>" + escapeHtml(d.name) + "</span>" +
+        "<span class='tag tag-accent'>v" + escapeHtml(d.version) + "</span>" +
+        "<span class='tag'>" + escapeHtml(d.channel || "stable") + "</span>" +
+        "</div>" +
+        "<p class='inspector-desc'>" + escapeHtml(d.description || "No description provided.") + "</p>" +
+        "</div>" +
+        "<div class='btn-row'>" +
+        "<button id='btn-app-launch' class='btn-xs'>Launch</button>" +
+        (canUpdate ? "<button id='btn-app-update' class='ok btn-xs'>Update to v" + escapeHtml(catEntry.latestVersion) + "</button>" : "") +
+        (hasPrev ? "<button id='btn-app-rollback' class='secondary btn-xs'>Rollback</button>" : "") +
+        "<button id='btn-app-open-dir' class='ghost btn-xs'>Open Folder</button>" +
+        "<button id='btn-app-uninstall' class='danger btn-xs'>Uninstall</button>" +
+        "</div>" +
         "</div>";
-      if (eps.length) {
-        html += "<table><tr><th>Name</th><th>Context</th><th>Command</th><th>Description</th><th>Launch</th></tr>";
-        eps.forEach(function (ep) {
-          html += "<tr><td><strong>" + escapeHtml(ep.name) + "</strong></td><td>" +
-            escapeHtml(ep.context) + "</td><td><code>" + escapeHtml(ep.entryCommand) + "</code></td><td>" +
-            escapeHtml(ep.description || "") + "</td><td><button data-launch-ep='" + escapeHtml(ep.name) +
-            "'>Launch</button></td></tr>";
-        });
-        html += "</table>";
+
+      html += "<div class='meta-grid'>" +
+        "<div><div class='meta-label'>App ID</div><div class='meta-val'>" + escapeHtml(d.appId) + "</div></div>" +
+        "<div><div class='meta-label'>Sovereign MVenv</div><div class='meta-val' title='" + escapeHtml(d.mvenvName || "-") + "'>" + escapeHtml(d.mvenvName || "-") + "</div></div>" +
+        "<div><div class='meta-label'>Install Path</div><div class='meta-val' title='" + escapeHtml(d.installPath) + "'>" + escapeHtml(d.installPath) + "</div></div>" +
+        "</div>";
+
+      html += "<div class='segmented'>" +
+        "<button type='button' class='seg-btn " + (activeAppSubtab === "overview" ? "active" : "") + "' data-subtab='overview'>GUI Entry Points (" + eps.length + ")</button>" +
+        "<button type='button' class='seg-btn " + (activeAppSubtab === "services" ? "active" : "") + "' data-subtab='services'>MAS Services (" + svcs.length + ")</button>" +
+        "</div>";
+
+      if (activeAppSubtab === "overview") {
+        html += "<div class='toolbar' style='margin-bottom:10px;'>" +
+          "<label class='check-label'>Port <input id='ep-port-input' type='number' value='" + escapeHtml(d.port || 8000) + "' style='width:86px;margin-left:4px;' /></label>" +
+          "<input id='ep-args-input' class='grow' type='text' placeholder='Optional extra CLI arguments (e.g. --reload)' />" +
+          "</div>";
+        if (eps.length) {
+          html += "<div class='table-wrap'><table><thead><tr>" +
+            "<th>Entry Point</th><th>Context</th><th>Command</th><th class='actions-head'>Action</th></tr></thead><tbody>";
+          eps.forEach(function (ep) {
+            html += "<tr><td><strong>" + escapeHtml(ep.name) + "</strong>" +
+              (ep.description ? "<div class='muted'>" + escapeHtml(ep.description) + "</div>" : "") +
+              "</td><td><span class='tag'>" + escapeHtml(ep.context) + "</span></td>" +
+              "<td><span class='mono-trunc' title='" + escapeHtml(ep.entryCommand) + "'>" + escapeHtml(ep.entryCommand) + "</span></td>" +
+              "<td class='actions-cell'><button class='btn-xs' data-launch-ep='" + escapeHtml(ep.name) + "'>Launch</button></td></tr>";
+          });
+          html += "</tbody></table></div>";
+        } else {
+          html += "<div class='empty-state'>No GUI entry points declared for this application.</div>";
+        }
       } else {
-        html += "<div class='muted'>No GUI entry points declared.</div>";
+        if (svcs.length) {
+          html += "<div class='table-wrap'><table><thead><tr>" +
+            "<th>MAS ID</th><th>Mode</th><th>State</th><th class='num'>PID</th><th class='actions-head'>Actions</th></tr></thead><tbody>";
+          svcs.forEach(function (s) {
+            var liveState = s.liveState || s.state || "Stopped";
+            var isRunning = Boolean(s.running || liveState === "Running");
+            var btns = "<div class='btn-row'>";
+            if (isRunning) {
+              btns += "<button class='warn btn-xs' data-svc-stop='" + escapeHtml(s.masId) + "'>Stop</button>" +
+                "<button class='danger btn-xs' data-svc-kill='" + escapeHtml(s.masId) + "'>Kill</button>" +
+                "<button class='secondary btn-xs' data-svc-restart='" + escapeHtml(s.masId) + "'>Restart</button>";
+            } else {
+              btns += "<button class='ok btn-xs' data-svc-start='" + escapeHtml(s.masId) + "'>Start</button>";
+            }
+            if (s.processId) {
+              btns += "<button class='ghost btn-xs' data-svc-logs='" + escapeHtml(s.processId) + "'>Logs</button>";
+            }
+            btns += "</div>";
+            html += "<tr><td><code class='inline'>" + escapeHtml(s.masId) + "</code></td>" +
+              "<td>" + escapeHtml(s.mode) + "</td>" +
+              "<td>" + formatStatePill(liveState) + "</td>" +
+              "<td class='num'>" + escapeHtml(s.pid != null ? s.pid : "-") + "</td>" +
+              "<td class='actions-cell'>" + btns + "</td></tr>";
+          });
+          html += "</tbody></table></div>";
+        } else {
+          html += "<div class='empty-state'>No MAS services declared for this application.</div>";
+        }
       }
 
-      if (svcs.length) {
-        html += "<h3 style='font-size:0.95rem;margin:0.85rem 0 0.4rem 0;'>MAS Services (" + svcs.length + ")</h3>";
-        html += "<table><tr><th>MAS ID</th><th>Declared Mode</th><th>Runtime</th><th>Live State</th><th>PID</th><th>Actions</th></tr>";
-        svcs.forEach(function (s) {
-          var liveState = s.liveState || s.state || "Stopped";
-          var isRunning = Boolean(s.running || liveState === "Running");
-          var btns = "";
-          if (isRunning) {
-            btns += "<button class='warn' data-svc-stop='" + escapeHtml(s.masId) + "'>Stop</button>" +
-              "<button class='danger' data-svc-kill='" + escapeHtml(s.masId) + "'>Kill</button>" +
-              "<button class='secondary' data-svc-restart='" + escapeHtml(s.masId) + "'>Restart</button>";
-          } else {
-            btns += "<button class='ok' data-svc-start='" + escapeHtml(s.masId) + "' data-local='true'>Start</button>";
-          }
-          if (s.processId) {
-            btns += "<button class='secondary' data-svc-logs='" + escapeHtml(s.processId) + "'>Logs</button>";
-          }
-          html += "<tr><td><code>" + escapeHtml(s.masId) + "</code></td><td>" + escapeHtml(s.mode) +
-            "</td><td>" + escapeHtml(s.runtime) +
-            "</td><td>" + formatStateBadge(liveState) + "</td><td>" +
-            escapeHtml(s.pid != null ? s.pid : "-") + "</td><td>" + btns + "</td></tr>";
-        });
-        html += "</table>";
-      }
+      box.classList.remove("empty-state");
       box.innerHTML = html;
+
+      var launchBtn = document.getElementById("btn-app-launch");
+      if (launchBtn) {
+        launchBtn.addEventListener("click", function () {
+          runAction(async function () {
+            var res = await apiFetch("/api/v1/apps/" + encodeURIComponent(d.appId) + "/launch", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({})
+            });
+            showToast("Launched " + d.appId + (res.pid ? (" (PID " + res.pid + ")") : ""), false);
+            await refreshAll();
+          });
+        });
+      }
+      var updateBtn = document.getElementById("btn-app-update");
+      if (updateBtn && catEntry) {
+        updateBtn.addEventListener("click", function () {
+          runAction(async function () {
+            var rec = await apiFetch("/api/v1/apps/install", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                appId: d.appId,
+                version: catEntry.latestVersion,
+                source: catEntry.source
+              })
+            });
+            showToast("Updated " + rec.appId + " to v" + rec.version, false);
+            await refreshAll();
+          });
+        });
+      }
+      var rollbackBtn = document.getElementById("btn-app-rollback");
+      if (rollbackBtn) {
+        rollbackBtn.addEventListener("click", function () {
+          runAction(async function () {
+            var rec = await apiFetch("/api/v1/apps/" + encodeURIComponent(d.appId) + "/rollback", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({})
+            });
+            showToast("Rolled back " + rec.appId + " to v" + rec.version, false);
+            await refreshAll();
+          });
+        });
+      }
+      var openDirBtn = document.getElementById("btn-app-open-dir");
+      if (openDirBtn) {
+        openDirBtn.addEventListener("click", function () {
+          runAction(async function () {
+            if (hasPywebview() && typeof window.pywebview.api.open_path === "function") {
+              var ok = await window.pywebview.api.open_path(d.installPath);
+              if (!ok) showToast("Install folder not found: " + d.installPath, true);
+              return;
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(d.installPath);
+              showToast("Copied install path to clipboard", false);
+            } else {
+              showToast(d.installPath, false);
+            }
+          });
+        });
+      }
+      var uninstallBtn = document.getElementById("btn-app-uninstall");
+      if (uninstallBtn) {
+        uninstallBtn.addEventListener("click", function () {
+          runAction(async function () {
+            await apiFetch("/api/v1/apps/" + encodeURIComponent(d.appId), {
+              method: "DELETE"
+            });
+            if (selectedAppId === d.appId) selectedAppId = "";
+            showToast("Uninstalled " + d.appId, false);
+            await refreshAll();
+          });
+        });
+      }
+
+      box.querySelectorAll("[data-subtab]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          activeAppSubtab = btn.dataset.subtab;
+          loadAppDetails(appId);
+        });
+      });
       box.querySelectorAll("[data-launch-ep]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           runAction(async function () {
@@ -297,225 +809,742 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(payload)
             });
-            setStatus("Launched " + d.appId + " (" + btn.dataset.launchEp + ") PID " + res.pid, true);
+            showToast("Launched " + d.appId + " (" + btn.dataset.launchEp + ") PID " + res.pid, false);
             await refreshAll();
           });
         });
       });
-      box.querySelectorAll("[data-svc-start]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          runAction(async function () {
-            var pEl = document.getElementById("ep-port-input");
-            var payload = { allowLocalOverride: btn.dataset.local === "true" };
-            if (pEl && pEl.value.trim()) payload.port = Number(pEl.value.trim());
-            var res = await apiFetch(
-              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcStart) + "/start",
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload)
-              }
-            );
-            setStatus("Started service " + btn.dataset.svcStart + " (PID " + (res.process ? res.process.pid : "-") + ")", true);
-            await refreshAll();
-          });
-        });
-      });
-      box.querySelectorAll("[data-svc-stop]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          runAction(async function () {
-            await apiFetch(
-              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcStop) + "/stop",
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ force: false })
-              }
-            );
-            setStatus("Stopped service " + btn.dataset.svcStop, true);
-            await refreshAll();
-          });
-        });
-      });
-      box.querySelectorAll("[data-svc-kill]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          runAction(async function () {
-            await apiFetch(
-              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcKill) + "/stop",
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ force: true })
-              }
-            );
-            setStatus("Killed service " + btn.dataset.svcKill, true);
-            await refreshAll();
-          });
-        });
-      });
-      box.querySelectorAll("[data-svc-restart]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          runAction(async function () {
-            await apiFetch(
-              "/api/v1/apps/" + encodeURIComponent(d.appId) + "/services/" + encodeURIComponent(btn.dataset.svcRestart) + "/restart",
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ allowLocalOverride: true })
-              }
-            );
-            setStatus("Restarted service " + btn.dataset.svcRestart, true);
-            await refreshAll();
-          });
-        });
-      });
-      box.querySelectorAll("[data-svc-logs]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          runAction(async function () {
-            await loadProcessLogs(btn.dataset.svcLogs);
-          });
-        });
-      });
+      bindServiceButtons(box, d.appId);
     } catch (err) {
       box.textContent = "Could not load details for " + appId + ": " + err.message;
     }
   }
 
-  async function loadApps() {
+  function renderAppsList() {
     var box = document.getElementById("apps-list");
-    var data = await apiFetch("/api/v1/apps");
-    var apps = data.apps || [];
-    if (!apps.length) {
-      box.textContent = "No applications installed yet.";
+    if (!box) return;
+    var fEl = document.getElementById("apps-filter");
+    var q = fEl ? fEl.value.trim().toLowerCase() : "";
+    var list = cachedApps.filter(function (a) {
+      if (!q) return true;
+      return (a.name + " " + a.appId + " " + (a.mvenvName || "")).toLowerCase().indexOf(q) !== -1;
+    });
+
+    if (!list.length) {
+      box.innerHTML = "<div class='empty-state'>" +
+        (cachedApps.length ? "No matching applications." : "No applications installed yet.") +
+        "</div>";
       return;
     }
-    var html = "<table><tr><th>App</th><th>Version</th><th>MVenv</th><th>Actions</th></tr>";
-    apps.forEach(function (a) {
-      html += "<tr><td><strong>" + escapeHtml(a.name) + "</strong></td><td>" +
-        escapeHtml(a.version) + "</td><td>" + escapeHtml(a.mvenvName || "-") +
-        "</td><td><button data-details='" + escapeHtml(a.appId) + "'>Details</button>" +
-        "<button data-launch='" + escapeHtml(a.appId) + "'>Launch</button>" +
-        "<button class='danger' data-uninstall='" + escapeHtml(a.appId) + "'>Uninstall</button></td></tr>";
+    var html = "<div class='app-list-items'>";
+    list.forEach(function (a) {
+      var sel = a.appId === selectedAppId ? " selected" : "";
+      html += "<button type='button' class='app-list-item" + sel + "' data-select-app='" + escapeHtml(a.appId) + "'>" +
+        "<div class='app-item-top'>" +
+        "<span class='app-item-name' title='" + escapeHtml(a.name) + "'>" + escapeHtml(a.name) + "</span>" +
+        "<span class='app-item-ver'>v" + escapeHtml(a.version) + "</span>" +
+        "</div>" +
+        "<div class='app-item-sub'>" + escapeHtml(a.appId) + (a.mvenvName ? (" · " + escapeHtml(a.mvenvName)) : "") + "</div>" +
+        "</button>";
     });
-    box.innerHTML = html + "</table>";
-    box.querySelectorAll("[data-details]").forEach(function (btn) {
+    box.innerHTML = html + "</div>";
+    box.querySelectorAll("[data-select-app]").forEach(function (btn) {
       btn.addEventListener("click", async function () {
-        await loadAppDetails(btn.dataset.details);
+        selectedAppId = btn.dataset.selectApp;
+        renderAppsList();
+        await loadAppDetails(selectedAppId);
       });
     });
-    box.querySelectorAll("[data-launch]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        runAction(async function () {
-          await apiFetch("/api/v1/apps/" + encodeURIComponent(btn.dataset.launch) + "/launch", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({})
-          });
-          await refreshAll();
-        });
-      });
-    });
-    box.querySelectorAll("[data-uninstall]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        runAction(async function () {
-          await apiFetch("/api/v1/apps/" + encodeURIComponent(btn.dataset.uninstall), { method: "DELETE" });
-          if (selectedAppId === btn.dataset.uninstall) selectedAppId = "";
-          await refreshAll();
-        });
-      });
-    });
+  }
+
+  async function loadApps() {
+    var data = await apiFetch("/api/v1/apps");
+    cachedApps = data.apps || [];
+    setText("nav-count-apps", cachedApps.length);
+
+    if (!cachedApps.length) {
+      var detailsBox = document.getElementById("app-details");
+      if (detailsBox) {
+        detailsBox.className = "empty-state";
+        detailsBox.textContent = "Install an application from the Catalog or a local .apkg file to inspect it here.";
+      }
+      renderAppsList();
+      return;
+    }
+    var hasSelected = cachedApps.some(function (a) { return a.appId === selectedAppId; });
+    if (!hasSelected) {
+      selectedAppId = cachedApps[0].appId;
+    }
+    renderAppsList();
   }
 
   async function loadSources() {
     var box = document.getElementById("sources-list");
-    if (!box) return;
+    var srcSel = document.getElementById("catalog-source-filter");
     var data = await apiFetch("/api/v1/catalog/sources");
     var sources = data.sources || [];
+
+    if (srcSel) {
+      var prev = srcSel.value;
+      var sHtml = "<option value=''>All Sources (Merged)</option><option value='local'>Local Cell Catalog</option>";
+      sources.forEach(function (s) {
+        sHtml += "<option value='" + escapeHtml(s.url) + "'>" + escapeHtml(s.label || s.url) +
+          (s.isDefault ? " [default]" : "") + "</option>";
+      });
+      srcSel.innerHTML = sHtml;
+      if (prev) srcSel.value = prev;
+    }
+
+    if (!box) return;
     if (!sources.length) {
-      box.textContent = "No catalogs connected.";
+      box.innerHTML = "<div class='empty-state'>No external catalog sources attached (using local cell catalog).</div>";
       return;
     }
-    var html = "<table><tr><th>Label</th><th>Source</th><th>Action</th></tr>";
+    var html = "<div class='table-wrap'><table><thead><tr>" +
+      "<th>Label / Location</th><th>Branch</th><th>Status</th><th class='actions-head'>Actions</th></tr></thead><tbody>";
     sources.forEach(function (s) {
-      html += "<tr><td>" + escapeHtml(s.label || s.url) + (s.isDefault ? " <em>(default)</em>" : "") +
-        "</td><td><code>" + escapeHtml(s.url) + "</code></td><td><button class='danger' data-rm-src='" +
-        escapeHtml(s.url) + "'>Remove</button></td></tr>";
+      var btns = "<div class='btn-row'>";
+      if (!s.isDefault) {
+        btns += "<button class='secondary btn-xs' data-set-default-src='" + escapeHtml(s.url) +
+          "' data-src-label='" + escapeHtml(s.label || s.url) + "' data-src-branch='" +
+          escapeHtml(s.branch || "") + "'>Set Default</button>";
+      }
+      btns += "<button class='danger btn-xs' data-detach='" + escapeHtml(s.url) + "'>Remove</button></div>";
+      html += "<tr><td><strong>" + escapeHtml(s.label || s.url) + "</strong><div>" +
+        "<span class='mono-trunc mono-trunc-wide' title='" + escapeHtml(s.url) + "'>" + escapeHtml(s.url) + "</span></div></td>" +
+        "<td>" + escapeHtml(s.branch || "-") + "</td>" +
+        "<td>" + (s.isDefault ? "<span class='tag tag-accent'>Default</span>" : "<span class='tag'>Attached</span>") + "</td>" +
+        "<td class='actions-cell'>" + btns + "</td></tr>";
     });
-    box.innerHTML = html + "</table>";
-    box.querySelectorAll("[data-rm-src]").forEach(function (btn) {
-      btn.addEventListener("click", async function () {
-        await apiFetch("/api/v1/catalog/sources?url=" + encodeURIComponent(btn.dataset.rmSrc), { method: "DELETE" });
-        await refreshAll();
+    box.innerHTML = html + "</tbody></table></div>";
+    box.querySelectorAll("[data-set-default-src]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/catalog/sources", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: btn.dataset.setDefaultSrc,
+              label: btn.dataset.srcLabel,
+              branch: btn.dataset.srcBranch || null,
+              isDefault: true
+            })
+          });
+          showToast("Default catalog source updated", false);
+          await refreshAll();
+        });
+      });
+    });
+    box.querySelectorAll("[data-detach]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/catalog/sources", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: btn.dataset.detach })
+          });
+          showToast("Removed catalog source", false);
+          await refreshAll();
+        });
       });
     });
   }
 
-  async function loadCatalog() {
-    var box = document.getElementById("catalog-list");
-    var qEl = document.getElementById("catalog-search");
-    var q = qEl ? qEl.value.trim() : "";
-    var data = await apiFetch("/api/v1/catalog" + (q ? ("?q=" + encodeURIComponent(q)) : ""));
-    var apps = data.apps || [];
-    if (!apps.length) {
-      box.textContent = "Catalog empty.";
+  function renderCatalogDetails() {
+    var box = document.getElementById("catalog-details");
+    if (!box) return;
+    var app = cachedCatalogApps.find(function (c) { return c.appId === selectedCatalogAppId; });
+    if (!app) {
+      box.className = "empty-state";
+      box.textContent = "Select a catalog package on the left to view all versions, SHA-256/commits, and install options.";
       return;
     }
-    var html = "<table><tr><th>App</th><th>Latest</th><th>Channel</th><th>Action</th></tr>";
-    apps.forEach(function (c) {
-      html += "<tr><td>" + escapeHtml(c.displayName || c.name) + "</td><td>" +
-        escapeHtml(c.latestVersion) + "</td><td>" + escapeHtml(c.channel) +
-        "</td><td><button data-install='" + escapeHtml(c.appId) + "'>Install</button></td></tr>";
-    });
-    box.innerHTML = html + "</table>";
-    box.querySelectorAll("[data-install]").forEach(function (btn) {
-      btn.addEventListener("click", async function () {
-        await apiFetch("/api/v1/apps/install", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ appId: btn.dataset.install })
+    var installed = cachedApps.find(function (a) { return a.appId === app.appId; });
+    var versions = app.versions || [];
+    var isLocal = app.source === "local";
+
+    var html = "<div class='inspector-head'>" +
+      "<div style='min-width:0;flex:1;'>" +
+      "<div class='inspector-title-row'>" +
+      "<span class='inspector-name'>" + escapeHtml(app.displayName || app.name) + "</span>" +
+      "<span class='tag tag-accent'>v" + escapeHtml(app.latestVersion) + "</span>" +
+      (installed ? "<span class='tag'>Installed v" + escapeHtml(installed.version) + "</span>" : "") +
+      "</div>" +
+      "<p class='inspector-desc'>" + escapeHtml(app.description || "No description provided.") + "</p>" +
+      "</div>" +
+      "<div class='btn-row'>" +
+      "<button id='btn-cat-install-latest' class='btn-xs'>" + (installed ? "Install / Update" : "Install Latest") + "</button>" +
+      (hasPywebview() ? "<button id='btn-cat-install-folder' class='secondary btn-xs'>Install to Folder...</button>" : "") +
+      (isLocal ? "<button id='btn-cat-remove-app' class='danger btn-xs'>Remove from Catalog</button>" : "") +
+      "</div>" +
+      "</div>";
+
+    html += "<div class='meta-grid'>" +
+      "<div><div class='meta-label'>App ID</div><div class='meta-val'>" + escapeHtml(app.appId) + "</div></div>" +
+      "<div><div class='meta-label'>Channels</div><div class='meta-val'>" + escapeHtml((app.channels || [app.channel]).join(", ")) + "</div></div>" +
+      "<div><div class='meta-label'>Catalog Source</div><div class='meta-val' title='" + escapeHtml(app.source || "local") + "'>" + escapeHtml(app.source || "local") + "</div></div>" +
+      "</div>";
+
+    if (versions.length) {
+      html += "<div class='table-wrap'><table><thead><tr>" +
+        "<th>Version</th><th>Channel</th><th>Ref / Size</th><th>Commit / SHA-256</th><th>Changelog</th><th class='actions-head'>Action</th></tr></thead><tbody>";
+      versions.forEach(function (v) {
+        var isGit = Boolean(v.gitUrl);
+        var refSize = isGit ? (v.gitBranch || "main") : formatBytes(v.sizeBytes);
+        var hashRef = isGit ? (v.gitCommit ? v.gitCommit.slice(0, 10) : "HEAD") : (v.bundleSha256 ? v.bundleSha256.slice(0, 12) : "-");
+        html += "<tr><td><strong>" + escapeHtml(v.version) + "</strong></td>" +
+          "<td><span class='tag'>" + escapeHtml(v.channel) + "</span></td>" +
+          "<td class='num'>" + escapeHtml(refSize) + "</td>" +
+          "<td><code class='inline'>" + escapeHtml(hashRef) + "</code></td>" +
+          "<td><span class='mono-trunc' title='" + escapeHtml(v.changelog || v.gitUrl || "") + "'>" +
+          escapeHtml(v.changelog || v.gitUrl || "-") + "</span></td>" +
+          "<td class='actions-cell'><button class='secondary btn-xs' data-cat-install-ver='" + escapeHtml(v.version) +
+          "' data-cat-install-ch='" + escapeHtml(v.channel) + "'>Install</button></td></tr>";
+      });
+      html += "</tbody></table></div>";
+    } else {
+      html += "<div class='empty-state'>No version entries listed.</div>";
+    }
+
+    box.className = "";
+    box.innerHTML = html;
+
+    var edChk = document.getElementById("catalog-install-editable");
+    var latestBtn = document.getElementById("btn-cat-install-latest");
+    if (latestBtn) {
+      latestBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var rec = await apiFetch("/api/v1/apps/install", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              appId: app.appId,
+              source: app.source,
+              editable: Boolean(edChk && edChk.checked)
+            })
+          });
+          selectedAppId = rec.appId;
+          showToast("Installed " + rec.appId + " v" + rec.version, false);
+          await refreshAll();
         });
-        await refreshAll();
+      });
+    }
+    var folderBtn = document.getElementById("btn-cat-install-folder");
+    if (folderBtn) {
+      folderBtn.addEventListener("click", function () {
+        runAction(async function () {
+          if (!hasPywebview()) return;
+          var dest = await window.pywebview.api.pick_directory("Select target install folder");
+          if (!dest) return;
+          var rec = await apiFetch("/api/v1/apps/install", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              appId: app.appId,
+              source: app.source,
+              destDir: dest,
+              editable: Boolean(edChk && edChk.checked)
+            })
+          });
+          selectedAppId = rec.appId;
+          showToast("Installed " + rec.appId + " v" + rec.version + " into " + dest, false);
+          await refreshAll();
+        });
+      });
+    }
+    var removeBtn = document.getElementById("btn-cat-remove-app");
+    if (removeBtn) {
+      removeBtn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/catalog/apps/" + encodeURIComponent(app.appId), {
+            method: "DELETE"
+          });
+          selectedCatalogAppId = "";
+          showToast("Removed " + app.appId + " from local catalog", false);
+          await refreshAll();
+        });
+      });
+    }
+    box.querySelectorAll("[data-cat-install-ver]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          var rec = await apiFetch("/api/v1/apps/install", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              appId: app.appId,
+              version: btn.dataset.catInstallVer,
+              channel: btn.dataset.catInstallCh,
+              source: app.source,
+              editable: Boolean(edChk && edChk.checked)
+            })
+          });
+          selectedAppId = rec.appId;
+          showToast("Installed " + rec.appId + " v" + rec.version, false);
+          await refreshAll();
+        });
+      });
+    });
+  }
+
+  function renderCatalogList() {
+    var box = document.getElementById("catalog-list");
+    if (!box) return;
+    if (!cachedCatalogApps.length) {
+      box.innerHTML = "<div class='empty-state'>No packages matched in selected catalog.</div>";
+      renderCatalogDetails();
+      return;
+    }
+    if (!cachedCatalogApps.some(function (c) { return c.appId === selectedCatalogAppId; })) {
+      selectedCatalogAppId = cachedCatalogApps[0].appId;
+    }
+    var html = "<div class='app-list-items'>";
+    cachedCatalogApps.forEach(function (c) {
+      var sel = c.appId === selectedCatalogAppId ? " selected" : "";
+      var inst = cachedApps.find(function (a) { return a.appId === c.appId; });
+      var instLabel = inst ? (" · installed v" + inst.version) : "";
+      html += "<button type='button' class='app-list-item" + sel + "' data-select-cat='" + escapeHtml(c.appId) + "'>" +
+        "<div class='app-item-top'>" +
+        "<span class='app-item-name' title='" + escapeHtml(c.displayName || c.name) + "'>" + escapeHtml(c.displayName || c.name) + "</span>" +
+        "<span class='app-item-ver'>v" + escapeHtml(c.latestVersion) + "</span>" +
+        "</div>" +
+        "<div class='app-item-sub'>" + escapeHtml(c.appId) + " · " + escapeHtml(c.channel) + escapeHtml(instLabel) + "</div>" +
+        "</button>";
+    });
+    box.innerHTML = html + "</div>";
+    box.querySelectorAll("[data-select-cat]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        selectedCatalogAppId = btn.dataset.selectCat;
+        renderCatalogList();
+        renderCatalogDetails();
+      });
+    });
+    renderCatalogDetails();
+  }
+
+  async function loadCatalog() {
+    var qEl = document.getElementById("catalog-search");
+    var chEl = document.getElementById("catalog-channel-filter");
+    var srcEl = document.getElementById("catalog-source-filter");
+    var params = [];
+    if (qEl && qEl.value.trim()) params.push("q=" + encodeURIComponent(qEl.value.trim()));
+    if (chEl && chEl.value) params.push("channel=" + encodeURIComponent(chEl.value));
+    if (srcEl && srcEl.value) params.push("source=" + encodeURIComponent(srcEl.value));
+    var qs = params.length ? ("?" + params.join("&")) : "";
+    var data = await apiFetch("/api/v1/catalog" + qs);
+    cachedCatalogApps = data.apps || [];
+    setText("nav-count-catalog", cachedCatalogApps.length);
+    renderCatalogList();
+  }
+
+  async function inspectMvenvPackages(name) {
+    var card = document.getElementById("mvenv-packages-card");
+    var titleEl = document.getElementById("mvenv-packages-title");
+    var bodyEl = document.getElementById("mvenv-packages-body");
+    if (!card || !bodyEl) return;
+    var data = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(name) + "/packages");
+    card.style.display = "block";
+    if (titleEl) {
+      titleEl.textContent = "Packages in " + data.name + " (" + (data.packages ? data.packages.length : 0) + ")";
+    }
+    bodyEl.textContent = (data.packages && data.packages.length)
+      ? data.packages.join("\n")
+      : "(no packages recorded)";
+  }
+
+  function renderRuntimesTable() {
+    var box = document.getElementById("runtimes-list");
+    if (!box) return;
+    var mvenvs = cachedRuntimes.filter(function (r) { return Boolean(r.isMvenv); });
+    var hosts = cachedRuntimes.filter(function (r) { return !r.isMvenv; });
+    setText("count-mvenvs", mvenvs.length);
+    setText("count-hostpy", hosts.length);
+
+    var items = activeRuntimeTab === "mvenvs" ? mvenvs : hosts;
+    if (!items.length) {
+      box.innerHTML = "<div class='empty-state'>" +
+        (activeRuntimeTab === "mvenvs" ? "No Sovereign MVenvs created yet." : "No host Python interpreters discovered.") +
+        "</div>";
+      return;
+    }
+
+    var html = "<div class='table-wrap'><table><thead><tr>" +
+      "<th>Name</th><th>Version</th><th>Details</th><th>Executable</th>" +
+      (activeRuntimeTab === "mvenvs" ? "<th class='actions-head'>Actions</th>" : "") +
+      "</tr></thead><tbody>";
+    items.forEach(function (r) {
+      var caps = r.capabilities || {};
+      var detailStr = r.isMvenv
+        ? ((caps.packages || "0") + " pkgs" + (caps.sovereign === "True" ? " · Sovereign" : ""))
+        : ((caps.architecture || "") + (caps.hasTkinter === "True" ? " · Tk" : ""));
+      html += "<tr><td><strong>" + escapeHtml(r.name) + "</strong></td>" +
+        "<td class='num'>" + escapeHtml(r.version) + "</td>" +
+        "<td class='muted'>" + escapeHtml(detailStr || "-") + "</td>" +
+        "<td><span class='mono-trunc mono-trunc-wide' title='" + escapeHtml(r.pythonExecutable) + "'>" +
+        escapeHtml(r.pythonExecutable) + "</span></td>" +
+        (activeRuntimeTab === "mvenvs"
+          ? "<td class='actions-cell'><div class='btn-row'>" +
+            "<button class='secondary btn-xs' data-pkgs-mvenv='" + escapeHtml(r.name) + "'>Packages</button>" +
+            "<button class='danger btn-xs' data-delete-mvenv='" + escapeHtml(r.name) + "'>Delete</button>" +
+            "</div></td>"
+          : "") +
+        "</tr>";
+    });
+    box.innerHTML = html + "</tbody></table></div>";
+
+    box.querySelectorAll("[data-pkgs-mvenv]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await inspectMvenvPackages(btn.dataset.pkgsMvenv);
+        });
+      });
+    });
+    box.querySelectorAll("[data-delete-mvenv]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(btn.dataset.deleteMvenv), {
+            method: "DELETE"
+          });
+          showToast("Deleted MVenv " + btn.dataset.deleteMvenv, false);
+          await loadRuntimes();
+        });
       });
     });
   }
 
   async function loadRuntimes() {
-    var box = document.getElementById("runtimes-list");
     var data = await apiFetch("/api/v1/runtimes");
-    var runtimes = data.runtimes || [];
-    if (!runtimes.length) {
-      box.textContent = "No runtimes discovered.";
-      return;
-    }
-    var html = "<table><tr><th>Name</th><th>Type</th><th>Version</th><th>Executable</th></tr>";
-    runtimes.forEach(function (r) {
-      html += "<tr><td>" + escapeHtml(r.name) + "</td><td>" +
-        (r.isMvenv ? "Sovereign MVenv" : "Host Python") + "</td><td>" +
-        escapeHtml(r.version) + "</td><td><code>" + escapeHtml(r.pythonExecutable) + "</code></td></tr>";
-    });
-    box.innerHTML = html + "</table>";
+    cachedRuntimes = data.runtimes || [];
+    setText("nav-count-runtimes", cachedRuntimes.length);
+    renderRuntimesTable();
   }
 
   document.addEventListener("DOMContentLoaded", async function () {
-    var searchBtn = document.getElementById("btn-refresh-catalog");
-    if (searchBtn) {
-      searchBtn.addEventListener("click", loadCatalog);
-    }
-    var attachBtn = document.getElementById("btn-attach-source");
-    if (attachBtn) {
-      attachBtn.addEventListener("click", async function () {
-        var inp = document.getElementById("catalog-source-url");
-        var url = inp ? inp.value.trim() : "";
-        if (!url) return;
-        await apiFetch("/api/v1/catalog/sources", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: url, label: url })
+    document.querySelectorAll(".nav-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        switchPage(btn.dataset.page);
+      });
+    });
+
+    document.querySelectorAll("[data-runtime-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        activeRuntimeTab = btn.dataset.runtimeTab;
+        document.querySelectorAll("[data-runtime-tab]").forEach(function (b) {
+          b.classList.toggle("active", b.dataset.runtimeTab === activeRuntimeTab);
         });
-        inp.value = "";
-        await refreshAll();
+        renderRuntimesTable();
+      });
+    });
+
+    document.querySelectorAll("[data-catalog-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        activeCatalogTab = btn.dataset.catalogTab;
+        document.querySelectorAll("[data-catalog-tab]").forEach(function (b) {
+          b.classList.toggle("active", b.dataset.catalogTab === activeCatalogTab);
+        });
+        var browseEl = document.getElementById("catalog-tab-browse");
+        var manageEl = document.getElementById("catalog-tab-manage");
+        if (browseEl) browseEl.style.display = activeCatalogTab === "browse" ? "block" : "none";
+        if (manageEl) manageEl.style.display = activeCatalogTab === "manage" ? "block" : "none";
+      });
+    });
+
+    var appsFilterEl = document.getElementById("apps-filter");
+    if (appsFilterEl) appsFilterEl.addEventListener("input", renderAppsList);
+
+    var masFilterApp = document.getElementById("mas-filter-app");
+    var masFilterQ = document.getElementById("mas-filter-query");
+    var masFilterRun = document.getElementById("mas-filter-running");
+    if (masFilterApp) masFilterApp.addEventListener("change", renderMasServicesTable);
+    if (masFilterQ) masFilterQ.addEventListener("input", renderMasServicesTable);
+    if (masFilterRun) masFilterRun.addEventListener("change", renderMasServicesTable);
+
+    var procFilterKind = document.getElementById("proc-filter-kind");
+    var procFilterState = document.getElementById("proc-filter-state");
+    var procFilterQ = document.getElementById("proc-filter-query");
+    if (procFilterKind) procFilterKind.addEventListener("change", renderProcessesTable);
+    if (procFilterState) procFilterState.addEventListener("change", renderProcessesTable);
+    if (procFilterQ) procFilterQ.addEventListener("input", renderProcessesTable);
+
+    var toggleInstallBtn = document.getElementById("btn-toggle-install-drawer");
+    var closeInstallBtn = document.getElementById("btn-close-install-drawer");
+    var installCard = document.getElementById("install-local-card");
+    if (toggleInstallBtn && installCard) {
+      toggleInstallBtn.addEventListener("click", function () {
+        installCard.style.display = installCard.style.display === "none" ? "block" : "none";
       });
     }
+    if (closeInstallBtn && installCard) {
+      closeInstallBtn.addEventListener("click", function () {
+        installCard.style.display = "none";
+      });
+    }
+
+    var masAppSel = document.getElementById("mas-launch-app");
+    if (masAppSel) masAppSel.addEventListener("change", updateMasLaunchDatalist);
+
+    var refreshAllBtn = document.getElementById("btn-refresh-all");
+    if (refreshAllBtn) refreshAllBtn.addEventListener("click", function () { runAction(refreshAll); });
+
+    var refreshMasBtn = document.getElementById("btn-refresh-mas");
+    if (refreshMasBtn) refreshMasBtn.addEventListener("click", function () { runAction(loadAllMasServices); });
+
+    var refreshRuntimesBtn = document.getElementById("btn-refresh-runtimes");
+    if (refreshRuntimesBtn) refreshRuntimesBtn.addEventListener("click", function () { runAction(loadRuntimes); });
+
+    var pruneMvenvsBtn = document.getElementById("btn-prune-mvenvs");
+    if (pruneMvenvsBtn) {
+      pruneMvenvsBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var res = await apiFetch("/api/v1/runtimes/mvenvs/prune", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ hours: 24.0 })
+          });
+          showToast("Pruned " + (res.count || 0) + " stale MVenv(s)", false);
+          await loadRuntimes();
+        });
+      });
+    }
+
+    var closeMvenvPkgsBtn = document.getElementById("btn-close-mvenv-pkgs");
+    if (closeMvenvPkgsBtn) {
+      closeMvenvPkgsBtn.addEventListener("click", function () {
+        var c = document.getElementById("mvenv-packages-card");
+        if (c) c.style.display = "none";
+      });
+    }
+
+    var masManualStartBtn = document.getElementById("btn-mas-manual-start");
+    if (masManualStartBtn) {
+      masManualStartBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var appSel = document.getElementById("mas-launch-app");
+          var masInp = document.getElementById("mas-launch-id");
+          var portInp = document.getElementById("mas-launch-port");
+          var ovChk = document.getElementById("mas-launch-local-override");
+          var appId = appSel ? appSel.value.trim() : "";
+          var masId = masInp ? masInp.value.trim() : "";
+          if (!appId || !masId) return;
+          var payload = { allowLocalOverride: Boolean(ovChk && ovChk.checked) };
+          if (portInp && portInp.value.trim()) payload.port = Number(portInp.value.trim());
+          var res = await apiFetch(
+            "/api/v1/apps/" + encodeURIComponent(appId) + "/services/" + encodeURIComponent(masId) + "/start",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            }
+          );
+          showToast("Started MAS " + masId + " (PID " + (res.process ? res.process.pid : "-") + ")", false);
+          await refreshAll();
+        });
+      });
+    }
+
+    var installLocalBtn = document.getElementById("btn-install-local");
+    if (installLocalBtn) {
+      installLocalBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var inp = document.getElementById("install-pkg-path");
+          var pkgPath = inp ? inp.value.trim() : "";
+          if (!pkgPath) return;
+          var rec = await apiFetch("/api/v1/apps/install", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ packagePath: pkgPath })
+          });
+          if (inp) inp.value = "";
+          if (installCard) installCard.style.display = "none";
+          selectedAppId = rec.appId;
+          showToast("Installed " + rec.appId + " v" + rec.version, false);
+          await refreshAll();
+        });
+      });
+    }
+
+    function wirePicker(btnId, inputId, methodName, title) {
+      var btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          if (!hasPywebview()) return;
+          var picked = await window.pywebview.api[methodName](title);
+          var inp = document.getElementById(inputId);
+          if (picked && inp) inp.value = picked;
+        });
+      });
+    }
+    wirePicker("btn-browse-file", "install-pkg-path", "pick_file", "Select .apkg file");
+    wirePicker("btn-browse-dir", "install-pkg-path", "pick_directory", "Select application source folder");
+    wirePicker("btn-pub-browse-file", "pub-pkg-path", "pick_file", "Select .apkg to publish");
+    wirePicker("btn-pub-browse-dir", "pub-pkg-path", "pick_directory", "Select app folder to publish");
+
+    var pullCatalogBtn = document.getElementById("btn-pull-catalog");
+    if (pullCatalogBtn) {
+      pullCatalogBtn.addEventListener("click", function () {
+        runAction(async function () {
+          await apiFetch("/api/v1/catalog/pull", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          showToast("Catalogs synced", false);
+          await refreshAll();
+        });
+      });
+    }
+
+    var pubPkgBtn = document.getElementById("btn-pub-pkg");
+    if (pubPkgBtn) {
+      pubPkgBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var pEl = document.getElementById("pub-pkg-path");
+          var chEl = document.getElementById("pub-pkg-channel");
+          var pkgPath = pEl ? pEl.value.trim() : "";
+          if (!pkgPath) return;
+          var res = await apiFetch("/api/v1/catalog/publish", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              packagePath: pkgPath,
+              channel: chEl ? chEl.value : "stable"
+            })
+          });
+          if (pEl) pEl.value = "";
+          showToast("Published " + res.appId + " v" + res.latestVersion, false);
+          await refreshAll();
+        });
+      });
+    }
+
+    var pubGitBtn = document.getElementById("btn-pub-git");
+    if (pubGitBtn) {
+      pubGitBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var uEl = document.getElementById("pub-git-url");
+          var bEl = document.getElementById("pub-git-branch");
+          var cEl = document.getElementById("pub-git-changelog");
+          var chEl = document.getElementById("pub-pkg-channel");
+          var gitUrl = uEl ? uEl.value.trim() : "";
+          if (!gitUrl) return;
+          var res = await apiFetch("/api/v1/catalog/publish", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              gitUrl: gitUrl,
+              branch: bEl && bEl.value.trim() ? bEl.value.trim() : null,
+              changelog: cEl && cEl.value.trim() ? cEl.value.trim() : null,
+              channel: chEl ? chEl.value : "stable"
+            })
+          });
+          if (uEl) uEl.value = "";
+          if (cEl) cEl.value = "";
+          showToast("Added Git app " + res.appId + " v" + res.latestVersion, false);
+          await refreshAll();
+        });
+      });
+    }
+
+    var catPushBtn = document.getElementById("btn-cat-git-push");
+    if (catPushBtn) {
+      catPushBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var mEl = document.getElementById("cat-push-msg");
+          await apiFetch("/api/v1/catalog/git-push", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              commitMessage: mEl && mEl.value.trim() ? mEl.value.trim() : null
+            })
+          });
+          if (mEl) mEl.value = "";
+          showToast("Committed and pushed Git catalog", false);
+        });
+      });
+    }
+
+    var catBuildSiteBtn = document.getElementById("btn-cat-build-site");
+    if (catBuildSiteBtn) {
+      catBuildSiteBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var res = await apiFetch("/api/v1/catalog/build-site", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          showToast("Generated static site: " + res.htmlPath, false);
+        });
+      });
+    }
+
+    var createMvenvBtn = document.getElementById("btn-create-mvenv");
+    if (createMvenvBtn) {
+      createMvenvBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var nEl = document.getElementById("mvenv-name");
+          var pEl = document.getElementById("mvenv-pkgs");
+          var sEl = document.getElementById("mvenv-spec");
+          var name = nEl ? nEl.value.trim() : "";
+          if (!name) return;
+          var payload = { name: name, sovereign: true };
+          if (pEl && pEl.value.trim()) payload.packages = pEl.value.trim();
+          if (sEl && sEl.value.trim()) payload.pythonSpec = sEl.value.trim();
+          var rec = await apiFetch("/api/v1/runtimes/mvenvs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          if (nEl) nEl.value = "";
+          if (pEl) pEl.value = "";
+          showToast("Created MVenv " + rec.name + " (" + rec.version + ")", false);
+          await loadRuntimes();
+        });
+      });
+    }
+
+    var searchBtn = document.getElementById("btn-refresh-catalog");
+    var searchInp = document.getElementById("catalog-search");
+    var chFilter = document.getElementById("catalog-channel-filter");
+    var srcFilter = document.getElementById("catalog-source-filter");
+    if (searchBtn) searchBtn.addEventListener("click", function () { runAction(loadCatalog); });
+    if (chFilter) chFilter.addEventListener("change", function () { runAction(loadCatalog); });
+    if (srcFilter) srcFilter.addEventListener("change", function () { runAction(loadCatalog); });
+    if (searchInp) {
+      searchInp.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") runAction(loadCatalog);
+      });
+    }
+
+    var attachBtn = document.getElementById("btn-attach-source");
+    if (attachBtn) {
+      attachBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var inp = document.getElementById("catalog-source-url");
+          var lbl = document.getElementById("catalog-source-label");
+          var br = document.getElementById("catalog-source-branch");
+          var def = document.getElementById("catalog-source-default");
+          var url = inp ? inp.value.trim() : "";
+          if (!url) return;
+          await apiFetch("/api/v1/catalog/sources", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: url,
+              label: lbl && lbl.value.trim() ? lbl.value.trim() : url,
+              branch: br && br.value.trim() ? br.value.trim() : null,
+              isDefault: Boolean(def && def.checked)
+            })
+          });
+          if (inp) inp.value = "";
+          if (lbl) lbl.value = "";
+          if (br) br.value = "";
+          showToast("Attached catalog source", false);
+          await refreshAll();
+        });
+      });
+    }
+
     var refreshProcsBtn = document.getElementById("btn-refresh-procs");
     if (refreshProcsBtn) {
       refreshProcsBtn.addEventListener("click", function () {
@@ -538,6 +1567,21 @@
         });
       });
     }
+    var copyLogsBtn = document.getElementById("btn-copy-logs");
+    if (copyLogsBtn) {
+      copyLogsBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var outEl = document.getElementById("process-logs-stdout");
+          var errEl = document.getElementById("process-logs-stderr");
+          var text = "=== STDOUT ===\n" + (outEl ? outEl.textContent : "") +
+            "\n\n=== STDERR ===\n" + (errEl ? errEl.textContent : "");
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            showToast("Copied logs to clipboard", false);
+          }
+        });
+      });
+    }
     var refreshLogsBtn = document.getElementById("btn-refresh-logs");
     if (refreshLogsBtn) {
       refreshLogsBtn.addEventListener("click", function () {
@@ -556,14 +1600,14 @@
     }
     window.setInterval(function () {
       var chk = document.getElementById("auto-refresh-procs");
-      if (!chk || !chk.checked || !csrfToken) return;
+      if (!chk || !chk.checked || (!csrfToken && !bridgeReady)) return;
       loadProcesses().catch(function () {});
-      if (selectedAppId) loadAppDetails(selectedAppId).catch(function () {});
-      if (activeLogProcessId) loadProcessLogs(activeLogProcessId).catch(function () {});
+      if (activePage === "mas") loadAllMasServices().catch(function () {});
+      if (selectedAppId && activePage === "apps") loadAppDetails(selectedAppId).catch(function () {});
+      if (activeLogProcessId && activePage === "processes") loadProcessLogs(activeLogProcessId).catch(function () {});
     }, 2500);
     if (await exchangeTokenIfPresent()) {
       await refreshAll();
     }
   });
 })();
-

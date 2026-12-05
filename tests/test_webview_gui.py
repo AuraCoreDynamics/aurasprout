@@ -1,0 +1,117 @@
+"""Tests for primary pywebview Desktop Hub (no-TCP bridge) and TCP/browser fallback."""
+
+from __future__ import annotations
+
+import builtins
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from aurasprout.cli import main as cli_main
+from aurasprout.contracts.paths import SproutPaths
+from aurasprout.ui.server import ManagementServerState, dispatch_api_json
+from aurasprout.ui.webview_app import PyWebViewApi, launch_pywebview_hub
+
+
+def test_dispatch_api_json_in_process_no_tcp(tmp_path: Path) -> None:
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    state = ManagementServerState(paths=paths)
+
+    status, health = dispatch_api_json(state, "GET", "/api/v1/health")
+    assert status == 200
+    assert health["status"] == "Healthy"
+
+    status, apps = dispatch_api_json(state, "GET", "/api/v1/apps")
+    assert status == 200
+    assert apps == {"apps": []}
+
+    status, procs = dispatch_api_json(state, "GET", "/api/v1/processes")
+    assert status == 200
+    assert procs["processes"] == []
+
+    status, missing = dispatch_api_json(state, "GET", "/api/v1/nonexistent")
+    assert status == 404
+    assert missing["error"] == "NotFound"
+
+
+def test_pywebview_api_bridge_request(tmp_path: Path) -> None:
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    state = ManagementServerState(paths=paths)
+    api = PyWebViewApi(ui_state=state)
+
+    res = api.request("GET", "/api/v1/apps")
+    assert res["status"] == 200
+    assert res["data"] == {"apps": []}
+
+    res_err = api.request("POST", "/api/v1/apps/install", {})
+    assert res_err["status"] == 400
+    assert res_err["data"]["error"] == "BadRequest"
+
+
+def test_launch_pywebview_hub_uses_no_tcp_window(tmp_path: Path, monkeypatch) -> None:
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    created: dict = {}
+
+    fake_window = MagicMock()
+    fake_webview = types.SimpleNamespace(
+        create_window=lambda title, **kwargs: created.update({"title": title, **kwargs}) or fake_window,
+        start=lambda: created.update({"started": True}),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "webview", fake_webview)
+
+    rc = launch_pywebview_hub(paths=paths, fallback_to_browser=True)
+    assert rc == 0
+    assert created["started"] is True
+    assert created["url"].startswith("file://")
+    assert created["url"].endswith("/index.html")
+    assert isinstance(created["js_api"], PyWebViewApi)
+
+
+def test_launch_pywebview_hub_falls_back_to_browser_on_webview_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    opened_urls: list[str] = []
+
+    real_import = builtins.__import__
+
+    def _no_webview_import(name, *args, **kwargs):
+        if name == "webview":
+            raise ImportError("GTK/Qt backend unavailable")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_webview_import)
+    monkeypatch.setattr("aurasprout.ui.webview_app.webbrowser.open", lambda u: opened_urls.append(u) or True)
+    monkeypatch.setattr(
+        "aurasprout.ui.webview_app.time.sleep",
+        MagicMock(side_effect=KeyboardInterrupt),
+    )
+
+    rc = launch_pywebview_hub(paths=paths, fallback_to_browser=True)
+    assert rc == 0
+    assert len(opened_urls) == 1
+    assert opened_urls[0].startswith("http://127.0.0.1:")
+
+
+def test_cli_desktop_and_tk_routing(tmp_path: Path, monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+
+    monkeypatch.setattr(
+        "aurasprout.cli.launch_pywebview_hub",
+        lambda **kwargs: calls.append(("pywebview", kwargs)) or 0,
+    )
+    monkeypatch.setattr(
+        "aurasprout.cli.launch_desktop_hub",
+        lambda **kwargs: calls.append(("tk", kwargs)) or 0,
+    )
+
+    base = ["--user-root", str(tmp_path / "u"), "--cell-root", str(tmp_path / "c")]
+    assert cli_main([*base, "desktop"]) == 0
+    assert cli_main([*base, "desktop", "--browser"]) == 0
+    assert cli_main([*base, "desktop", "--tk"]) == 0
+    assert cli_main([*base, "tk"]) == 0
+
+    assert calls[0][0] == "pywebview" and calls[0][1]["force_browser"] is False
+    assert calls[1][0] == "pywebview" and calls[1][1]["force_browser"] is True
+    assert calls[2][0] == "tk"
+    assert calls[3][0] == "tk"

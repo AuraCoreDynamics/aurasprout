@@ -24,7 +24,14 @@
       "context": "Python",
       "entryCommand": "-m aurasprout desktop",
       "iconPath": "assets/aurasprout.ico",
-      "description": "Launch AuraSprout Desktop Hub (Catalogs, Process Monitor, MAS Services & MVenv Manager)"
+      "description": "Launch AuraSprout Desktop Hub (pywebview with browser fallback)"
+    },
+    {
+      "name": "desktop-tk",
+      "context": "Python",
+      "entryCommand": "-m aurasprout tk",
+      "iconPath": "assets/aurasprout.ico",
+      "description": "Launch Legacy AuraSprout Tkinter Desktop Hub"
     },
     {
       "name": "web-ui",
