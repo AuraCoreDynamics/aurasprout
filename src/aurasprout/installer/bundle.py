@@ -34,12 +34,12 @@ echo.
 set "SCRIPT_DIR=%~dp0"
 set "FOUND_PYTHON="
 
-:: 1. Search PATH for valid Python
+:: 1. Search PATH for valid Python 3.10+ with venv + ensurepip
 for %%X in (python.exe) do (
     if exist "%%~$PATH:X" (
         for %%F in ("%%~$PATH:X") do (
             if %%~zF gtr 0 (
-                "%%~$PATH:X" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+                "%%~$PATH:X" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
                 if !errorlevel! equ 0 (
                     set "FOUND_PYTHON=%%~$PATH:X"
                     goto :RunInstaller
@@ -54,7 +54,7 @@ set "CANDIDATE_PATHS=%LOCALAPPDATA%\\Programs\\Python\\Python314\\python.exe %LO
 
 for %%P in (%CANDIDATE_PATHS%) do (
     if exist "%%P" (
-        "%%P" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+        "%%P" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
         if !errorlevel! equ 0 (
             set "FOUND_PYTHON=%%P"
             goto :RunInstaller
@@ -65,18 +65,21 @@ for %%P in (%CANDIDATE_PATHS%) do (
 :: 3. Check existing AuraSeed bootstrapped runtimes
 set "USER_BOOTSTRAP=%LOCALAPPDATA%\\AuraSeed\\base_python\\python.exe"
 if exist "%USER_BOOTSTRAP%" (
-    set "FOUND_PYTHON=%USER_BOOTSTRAP%"
-    goto :RunInstaller
+    "%USER_BOOTSTRAP%" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+    if !errorlevel! equ 0 (
+        set "FOUND_PYTHON=%USER_BOOTSTRAP%"
+        goto :RunInstaller
+    )
 )
 
-:: 4. If no Python >= 3.10 is found, delegate to PowerShell installer with automated bootstrap
+:: 4. If no Python >= 3.10 with venv/ensurepip is found, delegate to PowerShell installer with automated bootstrap
 if exist "%SCRIPT_DIR%setup.ps1" (
-    echo [AuraSprout] No Python 3.10+ detected on PATH. Delegating to PowerShell bootstrapper...
+    echo [AuraSprout] No Python 3.10+ with venv/ensurepip detected. Delegating to PowerShell bootstrapper...
     powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%setup.ps1" %*
     exit /b !errorlevel!
 )
 
-echo [AuraSprout Error] No Python 3.10+ runtime found. Please install Python or PowerShell.
+echo [AuraSprout Error] No Python 3.10+ runtime with venv/ensurepip found. Please install Python or PowerShell.
 pause
 exit /b 1
 
@@ -101,7 +104,10 @@ SETUP_PS1_TEMPLATE = """# AuraSprout OS-Native PowerShell Installer
 param(
     [string]$Dest = "$env:LOCALAPPDATA\\AuraSprout\\standalone",
     [switch]$NoShortcut,
-    [switch]$AddToPath
+    [switch]$AddToPath,
+    [switch]$NoAddToPath,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,7 +117,26 @@ Write-Host "=======================================================" -Foreground
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# 1. Discover Python using PATH and standard locations
+# Normalize forwarded setup.py-style flags (e.g. from setup.bat)
+$PassThroughArgs = @()
+if ($ExtraArgs) {
+    for ($i = 0; $i -lt $ExtraArgs.Count; $i++) {
+        $tok = $ExtraArgs[$i]
+        if ($tok -eq "--dest" -and ($i + 1) -lt $ExtraArgs.Count) {
+            $Dest = $ExtraArgs[++$i]
+        } elseif ($tok -eq "--no-shortcut") {
+            $NoShortcut = $true
+        } elseif ($tok -eq "--no-add-to-path") {
+            $NoAddToPath = $true
+        } elseif ($tok -eq "--add-to-path") {
+            $AddToPath = $true
+        } else {
+            $PassThroughArgs += $tok
+        }
+    }
+}
+
+# 1. Discover Python using PATH and standard locations (preferring tkinter support)
 $PythonCandidates = @(
     "python.exe",
     "$env:LOCALAPPDATA\\Programs\\Python\\Python314\\python.exe",
@@ -128,50 +153,85 @@ $PythonCandidates = @(
 )
 
 $ValidPython = $null
+$FallbackPythonNoTk = $null
 foreach ($cand in $PythonCandidates) {
     try {
         $cmd = Get-Command $cand -ErrorAction SilentlyContinue
         $p = if ($cmd) { $cmd.Source } else { $cand }
         if (Test-Path $p) {
-            $test = & $p -c "import sys, venv; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+            $null = & $p -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
             if ($LASTEXITCODE -eq 0) {
-                $ValidPython = $p
-                break
+                $null = & $p -c "import tkinter" 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    $ValidPython = $p
+                    break
+                } elseif (-not $FallbackPythonNoTk) {
+                    $FallbackPythonNoTk = $p
+                }
             }
         }
     } catch {}
 }
 
-# 2. Automated bootstrap fallback if Python with venv is missing
+if (-not $ValidPython -and $FallbackPythonNoTk) {
+    $ValidPython = $FallbackPythonNoTk
+    Write-Host "[AuraSprout Warning] Selected Python lacks tkinter; Desktop Hub GUI may require Tcl/Tk." -ForegroundColor Yellow
+}
+
+# 2. Automated bootstrap fallback if Python with venv+ensurepip is missing
 if (-not $ValidPython) {
-    Write-Host "[AuraSprout] No Python 3.10+ with venv found. Bootstrapping user-space Python runtime..." -ForegroundColor Yellow
+    Write-Host "[AuraSprout] No Python 3.10+ with venv/ensurepip found. Bootstrapping user-space Python runtime..." -ForegroundColor Yellow
     $BootstrapTarget = "$env:LOCALAPPDATA\\AuraSeed\\base_python"
     $ExtractStage = "$env:LOCALAPPDATA\\AuraSeed\\_python_stage"
     New-Item -ItemType Directory -Force -Path $BootstrapTarget | Out-Null
     New-Item -ItemType Directory -Force -Path $ExtractStage | Out-Null
 
     $PyVer = "3.12.8"
-    $PkgUrl = "https://www.nuget.org/api/v2/package/python/$PyVer"
-    $PkgDest = "$ExtractStage\\python-$PyVer.zip"
-    Write-Host "[AuraSprout] Downloading full user-space Python $PyVer runtime..." -ForegroundColor Gray
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $PkgUrl -OutFile $PkgDest
-    Expand-Archive -Path $PkgDest -DestinationPath $ExtractStage -Force
-    $ToolsDir = Join-Path $ExtractStage "tools"
-    if (Test-Path $ToolsDir) {
-        Copy-Item -Path "$ToolsDir\\*" -Destination $BootstrapTarget -Recurse -Force
-    }
-    Remove-Item -Path $ExtractStage -Recurse -Force -ErrorAction SilentlyContinue
+    $BootstrappedOk = $false
 
+    # Prefer official python.org user-space installer (includes pip + Tcl/Tk for Desktop Hub)
+    try {
+        $PyInstallerUrl = "https://www.python.org/ftp/python/$PyVer/python-$PyVer-amd64.exe"
+        $PyInstallerExe = "$ExtractStage\\python-$PyVer-amd64.exe"
+        Write-Host "[AuraSprout] Downloading user-space Python $PyVer (with pip & Tcl/Tk)..." -ForegroundColor Gray
+        Invoke-WebRequest -Uri $PyInstallerUrl -OutFile $PyInstallerExe -UseBasicParsing
+        $proc = Start-Process -FilePath $PyInstallerExe -ArgumentList '/quiet','InstallAllUsers=0','PrependPath=0','Include_pip=1','Include_tcltk=1','Include_launcher=0',"TargetDir=$BootstrapTarget" -Wait -PassThru
+        if ($proc.ExitCode -eq 0 -and (Test-Path "$BootstrapTarget\\python.exe")) {
+            $BootstrappedOk = $true
+        }
+    } catch {
+        Write-Host "[AuraSprout] Official Python installer bootstrap failed, falling back to NuGet package..." -ForegroundColor Yellow
+    }
+
+    if (-not $BootstrappedOk) {
+        $PkgUrl = "https://www.nuget.org/api/v2/package/python/$PyVer"
+        $PkgDest = "$ExtractStage\\python-$PyVer.zip"
+        Write-Host "[AuraSprout] Downloading fallback user-space Python $PyVer runtime..." -ForegroundColor Gray
+        Invoke-WebRequest -Uri $PkgUrl -OutFile $PkgDest -UseBasicParsing
+        Expand-Archive -Path $PkgDest -DestinationPath $ExtractStage -Force
+        $ToolsDir = Join-Path $ExtractStage "tools"
+        if (Test-Path $ToolsDir) {
+            Copy-Item -Path "$ToolsDir\\*" -Destination $BootstrapTarget -Recurse -Force
+        }
+    }
+
+    Remove-Item -Path $ExtractStage -Recurse -Force -ErrorAction SilentlyContinue
     $ValidPython = "$BootstrapTarget\\python.exe"
+
+    $null = & $ValidPython -c "import tkinter" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[AuraSprout Warning] Bootstrapped Python lacks tkinter; CLI and Web UI will work, Desktop Hub GUI requires Tcl/Tk." -ForegroundColor Yellow
+    }
 }
 
 Write-Host "[AuraSprout] Executing installer with $ValidPython..." -ForegroundColor Green
 $SetupPy = Join-Path $ScriptDir "setup.py"
 
 $ArgsList = @($SetupPy, "--dest", $Dest)
-if (-not $NoShortcut) { $ArgsList += "--shortcut" }
-if ($AddToPath) { $ArgsList += "--add-to-path" }
+if ($NoShortcut) { $ArgsList += "--no-shortcut" } else { $ArgsList += "--shortcut" }
+if ($NoAddToPath -and -not $AddToPath) { $ArgsList += "--no-add-to-path" } else { $ArgsList += "--add-to-path" }
+if ($PassThroughArgs) { $ArgsList += $PassThroughArgs }
 
 & $ValidPython @ArgsList
 if ($LASTEXITCODE -eq 0) {
@@ -190,18 +250,28 @@ echo "======================================================="
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FOUND_PYTHON=""
+FOUND_WITHOUT_VENV=""
 
 for cmd in python3 python; do
     if command -v "$cmd" >/dev/null 2>&1; then
         if "$cmd" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
-            FOUND_PYTHON="$cmd"
-            break
+            if "$cmd" -c "import venv, ensurepip" 2>/dev/null; then
+                FOUND_PYTHON="$cmd"
+                break
+            elif [ -z "$FOUND_WITHOUT_VENV" ]; then
+                FOUND_WITHOUT_VENV="$cmd"
+            fi
         fi
     fi
 done
 
 if [ -z "$FOUND_PYTHON" ]; then
-    echo "[AuraSprout Error] Python 3.10+ is required but not found in PATH."
+    if [ -n "$FOUND_WITHOUT_VENV" ]; then
+        echo "[AuraSprout Error] Python 3.10+ ($FOUND_WITHOUT_VENV) is missing 'venv' or 'ensurepip'."
+        echo "  On Debian/Ubuntu, install it with: sudo apt-get install python3-venv"
+    else
+        echo "[AuraSprout Error] Python 3.10+ with venv/ensurepip is required but not found in PATH."
+    fi
     exit 1
 fi
 

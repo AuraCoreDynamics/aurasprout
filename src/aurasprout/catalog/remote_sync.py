@@ -191,8 +191,8 @@ class SftpCatalogDeployer:
                         try:
                             rem_stat = sftp.stat(remote_file_path)
                             if rem_stat.st_size == file_size:
-                                # For json and html manifests, always re-upload to guarantee freshness
-                                if not item.name.endswith((".json", ".html")):
+                                # For json, html, and sha256 manifests/digests, always re-upload to guarantee freshness
+                                if not item.name.endswith((".json", ".html", ".sha256")):
                                     should_upload = False
                         except Exception:
                             should_upload = True

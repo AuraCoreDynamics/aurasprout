@@ -15,8 +15,6 @@ import tarfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-import httpx
-
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
 from aurasprout.catalog.git_catalog import (
     git_checkout_dir_for,
@@ -528,6 +526,8 @@ class SproutCatalogManager:
             return manifest
 
         if raw.startswith(("http://", "https://")):
+            import httpx
+
             url = raw if raw.endswith(".json") else f"{raw.rstrip('/')}/catalog.json"
             with httpx.Client(timeout=self.timeout) as client:
                 resp = client.get(url)
@@ -613,6 +613,8 @@ class SproutCatalogManager:
             bundle_loc.startswith(("http://", "https://"))
             or source.startswith(("http://", "https://"))
         ):
+            import httpx
+
             dl_url = (
                 bundle_loc
                 if bundle_loc.startswith(("http://", "https://"))
@@ -701,6 +703,8 @@ class SproutCatalogManager:
             apkg_path = src
 
         try:
+            import httpx
+
             payload_bytes = apkg_path.read_bytes()
             qs = urllib.parse.urlencode({"channel": channel, "filename": apkg_path.name})
             with httpx.Client(base_url=base_url, timeout=max(self.timeout, 60.0)) as client:

@@ -574,6 +574,8 @@ def test_self_install_bootstrap_imports_without_third_party_deps(tmp_path: Path)
         f"sys.path.insert(0, {str(sprout_src)!r}); "
         f"sys.path.insert(0, {str(seed_root)!r}); "
         "from aurasprout.installer.self_install import install_standalone; "
+        "from aurasprout.catalog.models import AppManifest; "
+        "from aurasprout.catalog.crypto import compute_sha256; "
         "print('BOOTSTRAP_IMPORT_OK')"
     )
     res = subprocess.run(
@@ -585,3 +587,90 @@ def test_self_install_bootstrap_imports_without_third_party_deps(tmp_path: Path)
     )
     assert res.returncode == 0, res.stderr or res.stdout
     assert "BOOTSTRAP_IMPORT_OK" in res.stdout
+
+
+def test_native_installer_zip_scripts_syntax_and_checks(tmp_path: Path) -> None:
+    """Generated setup.bat, setup.ps1, and setup.sh include venv/ensurepip, BasicParsing, and valid syntax."""
+    import shutil
+    import zipfile
+    from aurasprout.installer.bundle import build_native_installer_zip
+
+    fake_sprout = tmp_path / "src_sprout"
+    fake_sprout.mkdir()
+    (fake_sprout / "pyproject.toml").write_text("[project]\nname='aurasprout'\n", encoding="utf-8")
+    fake_seed = tmp_path / "src_seed"
+    fake_seed.mkdir()
+    (fake_seed / "pyproject.toml").write_text("[project]\nname='auraseed'\n", encoding="utf-8")
+
+    zip_path = build_native_installer_zip(tmp_path / "out", fake_sprout, fake_seed, version="0.2.0")
+    with zipfile.ZipFile(zip_path) as zf:
+        bat = zf.read("setup.bat").decode("utf-8")
+        ps1 = zf.read("setup.ps1").decode("utf-8")
+        sh = zf.read("setup.sh").decode("utf-8")
+
+    assert "import sys, venv, ensurepip" in bat
+    assert "-UseBasicParsing" in ps1
+    assert "import tkinter" in ps1
+    assert "Include_tcltk=1" in ps1
+    assert "--add-to-path" in ps1 and "--no-add-to-path" in ps1
+    assert "import venv, ensurepip" in sh
+
+    ps_exe = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if ps_exe:
+        ps1_file = tmp_path / "setup.ps1"
+        ps1_file.write_text(ps1, encoding="utf-8")
+        parse_cmd = (
+            "$errs = $null; "
+            f"$null = [System.Management.Automation.Language.Parser]::ParseFile({str(ps1_file)!r}, [ref]$null, [ref]$errs); "
+            "if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }"
+        )
+        res = subprocess.run([ps_exe, "-NoProfile", "-Command", parse_cmd], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_install_standalone_upgrades_inplace_when_target_locked(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """If target standalone dir cannot be renamed (running process lock), upgrade in-place instead of partial rmtree."""
+    import os as _os
+
+    user_root = tmp_path / "user_root"
+    cell_root = tmp_path / "cell_root"
+    dest_dir = tmp_path / "standalone"
+    is_win = platform.system().lower() == "windows"
+    scripts_dir = dest_dir / ("Scripts" if is_win else "bin")
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    (dest_dir / "pyvenv.cfg").write_text("home = mock\n", encoding="utf-8")
+    sentinel = dest_dir / "keep_sentinel.txt"
+    sentinel.write_text("intact", encoding="utf-8")
+    (scripts_dir / ("python.exe" if is_win else "python")).write_text("", encoding="utf-8")
+
+    orig_rename = _os.rename
+
+    def _locked_rename(src, dst):
+        if Path(src).resolve() == dest_dir.resolve():
+            raise PermissionError("Simulated running executable lock")
+        return orig_rename(src, dst)
+
+    monkeypatch.setattr(_os, "rename", _locked_rename)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd, 0, stdout="CLEANROOM_OK\n", stderr=""
+        ),
+    )
+
+    report = install_standalone(
+        dest_dir=dest_dir,
+        user_root=user_root,
+        cell_root=cell_root,
+        dep_sources=(),
+        register_os=False,
+        add_to_path=False,
+        create_shortcut=False,
+        create_start_menu=False,
+    )
+    assert report["verified"] is True
+    assert sentinel.is_file() and sentinel.read_text(encoding="utf-8") == "intact"
+    assert (dest_dir / "pyvenv.cfg").is_file()

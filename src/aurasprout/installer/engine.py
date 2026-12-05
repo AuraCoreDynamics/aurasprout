@@ -369,9 +369,19 @@ class SproutInstallerEngine:
         if existing and Path(existing.python_path).exists():
             return existing
 
+        resolved_base = base_python
+        if not resolved_base:
+            env_base = (
+                os.environ.get("AURASPROUT_BASE_PYTHON")
+                or os.environ.get("AURASEED_BASE_PYTHON")
+                or ""
+            ).strip()
+            if env_base and Path(env_base).exists():
+                resolved_base = env_base
+
         req = MvenvCreateRequest(
             name=target_name,
-            base_python=base_python,
+            base_python=resolved_base,
             sovereign=sovereign,
             force=existing is not None,
         )
@@ -458,9 +468,27 @@ class SproutInstallerEngine:
             if not pip_args:
                 pip_args = ["install"]
                 if resolved_wh is not None and resolved_wh.exists():
-                    pip_args.extend(
-                        ["--no-build-isolation", "--no-index", "--find-links", str(resolved_wh)]
-                    )
+                    if not self._can_skip_build_isolation(python_exe, src_root):
+                        backend_pkgs = [
+                            pkg
+                            for pkg in ("setuptools", "wheel")
+                            if any(resolved_wh.glob(f"{pkg}*"))
+                        ]
+                        if backend_pkgs:
+                            self._run_pip(
+                                python_exe,
+                                [
+                                    "install",
+                                    "--no-index",
+                                    "--find-links",
+                                    str(resolved_wh),
+                                    *backend_pkgs,
+                                ],
+                                cwd=src_root,
+                            )
+                    pip_args.extend(["--no-index", "--find-links", str(resolved_wh)])
+                    if self._can_skip_build_isolation(python_exe, src_root):
+                        pip_args.append("--no-build-isolation")
                 elif self._can_skip_build_isolation(python_exe, src_root):
                     pip_args.append("--no-build-isolation")
                 target_spec = str(src_root)
@@ -486,8 +514,9 @@ class SproutInstallerEngine:
                     "--no-index",
                     "--find-links",
                     str(resolved_wh),
-                    "--no-build-isolation",
                 ]
+                if self._can_skip_build_isolation(python_exe, sub_dir):
+                    sub_args.append("--no-build-isolation")
             elif self._can_skip_build_isolation(python_exe, sub_dir):
                 sub_args = ["install", "--no-build-isolation"]
             else:

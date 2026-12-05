@@ -265,10 +265,19 @@ def install_standalone(
     running_inside_target = _norm_path_str(Path(sys.prefix)) == _norm_path_str(target_dir)
     reuse_existing_venv = bool(editable or in_place or running_inside_target)
     if target_dir.exists() and any(target_dir.iterdir()):
-        # Recreate stale venv cleanly unless caller requested editable/in-place reuse or we are running inside it
+        # Recreate stale venv cleanly unless caller requested editable/in-place reuse or files are locked by a running process
         if not reuse_existing_venv and (target_dir / "pyvenv.cfg").exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
-            target_dir.mkdir(parents=True, exist_ok=True)
+            stale_dir = target_dir.with_name(f".{target_dir.name}.stale_{os.getpid()}")
+            if stale_dir.exists():
+                shutil.rmtree(stale_dir, ignore_errors=True)
+            try:
+                os.rename(target_dir, stale_dir)
+            except OSError:
+                # Active process holds a lock (e.g., running Desktop Hub / Web UI); upgrade in-place instead of corrupting
+                reuse_existing_venv = True
+            else:
+                shutil.rmtree(stale_dir, ignore_errors=True)
+                target_dir.mkdir(parents=True, exist_ok=True)
     else:
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -302,6 +311,50 @@ def install_standalone(
 
     if wheelhouse_dir is not None:
         wh = Path(wheelhouse_dir).resolve()
+        has_backend = (
+            subprocess.run(
+                [
+                    str(venv_py),
+                    "-c",
+                    "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('setuptools') is not None and (importlib.util.find_spec('wheel') is not None or importlib.util.find_spec('setuptools.command.bdist_wheel') is not None) else 1)",
+                ],
+                env=venv_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                shell=False,
+                timeout=15,
+                creationflags=windowless_creationflags(),
+            ).returncode
+            == 0
+        )
+        if not has_backend and resolved_src and resolved_src.exists():
+            backend_pkgs = []
+            if any(wh.glob("setuptools*")):
+                backend_pkgs.append("setuptools")
+            if any(wh.glob("wheel*")):
+                backend_pkgs.append("wheel")
+            if backend_pkgs:
+                pre_res = subprocess.run(
+                    [
+                        str(venv_py),
+                        "-m",
+                        "pip",
+                        "install",
+                        "--no-index",
+                        "--find-links",
+                        str(wh),
+                        *backend_pkgs,
+                    ],
+                    env=venv_env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    shell=False,
+                    timeout=180,
+                    creationflags=windowless_creationflags(),
+                )
+                if pre_res.returncode == 0:
+                    has_backend = True
         cmd = [
             str(venv_py),
             "-m",
@@ -310,13 +363,13 @@ def install_standalone(
             "--no-index",
             "--find-links",
             str(wh),
-            "--no-build-isolation",
         ]
+        if has_backend:
+            cmd.append("--no-build-isolation")
         if resolved_src and resolved_src.exists():
             cmd.extend([str(d) for d in install_deps])
-            cmd.append("-e" if editable else "")
-            if not editable:
-                cmd.pop()
+            if editable:
+                cmd.append("-e")
             cmd.append(str(resolved_src))
         else:
             cmd.append("aurasprout")
@@ -691,7 +744,10 @@ def install_standalone(
         [
             str(venv_py),
             "-c",
-            "import aurasprout, auraseed; \ntry:\n import auragrid\nexcept ImportError:\n pass\nprint('CLEANROOM_OK')",
+            "import aurasprout, auraseed, httpx, pydantic; "
+            "from aurasprout.catalog.manager import SproutCatalogManager\n"
+            "try:\n import auragrid\nexcept ImportError:\n pass\n"
+            "print('CLEANROOM_OK')",
         ],
         env=venv_env,
         stdin=subprocess.DEVNULL,
