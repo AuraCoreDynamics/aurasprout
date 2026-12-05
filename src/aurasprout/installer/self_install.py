@@ -233,6 +233,79 @@ def _stage_icon_asset(candidates: Sequence[Optional[Path]], dest: Path) -> Optio
     return None
 
 
+def _python_has_tkinter(python_exe: str) -> bool:
+    """Return True if *python_exe* can import ``tkinter``."""
+    try:
+        res = subprocess.run(
+            [python_exe, "-c", "import tkinter"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            shell=False,
+            timeout=10,
+            creationflags=windowless_creationflags(),
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _find_tk_capable_python() -> Optional[str]:
+    """Search for an installed Python interpreter that supports ``tkinter``.
+
+    Uses ``auraseed``'s capability-aware discovery as the primary route when
+    available (e.g. in bundled installs), falling back to ``py -0p`` and
+    ``PATH`` lookup when ``auraseed`` is not yet installed.
+    """
+    try:
+        from auraseed.mvenv.manager import MvenvManager
+
+        best = MvenvManager()._discover_best_interpreter()
+        if best is not None and best.executable:
+            resolved = str(Path(best.executable).resolve())
+            if _python_has_tkinter(resolved):
+                return resolved
+    except Exception:
+        pass
+
+    candidates: list[str] = []
+    if os.name == "nt":
+        py_launcher = shutil.which("py")
+        if py_launcher:
+            try:
+                res = subprocess.run(
+                    [py_launcher, "-0p"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    shell=False,
+                    timeout=10,
+                    creationflags=windowless_creationflags(),
+                )
+                if res.returncode == 0:
+                    for line in res.stdout.splitlines():
+                        parts = line.strip().split(None, 1)
+                        if len(parts) == 2 and Path(parts[1].strip()).exists():
+                            candidates.append(parts[1].strip())
+            except Exception:
+                pass
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    if os.name != "nt" and Path("/usr/bin/python3").exists():
+        candidates.append("/usr/bin/python3")
+
+    seen: set[str] = set()
+    for cand in candidates:
+        resolved = str(Path(cand).resolve())
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if _python_has_tkinter(resolved):
+            return resolved
+    return None
+
+
 def install_standalone(
     *,
     dest_dir: Optional[Path] = None,
@@ -282,6 +355,10 @@ def install_standalone(
         target_dir.mkdir(parents=True, exist_ok=True)
 
     py_base = str(Path(base_python).resolve()) if base_python else sys.executable
+    if not base_python and not _python_has_tkinter(py_base):
+        tk_py = _find_tk_capable_python()
+        if tk_py:
+            py_base = tk_py
     if not (target_dir / "pyvenv.cfg").exists():
         if Path(py_base).resolve() == Path(sys.executable).resolve():
             venv.EnvBuilder(with_pip=True, system_site_packages=False).create(target_dir)

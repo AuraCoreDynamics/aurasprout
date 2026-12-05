@@ -469,27 +469,34 @@ def test_e2e_aurasprout_catalog_self_update_from_git(
     standalone_py = Path(inst_rep["python_path"])
     assert standalone_py.is_file()
 
-    # Bump upstream aurasprout repo to 0.2.1 and publish Git pointer to catalog remote
+    # Bump upstream aurasprout repo to next patch version and publish Git pointer to catalog remote
+    from aurasprout import __version__ as cur_ver
+
+    _parts = cur_ver.split(".")
+    next_ver = ".".join([*_parts[:-1], str(int(_parts[-1]) + 1)])
+
     init_py = sprout_work / "src" / "aurasprout" / "__init__.py"
     init_py.write_text(
-        init_py.read_text(encoding="utf-8").replace('__version__ = "0.2.0"', '__version__ = "0.2.1"'),
+        init_py.read_text(encoding="utf-8").replace(
+            f'__version__ = "{cur_ver}"', f'__version__ = "{next_ver}"'
+        ),
         encoding="utf-8",
     )
     for fname in ("pyproject.toml", "app.manifest.json"):
         fpath = sprout_work / fname
         fpath.write_text(
-            fpath.read_text(encoding="utf-8").replace("0.2.0", "0.2.1"),
+            fpath.read_text(encoding="utf-8").replace(cur_ver, next_ver),
             encoding="utf-8",
         )
     _git(["add", "-A"], cwd=sprout_work)
-    _git(["commit", "-m", "bump to 0.2.1"], cwd=sprout_work)
+    _git(["commit", "-m", f"bump to {next_ver}"], cwd=sprout_work)
     _git(["push", "origin", "main"], cwd=sprout_work)
 
     cat_remote = _init_bare_repo(tmp_path / "remotes" / "aurasprout-catalog.git")
     pub_paths = SproutPaths(cell_root=tmp_path / "pub_cell", user_root=tmp_path / "pub_user")
     cat_work = SproutCatalogManager(paths=pub_paths).open_writable_catalog(str(cat_remote), branch="main")
-    cat_work.publish_git_app(str(sprout_remote), branch="main", changelog="Release 0.2.1")
-    cat_work.push_git(remote_url=str(cat_remote), branch="main", commit_message="publish aurasprout 0.2.1")
+    cat_work.publish_git_app(str(sprout_remote), branch="main", changelog=f"Release {next_ver}")
+    cat_work.push_git(remote_url=str(cat_remote), branch="main", commit_message=f"publish aurasprout {next_ver}")
 
     # Client attaches catalog and runs check_self_update + self_update_from_catalog
     client_paths = SproutPaths(cell_root=client_cell, user_root=client_user)
@@ -500,8 +507,8 @@ def test_e2e_aurasprout_catalog_self_update_from_git(
     chk = check_self_update(paths=client_paths)
     assert chk["updateAvailable"] is True
     assert chk["reason"] == "newer_version"
-    assert chk["currentVersion"] == "0.2.0"
-    assert chk["latestVersion"] == "0.2.1"
+    assert chk["currentVersion"] == cur_ver
+    assert chk["latestVersion"] == next_ver
     assert chk["isGit"] is True
 
     # CLI --check smoke
@@ -521,7 +528,7 @@ def test_e2e_aurasprout_catalog_self_update_from_git(
     )
     cli_chk = json.loads(capsys.readouterr().out)
     assert cli_chk["updateAvailable"] is True
-    assert cli_chk["latestVersion"] == "0.2.1"
+    assert cli_chk["latestVersion"] == next_ver
 
     # Perform self-update (editable Git attach into standalone)
     upd = self_update_from_catalog(
@@ -531,8 +538,8 @@ def test_e2e_aurasprout_catalog_self_update_from_git(
         create_shortcut=False,
     )
     assert upd["updated"] is True
-    assert upd["previousVersion"] == "0.2.0"
-    assert upd["newVersion"] == "0.2.1"
+    assert upd["previousVersion"] == cur_ver
+    assert upd["newVersion"] == next_ver
     assert upd["editable"] is True
     assert Path(upd["sourceDir"]).is_dir()
 
@@ -551,10 +558,10 @@ def test_e2e_aurasprout_catalog_self_update_from_git(
         text=True,
         check=True,
     )
-    assert ver_out.stdout.strip().startswith("0.2.1 "), f"Got: {ver_out.stdout!r}"
+    assert ver_out.stdout.strip().startswith(f"{next_ver} "), f"Got: {ver_out.stdout!r}"
 
     # Re-checking now reports up_to_date
     chk2 = check_self_update(paths=client_paths)
     assert chk2["updateAvailable"] is False
     assert chk2["reason"] == "up_to_date"
-    assert chk2["currentVersion"] == "0.2.1"
+    assert chk2["currentVersion"] == next_ver

@@ -2167,7 +2167,10 @@ class SproutDesktopHub:
 def launch_desktop_hub(paths: Optional[SproutPaths] = None) -> int:
     if not HAS_TK:
         print(
-            "[AuraSprout GUI] Tkinter is not available in this Python environment.", file=sys.stderr
+            "[AuraSprout GUI] Tkinter is not available in this Python environment. "
+            "Re-install with a Python that includes Tcl/Tk "
+            "(e.g. 'aurasprout self-install --base-python <python-with-tk>' or install 'python3-tk' on Linux).",
+            file=sys.stderr,
         )
         return 1
     root = tk.Tk()

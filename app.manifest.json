@@ -2,7 +2,7 @@
   "$schema": "https://auragrid.io/schemas/app.manifest.schema.json",
   "appId": "aurasprout",
   "name": "AuraSprout - Off-Grid Local App Hub & Packager",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-privilege .apkg packager, catalog/source distributor, user-space installer, and off-grid single-machine auragrid-api process & MAS runner.",
   "websiteUrl": "https://auracoredynamics.com/aurasprout/",
   "repositoryUrl": "https://github.com/AuraCoreDynamics/aurasprout.git",
