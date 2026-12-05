@@ -205,10 +205,18 @@ class SproutInstallerEngine:
     @classmethod
     def _can_skip_build_isolation(cls, python_exe: Path, project_dir: Path) -> bool:
         mods = cls._build_backend_modules(project_dir)
+        needs_wheel = "setuptools" in mods
         probe = (
             "import importlib.util, sys; "
             f"mods = {mods!r}; "
-            "sys.exit(0 if all(importlib.util.find_spec(m) is not None for m in mods) else 1)"
+            "ok = all(importlib.util.find_spec(m) is not None for m in mods); "
+            + (
+                'ok = ok and (importlib.util.find_spec("wheel") is not None '
+                'or importlib.util.find_spec("setuptools.command.bdist_wheel") is not None); '
+                if needs_wheel
+                else ""
+            )
+            + "sys.exit(0 if ok else 1)"
         )
         res = subprocess.run(
             [str(Path(python_exe).resolve()), "-c", probe],
