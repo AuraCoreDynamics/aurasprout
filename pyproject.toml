@@ -9,7 +9,7 @@ description = "User-space zero-privilege AuraGrid cell coordination, application
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "auraseed>=1.2.0",
+    "auraseed>=1.1.0",
     "pydantic>=2.0.0",
     "httpx>=0.25.0",
 ]
