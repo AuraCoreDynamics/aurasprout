@@ -552,3 +552,36 @@ def test_get_app_manifest_and_launch_entry_point_resolve_workspace_and_standalon
     proc = engine.launch_entry_point("bw-mock")
     assert proc.pid == 12345
     assert launched and launched[0][-3:] == ["-m", "bw_mock.cli", "gui"]
+
+
+def test_self_install_bootstrap_imports_without_third_party_deps(tmp_path: Path) -> None:
+    """Clean host Python (no httpx/pydantic) must import install_standalone for zip setup.py."""
+    import venv
+    import auraseed
+
+    clean_venv = tmp_path / "clean_host_venv"
+    venv.EnvBuilder(with_pip=False, system_site_packages=False).create(clean_venv)
+    is_win = platform.system().lower() == "windows"
+    clean_py = clean_venv / ("Scripts" if is_win else "bin") / ("python.exe" if is_win else "python")
+    if not clean_py.exists() and not is_win:
+        clean_py = clean_venv / "bin" / "python3"
+    assert clean_py.exists()
+
+    sprout_src = Path(__file__).resolve().parents[1] / "src"
+    seed_root = Path(auraseed.__file__).resolve().parents[1]
+    script = (
+        "import sys; "
+        f"sys.path.insert(0, {str(sprout_src)!r}); "
+        f"sys.path.insert(0, {str(seed_root)!r}); "
+        "from aurasprout.installer.self_install import install_standalone; "
+        "print('BOOTSTRAP_IMPORT_OK')"
+    )
+    res = subprocess.run(
+        [str(clean_py), "-I", "-c", script],
+        capture_output=True,
+        text=True,
+        shell=False,
+        timeout=30,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert "BOOTSTRAP_IMPORT_OK" in res.stdout

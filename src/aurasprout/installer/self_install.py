@@ -12,13 +12,9 @@ import sys
 import venv
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from aurasprout import __version__ as _AURASPROUT_VERSION
-from aurasprout.catalog.crypto import extract_archive_safely
-from aurasprout.catalog.git_catalog import clone_or_update_git_app, git_repo_status, parse_git_source
-from aurasprout.catalog.manager import SproutCatalogManager
-from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import (
     SproutPaths,
     default_user_data_root,
@@ -31,9 +27,12 @@ from aurasprout.installer.autostart import (
     resolve_windowless_python,
     write_windowless_pyw_launcher,
 )
-from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
 from aurasprout.skills_bundle import stage_aurasprout_bundle
+
+if TYPE_CHECKING:
+    from aurasprout.catalog.manager import SproutCatalogManager
+    from aurasprout.catalog.sources import CatalogSourcesRegistry
 
 _LOG = logging.getLogger(__name__)
 
@@ -759,6 +758,8 @@ def _current_self_install_state(paths: SproutPaths) -> Dict[str, Any]:
     current_sha = ""
     dirty = False
     if source_path is not None and (source_path / ".git").is_dir():
+        from aurasprout.catalog.git_catalog import git_repo_status
+
         st = git_repo_status(source_path)
         current_sha = str(st.get("commitSha") or "")
         dirty = bool(st.get("dirty"))
@@ -786,6 +787,9 @@ def check_self_update(
     sources_registry: Optional[CatalogSourcesRegistry] = None,
 ) -> Dict[str, Any]:
     """Check attached catalogs (or *source*) for a newer AuraSprout version or Git commit."""
+    from aurasprout.catalog.manager import SproutCatalogManager
+    from aurasprout.catalog.sources import CatalogSourcesRegistry
+
     resolved_paths = paths or SproutPaths()
     cat_mgr = catalog_manager or SproutCatalogManager(paths=resolved_paths)
     reg = sources_registry or CatalogSourcesRegistry(paths=resolved_paths)
@@ -889,6 +893,14 @@ def self_update_from_catalog(
 ) -> Dict[str, Any]:
     """Update the standalone AuraSprout installation from an `.apkg` or Git-hosted catalog entry."""
     import tempfile
+
+    from aurasprout.catalog.crypto import extract_archive_safely
+    from aurasprout.catalog.git_catalog import (
+        clone_or_update_git_app,
+        git_repo_status,
+        parse_git_source,
+    )
+    from aurasprout.catalog.manager import SproutCatalogManager
 
     resolved_paths = paths or SproutPaths()
     cat_mgr = SproutCatalogManager(paths=resolved_paths)
@@ -1119,6 +1131,8 @@ def uninstall_self(
         apps_registry = InstalledAppsRegistry(paths=paths)
         apps_registry.unregister("aurasprout")
         if remove_apps:
+            from aurasprout.installer.engine import SproutInstallerEngine
+
             engine = SproutInstallerEngine(paths=paths)
             for app_rec in list(engine.registry.list_all()):
                 if engine.uninstall_app(app_rec.app_id, remove_mvenv=remove_mvenvs):
@@ -1217,6 +1231,8 @@ def uninstall_self(
     # Detach any leftover active junctions inside user_root/apps before rmtree
     apps_parent = resolved_user_root / "apps"
     if remove_apps and apps_parent.is_dir():
+        from aurasprout.installer.engine import SproutInstallerEngine
+
         for app_dir in apps_parent.iterdir():
             SproutInstallerEngine._detach_link_or_junction(app_dir / "active")
 
