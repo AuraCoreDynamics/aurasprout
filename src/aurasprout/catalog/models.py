@@ -11,7 +11,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from aurasprout.contracts.paths import validate_identifier
 
@@ -114,29 +114,177 @@ class GuiEntryPoint:
 @dataclass
 class PythonMasConfig:
     script_path: Optional[str] = None
+    working_directory: Optional[str] = None
     arguments: Optional[str] = None
     python_executable: str = "python"
+    environment: Dict[str, str] = field(default_factory=dict)
     managed_venv: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PythonMasConfig":
+        raw_env = data.get("environment") or {}
         return cls(
             script_path=data.get("scriptPath") or data.get("script_path"),
+            working_directory=data.get("workingDirectory") or data.get("working_directory"),
             arguments=data.get("arguments"),
             python_executable=str(
                 data.get("pythonExecutable") or data.get("python_executable") or "python"
             ),
-            managed_venv=data.get("managedVenv") or data.get("managed_venv"),
+            environment={str(k): str(v) for k, v in raw_env.items()}
+            if isinstance(raw_env, dict)
+            else {},
+            managed_venv=(
+                data.get("managedVenv")
+                or data.get("managed_venv")
+                or data.get("managedVenvName")
+                or data.get("managed_venv_name")
+            ),
         )
 
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"pythonExecutable": self.python_executable}
         if self.script_path is not None:
             payload["scriptPath"] = self.script_path
+        if self.working_directory is not None:
+            payload["workingDirectory"] = self.working_directory
         if self.arguments is not None:
             payload["arguments"] = self.arguments
+        if self.environment:
+            payload["environment"] = dict(self.environment)
         if self.managed_venv is not None:
             payload["managedVenv"] = self.managed_venv
+        return payload
+
+
+@dataclass
+class CSharpMasConfig:
+    """C# MAS execution configuration (`app.manifest.schema.json#/definitions/csharpMasConfig`)."""
+
+    assembly_path: str
+    type_name: Optional[str] = None
+    environment: Dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "CSharpMasConfig":
+        assembly = str(data.get("assemblyPath") or data.get("assembly_path") or "").strip()
+        if not assembly:
+            raise ValueError("CSharpMasConfig requires non-empty assemblyPath")
+        raw_type = data.get("typeName") or data.get("type_name")
+        type_name = str(raw_type).strip() if raw_type is not None and str(raw_type).strip() else None
+        raw_env = data.get("environment") or {}
+        return cls(
+            assembly_path=assembly,
+            type_name=type_name,
+            environment={str(k): str(v) for k, v in raw_env.items()}
+            if isinstance(raw_env, dict)
+            else {},
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"assemblyPath": self.assembly_path}
+        if self.type_name is not None:
+            payload["typeName"] = self.type_name
+        if self.environment:
+            payload["environment"] = dict(self.environment)
+        return payload
+
+
+@dataclass
+class ContainerMasConfig:
+    """Container / WrappedTask MAS execution configuration (`app.manifest.schema.json#/definitions/containerMasConfig`)."""
+
+    image: str
+    container_name: Optional[str] = None
+    command: Optional[Union[str, List[str]]] = None
+    args: List[str] = field(default_factory=list)
+    extra_args: Optional[str] = None
+    ports: Dict[str, str] = field(default_factory=dict)
+    volumes: Dict[str, str] = field(default_factory=dict)
+    environment: Dict[str, str] = field(default_factory=dict)
+    memory_limit_mb: Optional[int] = None
+    cpu_shares: Optional[int] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ContainerMasConfig":
+        image = str(data.get("image") or "").strip()
+        if not image:
+            raise ValueError("ContainerMasConfig requires non-empty image")
+        raw_cmd = data.get("command")
+        cmd: Optional[Union[str, List[str]]] = None
+        if isinstance(raw_cmd, list):
+            cmd = [str(c) for c in raw_cmd]
+        elif raw_cmd is not None:
+            cmd = str(raw_cmd)
+        raw_mem = data.get("memoryLimitMb") if data.get("memoryLimitMb") is not None else data.get("memory_limit_mb")
+        raw_cpu = data.get("cpuShares") if data.get("cpuShares") is not None else data.get("cpu_shares")
+        return cls(
+            image=image,
+            container_name=data.get("containerName") or data.get("container_name"),
+            command=cmd,
+            args=[str(a) for a in (data.get("args") or [])],
+            extra_args=data.get("extraArgs") or data.get("extra_args"),
+            ports={str(k): str(v) for k, v in (data.get("ports") or {}).items()},
+            volumes={str(k): str(v) for k, v in (data.get("volumes") or {}).items()},
+            environment={str(k): str(v) for k, v in (data.get("environment") or {}).items()},
+            memory_limit_mb=int(raw_mem) if raw_mem is not None else None,
+            cpu_shares=int(raw_cpu) if raw_cpu is not None else None,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"image": self.image}
+        if self.container_name is not None:
+            payload["containerName"] = self.container_name
+        if self.command is not None:
+            payload["command"] = list(self.command) if isinstance(self.command, list) else self.command
+        if self.args:
+            payload["args"] = list(self.args)
+        if self.extra_args is not None:
+            payload["extraArgs"] = self.extra_args
+        if self.ports:
+            payload["ports"] = dict(self.ports)
+        if self.volumes:
+            payload["volumes"] = dict(self.volumes)
+        if self.environment:
+            payload["environment"] = dict(self.environment)
+        if self.memory_limit_mb is not None:
+            payload["memoryLimitMb"] = int(self.memory_limit_mb)
+        if self.cpu_shares is not None:
+            payload["cpuShares"] = int(self.cpu_shares)
+        return payload
+
+
+@dataclass
+class PowerShellMasConfig:
+    """PowerShell MAS execution configuration (`app.manifest.schema.json#/definitions/powerShellMasConfig`)."""
+
+    script_path: str
+    working_directory: Optional[str] = None
+    arguments: Optional[str] = None
+    environment: Dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PowerShellMasConfig":
+        script = str(data.get("scriptPath") or data.get("script_path") or "").strip()
+        if not script:
+            raise ValueError("PowerShellMasConfig requires non-empty scriptPath")
+        raw_env = data.get("environment") or {}
+        return cls(
+            script_path=script,
+            working_directory=data.get("workingDirectory") or data.get("working_directory"),
+            arguments=data.get("arguments"),
+            environment={str(k): str(v) for k, v in raw_env.items()}
+            if isinstance(raw_env, dict)
+            else {},
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"scriptPath": self.script_path}
+        if self.working_directory is not None:
+            payload["workingDirectory"] = self.working_directory
+        if self.arguments is not None:
+            payload["arguments"] = self.arguments
+        if self.environment:
+            payload["environment"] = dict(self.environment)
         return payload
 
 
@@ -155,6 +303,10 @@ class MasDefinition:
     appraisal_threshold: Optional[float] = None
     remoting: Optional[Dict[str, Any]] = None
     python_config: Optional[PythonMasConfig] = None
+    csharp_config: Optional[CSharpMasConfig] = None
+    container_config: Optional[ContainerMasConfig] = None
+    powershell_config: Optional[PowerShellMasConfig] = None
+    csharp_config_key: str = "csharpConfig"
     extra_configs: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -168,10 +320,17 @@ class MasDefinition:
             raise ValueError(f"Invalid ExecutionRuntime {runtime!r}")
         py_raw = data.get("pythonConfig") or data.get("python_config")
         py_cfg = PythonMasConfig.from_dict(py_raw) if isinstance(py_raw, dict) else None
-        extra: Dict[str, Any] = {}
-        for k in ("containerConfig", "cSharpConfig", "csharpConfig", "powerShellConfig"):
-            if k in data and isinstance(data[k], dict):
-                extra[k] = data[k]
+
+        csharp_key = "cSharpConfig" if isinstance(data.get("cSharpConfig"), dict) else "csharpConfig"
+        cs_raw = data.get("csharpConfig") or data.get("cSharpConfig") or data.get("csharp_config")
+        cs_cfg = CSharpMasConfig.from_dict(cs_raw) if isinstance(cs_raw, dict) else None
+
+        cont_raw = data.get("containerConfig") or data.get("container_config")
+        cont_cfg = ContainerMasConfig.from_dict(cont_raw) if isinstance(cont_raw, dict) else None
+
+        ps_raw = data.get("powerShellConfig") or data.get("powershell_config")
+        ps_cfg = PowerShellMasConfig.from_dict(ps_raw) if isinstance(ps_raw, dict) else None
+
         return cls(
             mas_id=mas_id,
             mode=mode,
@@ -188,7 +347,10 @@ class MasDefinition:
             appraisal_threshold=data.get("appraisalThreshold"),
             remoting=data.get("remoting"),
             python_config=py_cfg,
-            extra_configs=extra,
+            csharp_config=cs_cfg,
+            container_config=cont_cfg,
+            powershell_config=ps_cfg,
+            csharp_config_key=csharp_key,
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -215,6 +377,12 @@ class MasDefinition:
             payload["remoting"] = dict(self.remoting)
         if self.python_config is not None:
             payload["pythonConfig"] = self.python_config.to_dict()
+        if self.csharp_config is not None:
+            payload[self.csharp_config_key] = self.csharp_config.to_dict()
+        if self.container_config is not None:
+            payload["containerConfig"] = self.container_config.to_dict()
+        if self.powershell_config is not None:
+            payload["powerShellConfig"] = self.powershell_config.to_dict()
         payload.update(self.extra_configs)
         return payload
 
