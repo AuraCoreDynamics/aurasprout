@@ -26,18 +26,31 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
         app_id_esc = html.escape(app.app_id)
         desc_esc = html.escape(app.description or "No description provided.")
         tags_html = " ".join(f'<span class="pill">{html.escape(t)}</span>' for t in app.tags)
-        sha_str = html.escape(v_info.bundle_sha256 if v_info else "")
-        sha_short = f"{sha_str[:16]}..." if sha_str else "none"
+        is_git_entry = bool(v_info and v_info.is_git)
+        sha_str = html.escape(
+            (v_info.git_commit_sha or "") if is_git_entry else (v_info.bundle_sha256 if v_info else "")
+        )
+        sha_label = "Git Commit:" if is_git_entry else "SHA-256:"
+        sha_short = f"{sha_str[:16]}..." if sha_str else (html.escape(v_info.git_ref or "HEAD") if is_git_entry and v_info else "none")
         letter = html.escape((app.display_name or app.app_id)[:1].upper() or "A")
         bundle_url = html.escape(
             (
-                v_info.bundle_url
-                if v_info and v_info.bundle_url
-                else f"apps/{app_id_esc}/{app_id_esc}-{v_str}.apkg"
+                v_info.git_url or "#"
+                if is_git_entry and v_info
+                else (
+                    v_info.bundle_url
+                    if v_info and v_info.bundle_url
+                    else f"apps/{app_id_esc}/{app_id_esc}-{v_str}.apkg"
+                )
             )
         )
+        download_btn_html = (
+            f'<a href="{bundle_url}" target="_blank" rel="noopener noreferrer" class="btn-download">Git Repo</a>'
+            if is_git_entry
+            else f'<a href="{bundle_url}" class="btn-download" download>Download .apkg</a>'
+        )
         ver_options = "".join(
-            f'<option value="{html.escape(ver_k)}">v{html.escape(ver_k)} ({html.escape(ver_obj.channel)})</option>'
+            f'<option value="{html.escape(ver_k)}">v{html.escape(ver_k)} ({html.escape(ver_obj.channel)}{" · git" if ver_obj.is_git else ""})</option>'
             for ver_k, ver_obj in sorted(app.versions.items(), reverse=True)
         )
 
@@ -55,7 +68,8 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
         ext_links_html = f'<div class="ext-links">{" ".join(ext_links)}</div>' if ext_links else ""
 
         cat_base_esc = html.escape(catalog_url.rstrip("/")) if catalog_url else "."
-        sha_js = html.escape(json.dumps(v_info.bundle_sha256 if v_info else ""), quote=True)
+        copy_val = (v_info.git_commit_sha or v_info.git_url or "") if is_git_entry and v_info else (v_info.bundle_sha256 if v_info else "")
+        sha_js = html.escape(json.dumps(copy_val), quote=True)
         app_id_js = html.escape(json.dumps(app.app_id), quote=True)
         ver_js = html.escape(
             json.dumps(v_info.version if v_info else app.latest_version), quote=True
@@ -82,8 +96,8 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
           </div>
           <div class="card-actions">
             <select class="ver-select" aria-label="Available versions">{ver_options}</select>
-            <div class="checksum-bar" title="SHA-256: {sha_str}">
-              <span>SHA-256:</span>
+            <div class="checksum-bar" title="{sha_label} {sha_str}">
+              <span>{sha_label}</span>
               <span class="checksum-hash">{sha_short}</span>
               <button class="copy-btn" type="button" onclick="copyText({
                 sha_js
@@ -104,7 +118,7 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
             }, {ver_js})">
                 Install CLI Command
               </button>
-              <a href="{bundle_url}" class="btn-download" download>Download .apkg</a>
+              {download_btn_html}
             </div>
           </div>
         </div>"""

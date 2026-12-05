@@ -7,8 +7,16 @@ import platform
 import re
 import shlex
 import stat
+import subprocess
 from pathlib import Path
 from typing import List, Optional
+
+
+def windowless_creationflags() -> int:
+    """Return Windows `CREATE_NO_WINDOW` creationflag (or `0` on non-Windows)."""
+    if platform.system().lower() == "windows":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return 0
 
 
 def is_junction_or_reparse(path: Path) -> bool:

@@ -21,6 +21,7 @@ from auraseed.mvenv.manager import MvenvManager
 from auraseed.mvenv.models import MvenvCreateRequest, MvenvRecord
 
 from aurasprout.catalog.crypto import extract_archive_safely, verify_sha256
+from aurasprout.catalog.git_catalog import clone_or_update_git_app
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.models import AppManifest
 from aurasprout.contracts.paths import (
@@ -169,10 +170,32 @@ class SproutInstallerEngine:
         if not target_dir.exists():
             return
         git_dir = target_dir / ".git"
-        if not git_dir.exists():
+        inside_worktree = False
+        if git_dir.exists():
+            inside_worktree = True
+        else:
+            try:
+                chk = subprocess.run(
+                    ["git", "rev-parse", "--is-inside-work-tree"],
+                    cwd=str(target_dir),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    creationflags=windowless_creationflags(),
+                )
+                inside_worktree = chk.returncode == 0 and chk.stdout.strip().lower() == "true"
+            except OSError:
+                inside_worktree = False
+        if not inside_worktree:
             try:
                 subprocess.run(
-                    ["git", "init"], cwd=str(target_dir), capture_output=True, check=False
+                    ["git", "init"],
+                    cwd=str(target_dir),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    check=False,
+                    creationflags=windowless_creationflags(),
                 )
             except OSError:
                 pass
@@ -181,23 +204,29 @@ class SproutInstallerEngine:
                 res = subprocess.run(
                     ["git", "remote"],
                     cwd=str(target_dir),
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     check=False,
+                    creationflags=windowless_creationflags(),
                 )
                 if "origin" not in res.stdout.split():
                     subprocess.run(
                         ["git", "remote", "add", "origin", str(repo_url)],
                         cwd=str(target_dir),
+                        stdin=subprocess.DEVNULL,
                         capture_output=True,
                         check=False,
+                        creationflags=windowless_creationflags(),
                     )
                 else:
                     subprocess.run(
                         ["git", "remote", "set-url", "origin", str(repo_url)],
                         cwd=str(target_dir),
+                        stdin=subprocess.DEVNULL,
                         capture_output=True,
                         check=False,
+                        creationflags=windowless_creationflags(),
                     )
             except OSError:
                 pass
@@ -220,10 +249,12 @@ class SproutInstallerEngine:
         )
         res = subprocess.run(
             [str(Path(python_exe).resolve()), "-c", probe],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             shell=False,
             timeout=20,
+            creationflags=windowless_creationflags(),
         )
         return res.returncode == 0
 
@@ -254,6 +285,7 @@ class SproutInstallerEngine:
             text=True,
             shell=False,
             timeout=timeout,
+            creationflags=windowless_creationflags(),
         )
         if res.returncode != 0:
             raise RuntimeError(
@@ -638,10 +670,12 @@ class SproutInstallerEngine:
             cmd_res = subprocess.run(
                 tokens,
                 cwd=str(install_root),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 shell=False,
                 timeout=120,
+                creationflags=windowless_creationflags(),
             )
             if cmd_res.returncode != 0:
                 raise RuntimeError(
@@ -891,10 +925,78 @@ class SproutInstallerEngine:
         base_python: Optional[str] = None,
         create_shortcut: bool = False,
         port: Optional[int] = None,
+        workspace_dir: Optional[Path] = None,
+        editable: Optional[bool] = None,
     ) -> InstalledAppRecord:
+        _, app_entry, ver_entry = self.catalog_manager.resolve_catalog_entry(
+            source=source,
+            app_id=app_id,
+            version=version,
+            channel=channel,
+        )
+        if ver_entry.is_git:
+            if not ver_entry.git_url:
+                raise ValueError(
+                    f"Git catalog entry {app_id!r} v{ver_entry.version} is missing gitUrl"
+                )
+            safe_id = validate_identifier(app_entry.app_id or app_id, "appId")
+            existing = self.registry.get(safe_id)
+            standalone_dir = (self.paths.user_root / "standalone").resolve()
+            existing_is_standalone = (
+                existing is not None
+                and Path(existing.install_path).resolve() == standalone_dir
+            )
+            install_root = (
+                Path(dest_dir).resolve()
+                if dest_dir is not None
+                else (
+                    Path(existing.install_path).resolve()
+                    if existing is not None and not existing_is_standalone
+                    else validate_within_root(self.registry.apps_dir, safe_id)
+                )
+            )
+            clone_dir = (
+                Path(workspace_dir).resolve()
+                if workspace_dir is not None
+                else (install_root / "source").resolve()
+            )
+            sync_res = clone_or_update_git_app(
+                ver_entry.git_url,
+                clone_dir,
+                ref=ver_entry.git_ref,
+            )
+            app_workspace = (
+                validate_within_root(sync_res.repo_dir, ver_entry.git_subdir)
+                if ver_entry.git_subdir
+                else sync_res.repo_dir
+            )
+            use_editable = True if editable is None else bool(editable)
+            if use_editable:
+                return self.attach_workspace(
+                    workspace_dir=app_workspace,
+                    app_id=safe_id,
+                    mvenv_name=mvenv_name,
+                    base_python=base_python,
+                    create_shortcut=create_shortcut,
+                    port=port or ver_entry.default_port,
+                    dest_dir=install_root,
+                    channel=ver_entry.channel,
+                    repository_url=ver_entry.git_url,
+                )
+            return self.install_from_directory(
+                source_dir=app_workspace,
+                dest_dir=install_root,
+                mvenv_name=mvenv_name,
+                base_python=base_python,
+                editable=False,
+                create_shortcut=create_shortcut,
+                port=port or ver_entry.default_port,
+                channel=ver_entry.channel,
+            )
+
         dl_dir = Path(tempfile.mkdtemp(prefix="aurasprout_cat_install_"))
         try:
-            bundle_path, ver_entry = self.catalog_manager.download_verified_package(
+            bundle_path, dl_ver = self.catalog_manager.download_verified_package(
                 source=source,
                 app_id=app_id,
                 version=version,
@@ -904,12 +1006,12 @@ class SproutInstallerEngine:
             return self.install_from_package(
                 package_path=bundle_path,
                 dest_dir=dest_dir,
-                expected_sha256=ver_entry.bundle_sha256 or None,
+                expected_sha256=dl_ver.bundle_sha256 or None,
                 mvenv_name=mvenv_name,
                 base_python=base_python,
                 create_shortcut=create_shortcut,
-                port=port or ver_entry.default_port,
-                channel=ver_entry.channel,
+                port=port or dl_ver.default_port,
+                channel=dl_ver.channel,
             )
         finally:
             shutil.rmtree(dl_dir, ignore_errors=True)
@@ -1139,6 +1241,9 @@ class SproutInstallerEngine:
         create_shortcut: bool = False,
         port: Optional[int] = None,
         skills_dir: Optional[Path] = None,
+        dest_dir: Optional[Path] = None,
+        channel: str = "dev",
+        repository_url: Optional[str] = None,
     ) -> InstalledAppRecord:
         """Attach a local source code directory/workspace directly to AuraSprout.
 
@@ -1155,12 +1260,17 @@ class SproutInstallerEngine:
         manifest = AppManifest.from_file(ws_root)
         resolved_app_id = validate_identifier(app_id or manifest.app_id, "appId")
         ver = validate_identifier(manifest.version, "version")
+        resolved_repo_url = manifest.repository_url or repository_url
 
         existing_record = self.registry.get(resolved_app_id)
         install_root = (
-            Path(existing_record.install_path).resolve()
-            if existing_record
-            else (self.paths.apps_dir / resolved_app_id).resolve()
+            Path(dest_dir).resolve()
+            if dest_dir is not None
+            else (
+                Path(existing_record.install_path).resolve()
+                if existing_record
+                else (self.paths.apps_dir / resolved_app_id).resolve()
+            )
         )
         install_root.mkdir(parents=True, exist_ok=True)
         app_data_dir = install_root / "app_data"
@@ -1179,7 +1289,7 @@ class SproutInstallerEngine:
         self._create_active_junction(active_link, ws_root)
 
         # 2. Ensure git tracking and origin remote if repositoryUrl is declared
-        self._ensure_git_tracking(ws_root, manifest.repository_url)
+        self._ensure_git_tracking(ws_root, resolved_repo_url)
 
         # 3. Ensure mvenv
         mvenv_rec = self._ensure_mvenv(manifest, mvenv_name, base_python, sovereign=True)
@@ -1309,7 +1419,7 @@ class SproutInstallerEngine:
             previous_versions=prev_versions,
             attached_mode="workspace",
             source_path=str(ws_root),
-            repository_url=manifest.repository_url,
+            repository_url=resolved_repo_url,
         )
 
         prev_vol: Dict[str, bool] = {}
@@ -1336,13 +1446,13 @@ class SproutInstallerEngine:
             mvenv_name=mvenv_rec.name,
             mvenv_path=mvenv_rec.path,
             python_path=str(python_exe),
-            channel="dev",
+            channel=channel,
             port=assigned_port,
             services=service_states,
             launchers=launchers,
             registered_skills=registered_skills,
             previous_versions=prev_versions,
-            repository_url=manifest.repository_url,
+            repository_url=resolved_repo_url,
             attached_mode="workspace",
             source_path=str(ws_root),
         )

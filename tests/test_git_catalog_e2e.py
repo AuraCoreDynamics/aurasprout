@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -252,3 +253,308 @@ def test_e2e_git_catalog_push_pull_install_and_api_refresh(
     )
     assert rec_extra.app_id == "git-extra"
     assert rec_extra.version == "0.2.0"
+
+
+def test_e2e_git_hosted_editable_app_catalog_and_desktop_hub(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """E2E: publish Git-hosted app to remote Git catalog, install as editable workspace, update, and verify Desktop Hub."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("AURASEED_DISABLE_SHORTCUTS", "1")
+    monkeypatch.setenv("AURASPROUT_BASE_PYTHON", sys.executable)
+
+    # 1. Create a Git-hosted application repository (bare remote + initial commit)
+    app_remote = _init_bare_repo(tmp_path / "remotes" / "editable-app.git")
+    app_seed = _create_sample_app(tmp_path / "app_seed", "editable-app", "0.1.0", "live-v1")
+    (app_seed / "pyproject.toml").write_text(
+        "[build-system]\nrequires = ['setuptools']\nbuild-backend = 'setuptools.build_meta'\n"
+        "[project]\nname = 'editable-app'\nversion = '0.1.0'\n"
+        "[tool.setuptools]\npackages = ['editable_app']\n",
+        encoding="utf-8",
+    )
+    _git(["init", "--initial-branch=main"], cwd=app_seed)
+    _git(["config", "user.name", "Test Author"], cwd=app_seed)
+    _git(["config", "user.email", "test@auracore.local"], cwd=app_seed)
+    _git(["add", "-A"], cwd=app_seed)
+    _git(["commit", "-m", "initial commit"], cwd=app_seed)
+    _git(["remote", "add", "origin", str(app_remote)], cwd=app_seed)
+    _git(["push", "-u", "origin", "main"], cwd=app_seed)
+
+    # 2. Create an empty bare Git catalog remote (simulating a fresh GitHub catalog repo)
+    cat_remote = _init_bare_repo(tmp_path / "remotes" / "public-catalog.git")
+
+    pub_paths = SproutPaths(cell_root=tmp_path / "pub_cell", user_root=tmp_path / "pub_user")
+    pub_mgr = SproutCatalogManager(paths=pub_paths)
+    work_mgr = pub_mgr.open_writable_catalog(str(cat_remote), branch="main")
+    ver_entry = work_mgr.publish_git_app(
+        str(app_remote),
+        branch="main",
+        channel="stable",
+        changelog="Initial Git source release",
+    )
+    assert ver_entry.is_git is True
+    assert ver_entry.source_type == "git"
+    assert ver_entry.git_url == str(app_remote)
+    assert ver_entry.git_ref == "main"
+    assert ver_entry.git_commit_sha
+
+    # Verify catalog.json validates against auragrid-api catalog.schema.json
+    schema_path = (
+        Path(__file__).resolve().parents[2] / "auragrid-api" / "schemas" / "catalog.schema.json"
+    )
+    if schema_path.is_file():
+        from jsonschema import Draft7Validator, FormatChecker
+
+        catalog_schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        catalog_data = json.loads((work_mgr.catalog_dir / "catalog.json").read_text(encoding="utf-8"))
+        Draft7Validator(catalog_schema, format_checker=FormatChecker()).validate(catalog_data)
+    html_text = (work_mgr.catalog_dir / "index.html").read_text(encoding="utf-8")
+    assert "Git Repo" in html_text
+    assert "Download .apkg" not in html_text
+
+    push_res = work_mgr.push_git(remote_url=str(cat_remote), branch="main", commit_message="add editable-app")
+    assert push_res["appCount"] == 1
+
+    # 3. Consumer connects to the Git catalog and installs editable-app
+    cons_paths = SproutPaths(cell_root=tmp_path / "cons_cell", user_root=tmp_path / "cons_user")
+    mvenv_mgr = MvenvManager(tmp_path / "cons_mvenvs")
+    mvenv_mgr.create_venv(
+        MvenvCreateRequest(name="sprout-editable-app", base_python=sys.executable, sovereign=False)
+    )
+    engine = SproutInstallerEngine(paths=cons_paths, mvenv_manager=mvenv_mgr)
+    rec = engine.install_from_catalog(
+        source=str(cat_remote),
+        app_id="editable-app",
+        channel="stable",
+    )
+    assert rec.attached_mode == "workspace"
+    assert rec.source_path is not None
+    cloned_src = Path(rec.source_path)
+    assert (cloned_src / ".git").is_dir()
+    assert rec.repository_url == str(app_remote)
+
+    # Verify editable install: modifying cloned_src/editable_app/__init__.py takes effect immediately
+    probe = subprocess.run(
+        [rec.python_path, "-c", "import editable_app; print(editable_app.GREETING)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert probe.stdout.strip() == "live-v1"
+
+    init_file = cloned_src / "editable_app" / "__init__.py"
+    init_file.write_text('__version__ = "0.1.0"\nGREETING = "edited-locally"\n', encoding="utf-8")
+    probe2 = subprocess.run(
+        [rec.python_path, "-c", "import editable_app; print(editable_app.GREETING)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert probe2.stdout.strip() == "edited-locally"
+
+    # Dirty local checkout protects user edits on catalog update
+    with pytest.raises(RuntimeError, match="uncommitted local changes"):
+        engine.install_from_catalog(source=str(cat_remote), app_id="editable-app", channel="stable")
+
+    # Commit local change or test Desktop Hub panel wiring if Tkinter is available
+    try:
+        import tkinter as tk
+    except (ImportError, ModuleNotFoundError):
+        return
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        return
+
+    from aurasprout.ui.desktop import SproutDesktopHub
+
+    hub = None
+    try:
+        hub = SproutDesktopHub(
+            root=root, paths=pub_paths, mvenv_manager=mvenv_mgr, installer_engine=engine
+        )
+        assert hub.catalog_panel.show_manage_actions is True
+        hub.sources_registry.attach_source(str(cat_remote), label="Public Git Catalog", branch="main", set_default=True)
+        hub.refresh_sources(select_url=str(cat_remote))
+        hub.catalog_panel._on_catalog_loaded(work_mgr.manifest, str(cat_remote), work_dir=work_mgr.catalog_dir)
+        assert "editable-app" in hub.catalog_tree.get_children()
+        hub.catalog_tree.selection_set("editable-app")
+        hub.catalog_panel._on_catalog_app_selected()
+        ver_children = list(hub.catalog_versions_tree.get_children())
+        assert ver_children == ["0.1.0"]
+        ver_vals = hub.catalog_versions_tree.item("0.1.0", "values")
+        assert ver_vals[2] == "git"
+        assert hub.catalog_panel.install_editable_var.get() is True
+
+        # Verify animated busy indicator & progress bar toggle cleanly
+        hub._set_busy(True, "Syncing Git catalog...")
+        root.update_idletasks()
+        assert hub._busy_count == 1
+        assert hub.status_var.get() == "Syncing Git catalog..."
+        assert hub.progress_bar.winfo_manager() == "pack"
+        hub._set_busy(False)
+        root.update_idletasks()
+        assert hub._busy_count == 0
+        assert hub.progress_bar.winfo_manager() == ""
+    finally:
+        import gc
+
+        if hub is not None:
+            hub.close()
+        else:
+            root.destroy()
+        del hub, root
+        gc.collect()
+
+
+def test_e2e_aurasprout_catalog_self_update_from_git(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """E2E: standalone AuraSprout checks attached Git catalog and self-updates 0.2.0 -> 0.2.1."""
+    import shutil
+    from aurasprout.installer.self_install import (
+        check_self_update,
+        install_standalone,
+        self_update_from_catalog,
+    )
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("AURASEED_DISABLE_SHORTCUTS", "1")
+
+    repo_root = Path(__file__).resolve().parents[1]
+    sibling_seed = repo_root.parent / "auraseed"
+
+    # Stage a Git repo for aurasprout at 0.2.0 -> push -> bump to 0.2.1 -> push
+    sprout_remote = _init_bare_repo(tmp_path / "remotes" / "aurasprout.git")
+    sprout_work = tmp_path / "aurasprout_upstream"
+    shutil.copytree(
+        repo_root,
+        sprout_work,
+        ignore=shutil.ignore_patterns(
+            ".git", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", "dist", "build", "*.egg-info"
+        ),
+    )
+    _git(["init", "--initial-branch=main"], cwd=sprout_work)
+    _git(["config", "user.name", "Test Author"], cwd=sprout_work)
+    _git(["config", "user.email", "test@auracore.local"], cwd=sprout_work)
+    _git(["add", "-A"], cwd=sprout_work)
+    _git(["commit", "-m", "aurasprout 0.2.0"], cwd=sprout_work)
+    _git(["remote", "add", "origin", str(sprout_remote)], cwd=sprout_work)
+    _git(["push", "-u", "origin", "main"], cwd=sprout_work)
+
+    # Install standalone AuraSprout (0.2.0) into isolated user_root
+    client_user = tmp_path / "client_user"
+    client_cell = tmp_path / "client_cell"
+    client_standalone = tmp_path / "client_standalone"
+    dep_sources = (sibling_seed,) if (sibling_seed / "pyproject.toml").is_file() else ()
+    inst_rep = install_standalone(
+        dest_dir=client_standalone,
+        user_root=client_user,
+        cell_root=client_cell,
+        base_python=sys.executable,
+        source_dir=sprout_work,
+        dep_sources=dep_sources,
+        editable=False,
+        register_os=False,
+        add_to_path=False,
+        create_shortcut=False,
+        create_start_menu=False,
+    )
+    standalone_py = Path(inst_rep["python_path"])
+    assert standalone_py.is_file()
+
+    # Bump upstream aurasprout repo to 0.2.1 and publish Git pointer to catalog remote
+    init_py = sprout_work / "src" / "aurasprout" / "__init__.py"
+    init_py.write_text(
+        init_py.read_text(encoding="utf-8").replace('__version__ = "0.2.0"', '__version__ = "0.2.1"'),
+        encoding="utf-8",
+    )
+    for fname in ("pyproject.toml", "app.manifest.json"):
+        fpath = sprout_work / fname
+        fpath.write_text(
+            fpath.read_text(encoding="utf-8").replace("0.2.0", "0.2.1"),
+            encoding="utf-8",
+        )
+    _git(["add", "-A"], cwd=sprout_work)
+    _git(["commit", "-m", "bump to 0.2.1"], cwd=sprout_work)
+    _git(["push", "origin", "main"], cwd=sprout_work)
+
+    cat_remote = _init_bare_repo(tmp_path / "remotes" / "aurasprout-catalog.git")
+    pub_paths = SproutPaths(cell_root=tmp_path / "pub_cell", user_root=tmp_path / "pub_user")
+    cat_work = SproutCatalogManager(paths=pub_paths).open_writable_catalog(str(cat_remote), branch="main")
+    cat_work.publish_git_app(str(sprout_remote), branch="main", changelog="Release 0.2.1")
+    cat_work.push_git(remote_url=str(cat_remote), branch="main", commit_message="publish aurasprout 0.2.1")
+
+    # Client attaches catalog and runs check_self_update + self_update_from_catalog
+    client_paths = SproutPaths(cell_root=client_cell, user_root=client_user)
+    CatalogSourcesRegistry(paths=client_paths).attach_source(
+        str(cat_remote), label="AuraCore Public", branch="main", set_default=True
+    )
+
+    chk = check_self_update(paths=client_paths)
+    assert chk["updateAvailable"] is True
+    assert chk["reason"] == "newer_version"
+    assert chk["currentVersion"] == "0.2.0"
+    assert chk["latestVersion"] == "0.2.1"
+    assert chk["isGit"] is True
+
+    # CLI --check smoke
+    assert (
+        cli_main(
+            [
+                "--user-root",
+                str(client_user),
+                "--cell-root",
+                str(client_cell),
+                "self-update",
+                "--check",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    cli_chk = json.loads(capsys.readouterr().out)
+    assert cli_chk["updateAvailable"] is True
+    assert cli_chk["latestVersion"] == "0.2.1"
+
+    # Perform self-update (editable Git attach into standalone)
+    upd = self_update_from_catalog(
+        paths=client_paths,
+        register_os=False,
+        create_start_menu=False,
+        create_shortcut=False,
+    )
+    assert upd["updated"] is True
+    assert upd["previousVersion"] == "0.2.0"
+    assert upd["newVersion"] == "0.2.1"
+    assert upd["editable"] is True
+    assert Path(upd["sourceDir"]).is_dir()
+
+    clean_env = os.environ.copy()
+    clean_env.pop("PYTHONPATH", None)
+    clean_env.pop("PYTHONHOME", None)
+    ver_out = subprocess.run(
+        [
+            str(standalone_py),
+            "-c",
+            "import aurasprout; print(aurasprout.__version__, aurasprout.__file__)",
+        ],
+        cwd=str(tmp_path),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert ver_out.stdout.strip().startswith("0.2.1 "), f"Got: {ver_out.stdout!r}"
+
+    # Re-checking now reports up_to_date
+    chk2 = check_self_update(paths=client_paths)
+    assert chk2["updateAvailable"] is False
+    assert chk2["reason"] == "up_to_date"
+    assert chk2["currentVersion"] == "0.2.1"

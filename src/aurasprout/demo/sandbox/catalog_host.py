@@ -15,7 +15,12 @@ from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.models import AppManifest
 from aurasprout.catalog.packager import SproutPackager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
-from aurasprout.contracts.paths import SproutPaths, validate_identifier, validate_within_root
+from aurasprout.contracts.paths import (
+    SproutPaths,
+    validate_identifier,
+    validate_within_root,
+    windowless_creationflags,
+)
 
 
 def _now_iso() -> str:
@@ -39,6 +44,7 @@ def _run_git(
         shell=False,
         timeout=timeout,
         env=env,
+        creationflags=windowless_creationflags(),
     )
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout or f"git {' '.join(args)} failed").strip()

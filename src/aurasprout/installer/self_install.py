@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from aurasprout import __version__ as _AURASPROUT_VERSION
-from aurasprout.contracts.paths import SproutPaths, default_user_data_root
+from aurasprout.catalog.crypto import extract_archive_safely
+from aurasprout.catalog.git_catalog import clone_or_update_git_app, git_repo_status, parse_git_source
+from aurasprout.catalog.manager import SproutCatalogManager
+from aurasprout.catalog.sources import CatalogSourcesRegistry
+from aurasprout.contracts.paths import (
+    SproutPaths,
+    default_user_data_root,
+    validate_within_root,
+    windowless_creationflags,
+)
 from aurasprout.installer.autostart import (
     create_user_desktop_shortcut,
     resolve_user_desktop_dir,
@@ -27,6 +36,13 @@ from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegis
 from aurasprout.skills_bundle import stage_aurasprout_bundle
 
 _LOG = logging.getLogger(__name__)
+
+
+def _clean_venv_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    return env
 
 
 def _norm_path_str(p: Path) -> str:
@@ -228,6 +244,7 @@ def install_standalone(
     dep_sources: Optional[Sequence[Path]] = None,
     wheelhouse_dir: Optional[Path] = None,
     editable: bool = False,
+    in_place: bool = False,
     register_os: bool = True,
     add_to_path: bool = False,
     create_shortcut: bool = False,
@@ -246,9 +263,11 @@ def install_standalone(
         Path(dest_dir).resolve() if dest_dir else (resolved_user_root / "standalone").resolve()
     )
 
+    running_inside_target = _norm_path_str(Path(sys.prefix)) == _norm_path_str(target_dir)
+    reuse_existing_venv = bool(editable or in_place or running_inside_target)
     if target_dir.exists() and any(target_dir.iterdir()):
-        # Recreate stale venv cleanly unless caller explicitly requested editable reuse
-        if not editable and (target_dir / "pyvenv.cfg").exists():
+        # Recreate stale venv cleanly unless caller requested editable/in-place reuse or we are running inside it
+        if not reuse_existing_venv and (target_dir / "pyvenv.cfg").exists():
             shutil.rmtree(target_dir, ignore_errors=True)
             target_dir.mkdir(parents=True, exist_ok=True)
     else:
@@ -262,10 +281,12 @@ def install_standalone(
             subprocess.run(
                 [py_base, "-m", "venv", str(target_dir)],
                 check=True,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 shell=False,
                 timeout=120,
+                creationflags=windowless_creationflags(),
             )
 
     venv_py = (target_dir / "Scripts" / "python.exe") if is_win else (target_dir / "bin" / "python")
@@ -278,6 +299,7 @@ def install_standalone(
     install_deps = (
         [Path(d).resolve() for d in dep_sources] if dep_sources is not None else auto_deps
     )
+    venv_env = _clean_venv_env()
 
     if wheelhouse_dir is not None:
         wh = Path(wheelhouse_dir).resolve()
@@ -299,23 +321,72 @@ def install_standalone(
             cmd.append(str(resolved_src))
         else:
             cmd.append("aurasprout")
-        res = subprocess.run(cmd, capture_output=True, text=True, shell=False, timeout=300)
+        res = subprocess.run(
+            cmd,
+            env=venv_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=300,
+            creationflags=windowless_creationflags(),
+        )
         if res.returncode != 0:
             raise RuntimeError(f"Offline standalone pip install failed: {res.stderr or res.stdout}")
     else:
         for dep in install_deps:
             dep_cmd = [str(venv_py), "-m", "pip", "install"]
+            if reuse_existing_venv:
+                dep_cmd.append("--upgrade")
             if editable:
                 dep_cmd.extend(["-e", str(dep)])
             else:
                 dep_cmd.append(str(dep))
-            res = subprocess.run(dep_cmd, capture_output=True, text=True, shell=False, timeout=300)
+            res = subprocess.run(
+                dep_cmd,
+                env=venv_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                shell=False,
+                timeout=300,
+                creationflags=windowless_creationflags(),
+            )
             if res.returncode != 0:
                 raise RuntimeError(
                     f"Failed installing dependency {dep}: {res.stderr or res.stdout}"
                 )
 
-        app_cmd = [str(venv_py), "-m", "pip", "install"]
+        if reuse_existing_venv:
+            subprocess.run(
+                [str(venv_py), "-m", "pip", "uninstall", "-y", "aurasprout"],
+                env=venv_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                shell=False,
+                timeout=60,
+                creationflags=windowless_creationflags(),
+            )
+            app_cmd = [str(venv_py), "-m", "pip", "install", "--upgrade"]
+        else:
+            app_cmd = [str(venv_py), "-m", "pip", "install"]
+        if reuse_existing_venv:
+            if not install_deps:
+                has_seed = (
+                    subprocess.run(
+                        [str(venv_py), "-c", "import auraseed, pydantic, httpx, setuptools"],
+                        env=venv_env,
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        shell=False,
+                        timeout=15,
+                        creationflags=windowless_creationflags(),
+                    ).returncode
+                    == 0
+                )
+                if has_seed:
+                    app_cmd.extend(["--no-deps", "--no-build-isolation"])
         if resolved_src and resolved_src.exists():
             if editable:
                 app_cmd.extend(["-e", str(resolved_src)])
@@ -323,7 +394,16 @@ def install_standalone(
                 app_cmd.append(str(resolved_src))
         else:
             app_cmd.append("aurasprout")
-        res = subprocess.run(app_cmd, capture_output=True, text=True, shell=False, timeout=300)
+        res = subprocess.run(
+            app_cmd,
+            env=venv_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=300,
+            creationflags=windowless_creationflags(),
+        )
         if res.returncode != 0:
             raise RuntimeError(
                 f"Failed installing aurasprout standalone: {res.stderr or res.stdout}"
@@ -440,7 +520,11 @@ def install_standalone(
     seed_icon = _stage_icon_asset(seed_ico_candidates, assets_dir / "auraseed.ico")
 
     start_menu_shortcuts: List[str] = []
-    if create_start_menu and primary_launcher:
+    shortcuts_disabled = (
+        start_menu_dir is None
+        and os.environ.get("AURASEED_DISABLE_SHORTCUTS", "").strip().lower() in ("1", "true", "yes")
+    )
+    if create_start_menu and (register_os or start_menu_dir is not None) and not shortcuts_disabled and primary_launcher:
         from auraseed.lifecycle import register_start_menu_launcher
 
         sprout_target = pythonw_exe if (pythonw_exe and sprout_pyw) else Path(primary_launcher)
@@ -610,10 +694,13 @@ def install_standalone(
             "-c",
             "import aurasprout, auraseed; \ntry:\n import auragrid\nexcept ImportError:\n pass\nprint('CLEANROOM_OK')",
         ],
+        env=venv_env,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         shell=False,
         timeout=60,
+        creationflags=windowless_creationflags(),
     )
     if verify.returncode != 0 or "CLEANROOM_OK" not in verify.stdout:
         raise RuntimeError(
@@ -628,6 +715,330 @@ def install_standalone(
         "path_updated": path_updated,
         "verified": True,
     }
+
+
+def _version_sort_key(ver: Optional[str]) -> Tuple[Tuple[int, Any], ...]:
+    parts: List[Tuple[int, Any]] = []
+    for tok in str(ver or "0").replace("-", ".").split("."):
+        parts.append((0, int(tok)) if tok.isdigit() else (1, tok))
+    return tuple(parts)
+
+
+def _current_self_install_state(paths: SproutPaths) -> Dict[str, Any]:
+    receipt_file = paths.user_root / "standalone_install.json"
+    receipt: Dict[str, Any] = {}
+    if receipt_file.is_file():
+        try:
+            loaded = json.loads(receipt_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                receipt = loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    registry = InstalledAppsRegistry(paths=paths)
+    self_rec = registry.get("aurasprout")
+    standalone_dir = (
+        Path(receipt["install_dir"]).resolve()
+        if receipt.get("install_dir")
+        else (paths.user_root / "standalone").resolve()
+    )
+    source_path: Optional[Path] = None
+    attached_mode = "standalone"
+    current_version = _AURASPROUT_VERSION
+    if self_rec is not None:
+        attached_mode = self_rec.attached_mode or "standalone"
+        if self_rec.source_path:
+            source_path = Path(self_rec.source_path).resolve()
+        if self_rec.version:
+            current_version = self_rec.version
+    if source_path is None:
+        cand_repo = Path(__file__).resolve().parents[3]
+        if (cand_repo / "app.manifest.json").is_file() and (cand_repo / ".git").is_dir():
+            source_path = cand_repo
+
+    current_sha = ""
+    dirty = False
+    if source_path is not None and (source_path / ".git").is_dir():
+        st = git_repo_status(source_path)
+        current_sha = str(st.get("commitSha") or "")
+        dirty = bool(st.get("dirty"))
+
+    return {
+        "hasStandaloneReceipt": bool(receipt),
+        "standaloneDir": str(standalone_dir),
+        "basePython": receipt.get("base_python") or sys.executable,
+        "hasDesktopShortcut": bool(receipt.get("desktop_shortcut")),
+        "hasStartMenuShortcut": bool(receipt.get("start_menu_shortcuts")),
+        "currentVersion": current_version,
+        "currentCommitSha": current_sha,
+        "dirty": dirty,
+        "attachedMode": attached_mode,
+        "sourcePath": str(source_path) if source_path is not None else None,
+    }
+
+
+def check_self_update(
+    *,
+    paths: Optional[SproutPaths] = None,
+    source: Optional[str] = None,
+    channel: str = "stable",
+    catalog_manager: Optional[SproutCatalogManager] = None,
+    sources_registry: Optional[CatalogSourcesRegistry] = None,
+) -> Dict[str, Any]:
+    """Check attached catalogs (or *source*) for a newer AuraSprout version or Git commit."""
+    resolved_paths = paths or SproutPaths()
+    cat_mgr = catalog_manager or SproutCatalogManager(paths=resolved_paths)
+    reg = sources_registry or CatalogSourcesRegistry(paths=resolved_paths)
+    state = _current_self_install_state(resolved_paths)
+
+    candidates: List[Dict[str, Any]] = []
+    if source:
+        candidates.append({"url": source, "label": source, "branch": None})
+    else:
+        for item in reg.list_sources():
+            candidates.append(item)
+        local_cat = str(cat_mgr.catalog_dir)
+        if not any(str(c.get("url")) == local_cat for c in candidates):
+            candidates.append({"url": local_cat, "label": "Local User Catalog", "branch": None})
+
+    best: Optional[Dict[str, Any]] = None
+    errors: List[Dict[str, str]] = []
+    for cand in candidates:
+        src_url = str(cand["url"])
+        try:
+            manifest = cat_mgr.fetch_remote_manifest(
+                src_url, branch=cand.get("branch"), refresh=True
+            )
+        except Exception as exc:
+            errors.append({"source": src_url, "error": str(exc)})
+            continue
+        app = manifest.get_app("aurasprout")
+        if app is None:
+            continue
+        ver_entry = app.get_version(channel=channel) or app.get_version()
+        if ver_entry is None:
+            continue
+        cand_info = {
+            "sourceUrl": src_url,
+            "sourceLabel": str(cand.get("label") or src_url),
+            "version": ver_entry.version,
+            "channel": ver_entry.channel,
+            "isGit": ver_entry.is_git,
+            "gitUrl": ver_entry.git_url,
+            "gitRef": ver_entry.git_ref,
+            "gitCommitSha": ver_entry.git_commit_sha,
+            "changelog": ver_entry.changelog,
+        }
+        if best is None or _version_sort_key(cand_info["version"]) > _version_sort_key(
+            best["version"]
+        ):
+            best = cand_info
+
+    if best is None:
+        return {
+            **state,
+            "updateAvailable": False,
+            "reason": "not_found",
+            "errors": errors,
+        }
+
+    cur_key = _version_sort_key(state["currentVersion"])
+    lat_key = _version_sort_key(best["version"])
+    update_available = False
+    reason = "up_to_date"
+    if lat_key > cur_key:
+        update_available = True
+        reason = "newer_version"
+    elif (
+        lat_key == cur_key
+        and best["isGit"]
+        and best.get("gitCommitSha")
+        and state.get("currentCommitSha")
+        and best["gitCommitSha"] != state["currentCommitSha"]
+    ):
+        update_available = True
+        reason = "newer_commit"
+
+    return {
+        **state,
+        "updateAvailable": update_available,
+        "reason": reason,
+        "latestVersion": best["version"],
+        "channel": best["channel"],
+        "sourceUrl": best["sourceUrl"],
+        "sourceLabel": best["sourceLabel"],
+        "isGit": best["isGit"],
+        "gitUrl": best["gitUrl"],
+        "gitRef": best["gitRef"],
+        "gitCommitSha": best["gitCommitSha"],
+        "changelog": best["changelog"],
+        "errors": errors,
+    }
+
+
+def self_update_from_catalog(
+    *,
+    source: Optional[str] = None,
+    version: Optional[str] = None,
+    channel: str = "stable",
+    editable: Optional[bool] = None,
+    paths: Optional[SproutPaths] = None,
+    register_os: bool = True,
+    create_start_menu: Optional[bool] = None,
+    create_shortcut: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Update the standalone AuraSprout installation from an `.apkg` or Git-hosted catalog entry."""
+    import tempfile
+
+    resolved_paths = paths or SproutPaths()
+    cat_mgr = SproutCatalogManager(paths=resolved_paths)
+    state = _current_self_install_state(resolved_paths)
+
+    target_source = source
+    if not target_source:
+        chk = check_self_update(paths=resolved_paths, channel=channel, catalog_manager=cat_mgr)
+        if not chk.get("sourceUrl"):
+            raise KeyError("Application 'aurasprout' was not found in any attached catalog")
+        target_source = str(chk["sourceUrl"])
+
+    _, _, ver_entry = cat_mgr.resolve_catalog_entry(
+        source=target_source,
+        app_id="aurasprout",
+        version=version,
+        channel=channel,
+    )
+
+    standalone_dir = Path(state["standaloneDir"]).resolve()
+    base_py = str(state["basePython"] or sys.executable)
+    if not Path(base_py).exists():
+        base_py = sys.executable
+
+    use_start_menu = (
+        bool(state["hasStartMenuShortcut"])
+        if create_start_menu is None
+        else bool(create_start_menu)
+    )
+    use_desktop_sc = (
+        bool(state["hasDesktopShortcut"])
+        if create_shortcut is None
+        else bool(create_shortcut)
+    )
+
+    if ver_entry.is_git:
+        if not ver_entry.git_url:
+            raise ValueError("Git catalog entry for 'aurasprout' is missing gitUrl")
+        use_editable = True if editable is None else bool(editable)
+        existing_src_str = state.get("sourcePath")
+        existing_src = Path(existing_src_str).resolve() if existing_src_str else None
+
+        target_repo_url, _ = parse_git_source(ver_entry.git_url, branch=ver_entry.git_ref)
+        reuse_existing_git = False
+        if use_editable and existing_src is not None and (existing_src / ".git").is_dir():
+            cur_st = git_repo_status(existing_src)
+            cur_remote = str(cur_st.get("remoteUrl") or "").strip()
+            if cur_remote:
+                try:
+                    cur_norm, _ = parse_git_source(cur_remote)
+                    reuse_existing_git = cur_norm == target_repo_url
+                except ValueError:
+                    reuse_existing_git = False
+
+        clone_dir = (
+            existing_src
+            if reuse_existing_git and existing_src is not None
+            else (resolved_paths.user_root / "aurasprout_source").resolve()
+        )
+        sync_res = clone_or_update_git_app(
+            ver_entry.git_url,
+            clone_dir,
+            ref=ver_entry.git_ref,
+        )
+        app_workspace = (
+            validate_within_root(sync_res.repo_dir, ver_entry.git_subdir)
+            if ver_entry.git_subdir
+            else sync_res.repo_dir
+        )
+        report = install_standalone(
+            dest_dir=standalone_dir,
+            user_root=resolved_paths.user_root,
+            cell_root=resolved_paths.cell_root,
+            base_python=base_py,
+            source_dir=app_workspace,
+            dep_sources=(),
+            editable=use_editable,
+            in_place=True,
+            register_os=register_os,
+            create_shortcut=use_desktop_sc,
+            create_start_menu=use_start_menu,
+        )
+        return {
+            **report,
+            "updated": True,
+            "sourceUrl": target_source,
+            "previousVersion": state["currentVersion"],
+            "newVersion": ver_entry.version,
+            "isGit": True,
+            "editable": use_editable,
+            "gitUrl": ver_entry.git_url,
+            "gitRef": sync_res.branch,
+            "commitSha": sync_res.commit_sha,
+            "sourceDir": str(app_workspace),
+            "restartRecommended": _norm_path_str(Path(sys.prefix)) == _norm_path_str(standalone_dir),
+        }
+
+    dl_dir = Path(tempfile.mkdtemp(prefix="aurasprout_selfupd_"))
+    try:
+        apkg_path, dl_ver = cat_mgr.download_verified_package(
+            source=target_source,
+            app_id="aurasprout",
+            version=version,
+            channel=channel,
+            dest_dir=dl_dir,
+        )
+        extract_dir = dl_dir / "extracted"
+        extract_archive_safely(apkg_path, extract_dir)
+        staged_src = (
+            extract_dir / "src"
+            if (
+                (extract_dir / "src").is_dir()
+                and (
+                    (extract_dir / "src" / "pyproject.toml").is_file()
+                    or (extract_dir / "src" / "setup.py").is_file()
+                )
+            )
+            else extract_dir
+        )
+        wheels_cand = extract_dir / "wheels"
+        if not wheels_cand.is_dir():
+            wheels_cand = staged_src / "wheels"
+        staged_wheels = wheels_cand if wheels_cand.is_dir() else None
+        report = install_standalone(
+            dest_dir=standalone_dir,
+            user_root=resolved_paths.user_root,
+            cell_root=resolved_paths.cell_root,
+            base_python=base_py,
+            source_dir=staged_src,
+            dep_sources=(),
+            wheelhouse_dir=staged_wheels,
+            editable=False,
+            in_place=True,
+            register_os=register_os,
+            create_shortcut=use_desktop_sc,
+            create_start_menu=use_start_menu,
+        )
+        return {
+            **report,
+            "updated": True,
+            "sourceUrl": target_source,
+            "previousVersion": state["currentVersion"],
+            "newVersion": dl_ver.version,
+            "isGit": False,
+            "editable": False,
+            "bundleSha256": dl_ver.bundle_sha256,
+            "restartRecommended": _norm_path_str(Path(sys.prefix)) == _norm_path_str(standalone_dir),
+        }
+    finally:
+        shutil.rmtree(dl_dir, ignore_errors=True)
 
 
 def uninstall_self(

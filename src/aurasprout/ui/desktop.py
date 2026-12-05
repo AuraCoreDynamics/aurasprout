@@ -28,12 +28,14 @@ except ImportError:
 from auraseed.gui import MvenvManagerPanel
 from auraseed.mvenv.manager import MvenvManager
 
+from aurasprout.catalog.git_catalog import git_repo_status, is_git_source
 from aurasprout.catalog.manager import SproutCatalogManager
-from aurasprout.catalog.models import CatalogManifest
+from aurasprout.catalog.models import RELEASE_CHANNELS, CatalogManifest
 from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths, split_command_tokens
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.registry import InstalledAppsRegistry
+from aurasprout.installer.self_install import check_self_update, self_update_from_catalog
 from aurasprout.supervisor.runner import SproutSupervisor
 from aurasprout.ui.server import ManagementServerState, SproutManagementServer
 
@@ -66,6 +68,7 @@ class CatalogManagerPanel(_FrameBase):
         installer: Optional[SproutInstallerEngine] = None,
         on_apps_changed: Optional[Callable[[], None]] = None,
         status_callback: Optional[Callable[[str], None]] = None,
+        busy_callback: Optional[Callable[[bool, str], None]] = None,
         run_async_callback: Optional[Callable[[str, Any, Any], None]] = None,
         on_publish_callback: Optional[Callable[[], None]] = None,
         on_git_push_callback: Optional[Callable[[], None]] = None,
@@ -82,12 +85,15 @@ class CatalogManagerPanel(_FrameBase):
         self.installer = installer
         self.on_apps_changed = on_apps_changed
         self.status_callback = status_callback
+        self.busy_callback = busy_callback
         self.run_async_callback = run_async_callback
         self.on_publish_callback = on_publish_callback
         self.on_git_push_callback = on_git_push_callback
         self.show_install_actions = show_install_actions and (installer is not None)
         self.show_manage_actions = show_manage_actions
         self._loaded_catalog: Optional[CatalogManifest] = None
+        self._loaded_source_url: Optional[str] = None
+        self._loaded_work_dir: Optional[Path] = None
         self._source_choices: List[Dict[str, Any]] = []
         self._busy = False
         self._destroyed = False
@@ -101,6 +107,7 @@ class CatalogManagerPanel(_FrameBase):
             self._destroyed = True
             self.on_apps_changed = None
             self.status_callback = None
+            self.busy_callback = None
             self.run_async_callback = None
             self.on_publish_callback = None
             self.on_git_push_callback = None
@@ -108,6 +115,24 @@ class CatalogManagerPanel(_FrameBase):
     def _emit_status(self, text: str) -> None:
         if self.status_callback is not None:
             self.status_callback(text)
+
+    def _set_panel_busy(self, busy: bool, label: str = "") -> None:
+        if self._destroyed:
+            return
+        if self.busy_callback is not None:
+            self.busy_callback(busy, label)
+            return
+        if label:
+            self._emit_status(label)
+        if hasattr(self, "panel_progress"):
+            if busy:
+                if not self.panel_progress.winfo_ismapped():
+                    self.panel_progress.pack(side=tk.LEFT, padx=(8, 0))
+                self.panel_progress.start(12)
+            else:
+                self.panel_progress.stop()
+                if self.panel_progress.winfo_ismapped():
+                    self.panel_progress.pack_forget()
 
     def _safe_after(self, delay: int, callback: Callable[[], None]) -> None:
         try:
@@ -139,6 +164,7 @@ class CatalogManagerPanel(_FrameBase):
         ttk.Button(src_frame, text="Remove", command=self.remove_catalog_source).pack(
             side=tk.LEFT, padx=(6, 0)
         )
+        self.panel_progress = ttk.Progressbar(src_frame, mode="indeterminate", length=110)
 
         filter_bar = ttk.Frame(self)
         filter_bar.pack(fill=tk.X, pady=(0, 6))
@@ -161,24 +187,53 @@ class CatalogManagerPanel(_FrameBase):
         ch_combo.bind("<<ComboboxSelected>>", lambda _e: self._render_catalog_rows())
 
         if self.show_install_actions:
+            self.install_editable_var = tk.BooleanVar(master=self, value=True)
+            ttk.Button(
+                filter_bar,
+                text="Install to Folder...",
+                command=lambda: self.install_selected_catalog_app(choose_folder=True),
+            ).pack(side=tk.RIGHT, padx=(6, 0))
             self.install_btn = ttk.Button(
                 filter_bar,
                 text="Install / Update Latest",
                 command=self.install_selected_catalog_app,
             )
             self.install_btn.pack(side=tk.RIGHT)
-        if self.show_manage_actions:
-            if self.on_git_push_callback is not None:
-                ttk.Button(
-                    filter_bar,
-                    text="Commit & Push Git",
-                    command=self.on_git_push_callback,
-                ).pack(side=tk.RIGHT, padx=(0, 6))
-            ttk.Button(
+            ttk.Checkbutton(
                 filter_bar,
+                text="Editable (Git)",
+                variable=self.install_editable_var,
+            ).pack(side=tk.RIGHT, padx=(0, 8))
+
+        if self.show_manage_actions:
+            manage_bar = ttk.Frame(self)
+            manage_bar.pack(fill=tk.X, pady=(0, 6))
+            ttk.Button(
+                manage_bar,
+                text="Add Git App...",
+                command=self.add_git_app_to_catalog,
+            ).pack(side=tk.LEFT)
+            ttk.Button(
+                manage_bar,
                 text="Publish .apkg / Dir...",
                 command=self._handle_publish_action,
-            ).pack(side=tk.RIGHT, padx=(0, 6))
+            ).pack(side=tk.LEFT, padx=(6, 0))
+            ttk.Button(
+                manage_bar,
+                text="Remove App",
+                command=self.remove_selected_catalog_app,
+            ).pack(side=tk.LEFT, padx=(6, 0))
+            ttk.Button(
+                manage_bar,
+                text="Commit & Push Git",
+                command=self._handle_git_push_action,
+            ).pack(side=tk.LEFT, padx=(6, 0))
+            self.catalog_git_status_var = tk.StringVar(master=self, value="")
+            ttk.Label(
+                manage_bar,
+                textvariable=self.catalog_git_status_var,
+                anchor=tk.E,
+            ).pack(side=tk.RIGHT, fill=tk.X, expand=True)
 
         cat_paned = ttk.PanedWindow(self, orient=tk.VERTICAL)
         cat_paned.pack(fill=tk.BOTH, expand=True)
@@ -222,17 +277,18 @@ class CatalogManagerPanel(_FrameBase):
                 command=self.install_selected_catalog_version,
             ).pack(side=tk.RIGHT, padx=(8, 0))
 
-        ver_cols = ("version", "channel", "port", "size", "sha256", "changelog")
+        ver_cols = ("version", "channel", "source", "port", "size", "sha256", "changelog")
         self.catalog_versions_tree = ttk.Treeview(
             cat_detail, columns=ver_cols, show="headings", selectmode="browse", height=5
         )
         for col, title, width in (
-            ("version", "Version", 95),
-            ("channel", "Channel", 90),
-            ("port", "Default Port", 90),
-            ("size", "Bundle Bytes", 100),
-            ("sha256", "SHA-256", 150),
-            ("changelog", "Changelog", 320),
+            ("version", "Version", 90),
+            ("channel", "Channel", 80),
+            ("source", "Source", 105),
+            ("port", "Default Port", 80),
+            ("size", "Ref / Size", 115),
+            ("sha256", "Commit / SHA-256", 145),
+            ("changelog", "Changelog / Target", 260),
         ):
             self.catalog_versions_tree.heading(col, text=title)
             self.catalog_versions_tree.column(col, width=width)
@@ -270,29 +326,119 @@ class CatalogManagerPanel(_FrameBase):
                     break
         self.source_combo.current(target_idx)
 
+    def _update_git_status_label(self, entry: Optional[Dict[str, Any]], work_dir: Optional[Path]) -> None:
+        if not hasattr(self, "catalog_git_status_var"):
+            return
+        if entry is None:
+            self.catalog_git_status_var.set("")
+            return
+        source_url = str(entry["url"])
+        if is_git_source(source_url):
+            if work_dir is not None and (work_dir / ".git").is_dir():
+                st = git_repo_status(work_dir)
+                if st["dirty"] or st["ahead"] > 0:
+                    self.catalog_git_status_var.set("Git: local changes pending push")
+                else:
+                    br = st.get("branch") or entry.get("branch") or "HEAD"
+                    self.catalog_git_status_var.set(f"Git ({br}): synced")
+            else:
+                self.catalog_git_status_var.set("Git: ready")
+        elif source_url.lower().startswith(("http://", "https://")):
+            self.catalog_git_status_var.set("HTTP (read-only)")
+        else:
+            local_dir = Path(source_url).resolve()
+            if (local_dir / ".git").is_dir():
+                st = git_repo_status(local_dir)
+                suffix = "local changes pending push" if (st["dirty"] or st["ahead"] > 0) else "synced"
+                self.catalog_git_status_var.set(f"Local Git: {suffix}")
+            else:
+                self.catalog_git_status_var.set("Local Folder (writable)")
+
+    def _resolve_writable_manager(self, entry: Optional[Dict[str, Any]] = None) -> SproutCatalogManager:
+        target_entry = entry if entry is not None else self._selected_source_entry()
+        if target_entry is None:
+            return self.catalog_manager
+        source_url = str(target_entry["url"])
+        return self.catalog_manager.open_writable_catalog(
+            source_url,
+            branch=target_entry.get("branch"),
+            pull_if_clean=True,
+        )
+
+    def _effective_install_source(self, entry: Dict[str, Any]) -> str:
+        source_url = str(entry["url"])
+        if (
+            self._loaded_work_dir is not None
+            and self._loaded_source_url == source_url
+            and (self._loaded_work_dir / "catalog.json").is_file()
+        ):
+            if (self._loaded_work_dir / ".git").is_dir():
+                st = git_repo_status(self._loaded_work_dir)
+                if st["dirty"] or st["ahead"] > 0:
+                    return str(self._loaded_work_dir)
+            return str(self._loaded_work_dir)
+        return source_url
+
     def refresh_catalog(self) -> None:
         entry = self._selected_source_entry()
         if entry is None:
             self._loaded_catalog = None
+            self._loaded_source_url = None
+            self._loaded_work_dir = None
+            self._update_git_status_label(None, None)
             self._render_catalog_rows()
             return
         source_url = str(entry["url"])
-        self._emit_status(f"Loading catalog: {source_url} ...")
+        branch = entry.get("branch")
+        self._set_panel_busy(True, f"Loading catalog: {source_url} ...")
 
         def _worker() -> None:
             try:
-                manifest = self.catalog_manager.fetch_remote_manifest(source_url)
-                self._safe_after(0, lambda: self._on_catalog_loaded(manifest, source_url))
+                work_dir: Optional[Path] = None
+                if self.show_manage_actions and (
+                    is_git_source(source_url) or not source_url.lower().startswith(("http://", "https://"))
+                ):
+                    work_mgr = self.catalog_manager.open_writable_catalog(
+                        source_url, branch=branch, pull_if_clean=True
+                    )
+                    manifest = work_mgr.manifest
+                    work_dir = work_mgr.catalog_dir
+                else:
+                    manifest = self.catalog_manager.fetch_remote_manifest(
+                        source_url, branch=branch
+                    )
+                self._safe_after(
+                    0,
+                    lambda: (
+                        self._set_panel_busy(False),
+                        self._on_catalog_loaded(manifest, source_url, work_dir=work_dir),
+                    ),
+                )
             except Exception as exc:
                 err_msg = str(exc)
-                self._safe_after(0, lambda: self._on_catalog_error(source_url, err_msg))
+                self._safe_after(
+                    0,
+                    lambda: (
+                        self._set_panel_busy(False),
+                        self._on_catalog_error(source_url, err_msg),
+                    ),
+                )
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_catalog_loaded(self, manifest: CatalogManifest, source_url: str) -> None:
+    def _on_catalog_loaded(
+        self,
+        manifest: CatalogManifest,
+        source_url: str,
+        *,
+        work_dir: Optional[Path] = None,
+    ) -> None:
         if self._destroyed:
             return
         self._loaded_catalog = manifest
+        self._loaded_source_url = source_url
+        self._loaded_work_dir = work_dir
+        self._update_git_status_label(self._selected_source_entry(), work_dir)
         self._render_catalog_rows()
         self._emit_status(f"Loaded {len(manifest.apps)} app(s) from {source_url}")
 
@@ -300,6 +446,9 @@ class CatalogManagerPanel(_FrameBase):
         if self._destroyed:
             return
         self._loaded_catalog = None
+        self._loaded_source_url = source_url
+        self._loaded_work_dir = None
+        self._update_git_status_label(self._selected_source_entry(), None)
         self._render_catalog_rows()
         self._emit_status(f"Failed to load catalog {source_url}: {err_msg}")
 
@@ -360,6 +509,18 @@ class CatalogManagerPanel(_FrameBase):
             f"{app.description or 'No description provided.'}"
         )
         for ver_key, ve in sorted(app.versions.items(), reverse=True):
+            if ve.is_git:
+                src_disp = "git"
+                ref_or_size = ve.git_ref or "HEAD"
+                if ve.git_subdir:
+                    ref_or_size = f"{ref_or_size} [{ve.git_subdir}]"
+                hash_disp = (ve.git_commit_sha[:12] + "...") if ve.git_commit_sha else "-"
+                note_disp = ve.changelog or (ve.git_url or "")
+            else:
+                src_disp = ".apkg"
+                ref_or_size = str(ve.bundle_size_bytes or "-")
+                hash_disp = (ve.bundle_sha256[:12] + "...") if ve.bundle_sha256 else "-"
+                note_disp = ve.changelog or ""
             self.catalog_versions_tree.insert(
                 "",
                 tk.END,
@@ -367,10 +528,11 @@ class CatalogManagerPanel(_FrameBase):
                 values=(
                     ve.version,
                     ve.channel,
+                    src_disp,
                     ve.default_port or "-",
-                    ve.bundle_size_bytes or "-",
-                    (ve.bundle_sha256[:12] + "...") if ve.bundle_sha256 else "-",
-                    ve.changelog or "",
+                    ref_or_size,
+                    hash_disp,
+                    note_disp,
                 ),
             )
         children = self.catalog_versions_tree.get_children()
@@ -381,7 +543,7 @@ class CatalogManagerPanel(_FrameBase):
         parent_win = self.winfo_toplevel()
         url = simpledialog.askstring(
             "Attach Catalog",
-            "Enter catalog URL (http://...), Git repo, or local folder path:",
+            "Enter catalog URL (http://...), Git repo (optional #branch), or local folder path:",
             parent=parent_win,
         )
         if not url or not url.strip():
@@ -426,7 +588,7 @@ class CatalogManagerPanel(_FrameBase):
             )
             return
         self._busy = True
-        self._emit_status(label)
+        self._set_panel_busy(True, label)
 
         def _worker() -> None:
             try:
@@ -440,6 +602,7 @@ class CatalogManagerPanel(_FrameBase):
 
     def _finish_op(self, result: Any, error: Optional[str], on_done: Any) -> None:
         self._busy = False
+        self._set_panel_busy(False)
         if error:
             self._emit_status(f"Error: {error}")
             messagebox.showerror("AuraSprout", error, parent=self.winfo_toplevel())
@@ -449,10 +612,210 @@ class CatalogManagerPanel(_FrameBase):
         self._render_catalog_rows()
         on_done(result)
 
+    def _prompt_git_app_dialog(self) -> Optional[Dict[str, Any]]:
+        parent_win = self.winfo_toplevel()
+        dlg = tk.Toplevel(parent_win)
+        dlg.title("Add Git-Hosted App to Catalog")
+        dlg.transient(parent_win)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+
+        result: Dict[str, Any] = {}
+        body = ttk.Frame(dlg, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body,
+            text="AuraSprout will inspect app.manifest.json in the repository automatically.",
+        ).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 8))
+
+        ttk.Label(body, text="Git Repo URL:").grid(row=1, column=0, sticky=tk.W, pady=3)
+        url_var = tk.StringVar(master=dlg)
+        url_entry = ttk.Entry(body, textvariable=url_var, width=54)
+        url_entry.grid(row=1, column=1, sticky=tk.EW, padx=(8, 0), pady=3)
+
+        ttk.Label(body, text="Branch / Ref (optional):").grid(row=2, column=0, sticky=tk.W, pady=3)
+        branch_var = tk.StringVar(master=dlg)
+        ttk.Entry(body, textvariable=branch_var, width=54).grid(
+            row=2, column=1, sticky=tk.EW, padx=(8, 0), pady=3
+        )
+
+        ttk.Label(body, text="Subdirectory (optional):").grid(row=3, column=0, sticky=tk.W, pady=3)
+        subdir_var = tk.StringVar(master=dlg)
+        ttk.Entry(body, textvariable=subdir_var, width=54).grid(
+            row=3, column=1, sticky=tk.EW, padx=(8, 0), pady=3
+        )
+
+        ttk.Label(body, text="Channel:").grid(row=4, column=0, sticky=tk.W, pady=3)
+        ch_var = tk.StringVar(master=dlg, value="stable")
+        ttk.Combobox(
+            body,
+            textvariable=ch_var,
+            state="readonly",
+            values=RELEASE_CHANNELS,
+            width=18,
+        ).grid(row=4, column=1, sticky=tk.W, padx=(8, 0), pady=3)
+
+        ttk.Label(body, text="Changelog / Notes:").grid(row=5, column=0, sticky=tk.W, pady=3)
+        notes_var = tk.StringVar(master=dlg)
+        ttk.Entry(body, textvariable=notes_var, width=54).grid(
+            row=5, column=1, sticky=tk.EW, padx=(8, 0), pady=3
+        )
+
+        btn_row = ttk.Frame(body)
+        btn_row.grid(row=6, column=0, columnspan=2, sticky=tk.E, pady=(10, 0))
+
+        def _submit() -> None:
+            git_url = url_var.get().strip()
+            if not git_url:
+                messagebox.showerror(
+                    "Git Repository URL Required",
+                    "Enter a Git repository URL or local Git repo path.",
+                    parent=dlg,
+                )
+                return
+            result["git_url"] = git_url
+            result["branch"] = branch_var.get().strip() or None
+            result["subdir"] = subdir_var.get().strip() or None
+            result["channel"] = ch_var.get().strip() or "stable"
+            result["changelog"] = notes_var.get().strip()
+            dlg.destroy()
+
+        ttk.Button(btn_row, text="Cancel", command=dlg.destroy).pack(side=tk.RIGHT)
+        ttk.Button(btn_row, text="Add to Catalog", command=_submit).pack(
+            side=tk.RIGHT, padx=(0, 6)
+        )
+        body.columnconfigure(1, weight=1)
+        url_entry.focus_set()
+        dlg.bind("<Return>", lambda _e: _submit())
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        parent_win.wait_window(dlg)
+        return result or None
+
+    def add_git_app_to_catalog(self) -> None:
+        entry = self._selected_source_entry()
+        if entry is None:
+            messagebox.showinfo(
+                "Add Git App", "Select a writable catalog first.", parent=self.winfo_toplevel()
+            )
+            return
+        form = self._prompt_git_app_dialog()
+        if not form:
+            return
+        source_url = str(entry["url"])
+
+        def _work() -> tuple[CatalogManifest, Path, Any]:
+            work_mgr = self._resolve_writable_manager(entry)
+            ve = work_mgr.publish_git_app(
+                form["git_url"],
+                branch=form["branch"],
+                subdir=form["subdir"],
+                channel=form["channel"],
+                changelog=form["changelog"],
+            )
+            return work_mgr.manifest, work_mgr.catalog_dir, ve
+
+        def _done(res: tuple[CatalogManifest, Path, Any]) -> None:
+            manifest, work_dir, ve = res
+            self._on_catalog_loaded(manifest, source_url, work_dir=work_dir)
+            suffix = " Click 'Commit & Push Git' to publish." if is_git_source(source_url) else ""
+            self._emit_status(f"Added Git app v{ve.version} ({ve.git_url}).{suffix}")
+
+        self._run_op(f"Inspecting {form['git_url']} ...", _work, _done)
+
+    def remove_selected_catalog_app(self) -> None:
+        entry = self._selected_source_entry()
+        sel = self.catalog_tree.selection()
+        if entry is None or not sel:
+            messagebox.showinfo(
+                "Remove App",
+                "Select a catalog and an application to remove.",
+                parent=self.winfo_toplevel(),
+            )
+            return
+        app_id = str(sel[0])
+        if not messagebox.askyesno(
+            "Remove App",
+            f"Remove '{app_id}' from catalog '{entry['label'] or entry['url']}'?",
+            parent=self.winfo_toplevel(),
+        ):
+            return
+        source_url = str(entry["url"])
+
+        def _work() -> tuple[CatalogManifest, Path, bool]:
+            work_mgr = self._resolve_writable_manager(entry)
+            deleted = work_mgr.delete_app(app_id)
+            return work_mgr.manifest, work_mgr.catalog_dir, deleted
+
+        def _done(res: tuple[CatalogManifest, Path, bool]) -> None:
+            manifest, work_dir, deleted = res
+            self._on_catalog_loaded(manifest, source_url, work_dir=work_dir)
+            self._emit_status(
+                f"Removed {app_id} from catalog" if deleted else f"{app_id} not found in catalog"
+            )
+
+        self._run_op(f"Removing {app_id} ...", _work, _done)
+
+    def _handle_git_push_action(self) -> None:
+        if self.on_git_push_callback is not None:
+            self.on_git_push_callback()
+            return
+        entry = self._selected_source_entry()
+        if entry is None:
+            messagebox.showinfo(
+                "Commit & Push Git",
+                "Select a Git catalog first.",
+                parent=self.winfo_toplevel(),
+            )
+            return
+        source_url = str(entry["url"])
+        is_git = is_git_source(source_url) or (
+            not source_url.lower().startswith(("http://", "https://"))
+            and (Path(source_url).resolve() / ".git").is_dir()
+        )
+        if not is_git:
+            messagebox.showinfo(
+                "Commit & Push Git",
+                "The selected catalog is not a Git repository.",
+                parent=self.winfo_toplevel(),
+            )
+            return
+        msg = simpledialog.askstring(
+            "Commit & Push Git Catalog",
+            "Commit message:",
+            initialvalue="chore(catalog): update applications",
+            parent=self.winfo_toplevel(),
+        )
+        if msg is None:
+            return
+        branch = entry.get("branch")
+        remote_arg = source_url if is_git_source(source_url) else None
+
+        def _work() -> tuple[CatalogManifest, Path, Dict[str, Any]]:
+            work_mgr = self._resolve_writable_manager(entry)
+            res = work_mgr.push_git(
+                remote_url=remote_arg,
+                branch=branch,
+                commit_message=msg.strip() or None,
+            )
+            return work_mgr.manifest, work_mgr.catalog_dir, res
+
+        def _done(res: tuple[CatalogManifest, Path, Dict[str, Any]]) -> None:
+            manifest, work_dir, push_res = res
+            self._on_catalog_loaded(manifest, source_url, work_dir=work_dir)
+            sha = str(push_res.get("commitSha") or "")[:8]
+            br = push_res.get("branch") or "HEAD"
+            self._emit_status(
+                f"Pushed catalog to {push_res.get('remoteUrl')} [{br}@{sha}] ({push_res.get('appCount', 0)} apps)"
+            )
+
+        self._run_op(f"Pushing catalog to {source_url} ...", _work, _done)
+
     def _handle_publish_action(self) -> None:
         if self.on_publish_callback is not None:
             self.on_publish_callback()
             return
+        entry = self._selected_source_entry()
         parent_win = self.winfo_toplevel()
         apkg = filedialog.askopenfilename(
             title="Select .apkg package to publish (Cancel to choose an app directory)",
@@ -466,16 +829,60 @@ class CatalogManagerPanel(_FrameBase):
         if not target_str:
             return
         target = Path(target_str)
+        source_url = str(entry["url"]) if entry is not None else str(self.catalog_manager.catalog_dir)
+
+        def _work() -> tuple[CatalogManifest, Path, Any]:
+            work_mgr = self._resolve_writable_manager(entry)
+            ve = work_mgr.publish_package(target, channel="stable")
+            return work_mgr.manifest, work_mgr.catalog_dir, ve
+
+        def _done(res: tuple[CatalogManifest, Path, Any]) -> None:
+            manifest, work_dir, ve = res
+            self._on_catalog_loaded(manifest, source_url, work_dir=work_dir)
+            self._emit_status(f"Published {target.name} v{ve.version}")
+
+        self._run_op(f"Publishing {target.name} ...", _work, _done)
+
+    def _run_self_update(
+        self,
+        *,
+        source_url: str,
+        display_source: str,
+        version: Optional[str] = None,
+        channel: str = "stable",
+        editable: Optional[bool] = None,
+    ) -> None:
+        ver_label = f" to v{version}" if version else ""
+        if not messagebox.askyesno(
+            "Update AuraSprout",
+            f"Update your standalone AuraSprout Hub{ver_label} from '{display_source}'?",
+            parent=self.winfo_toplevel(),
+        ):
+            return
         self._run_op(
-            f"Publishing {target.name} ...",
-            lambda: self.catalog_manager.publish_package(target, channel="stable"),
-            lambda ve: (
-                self.refresh_catalog(),
-                self._emit_status(f"Published {target.name} v{ve.version}"),
+            f"Updating AuraSprout{ver_label} from {display_source} ...",
+            lambda: self_update_from_catalog(
+                source=source_url,
+                version=version,
+                channel=channel,
+                editable=editable,
+                paths=self.paths,
+            ),
+            lambda rep: (
+                self._render_catalog_rows(),
+                self._emit_status(
+                    f"Updated AuraSprout {rep.get('previousVersion')} -> {rep.get('newVersion')} (restart AuraSprout to reload)"
+                ),
+                messagebox.showinfo(
+                    "AuraSprout Updated",
+                    f"Updated AuraSprout {rep.get('previousVersion')} -> {rep.get('newVersion')}.\n\n"
+                    "Restart AuraSprout to load the updated version.",
+                    parent=self.winfo_toplevel(),
+                ),
             ),
         )
 
-    def install_selected_catalog_app(self) -> None:
+    def install_selected_catalog_app(self, choose_folder: bool = False) -> None:
         if self.installer is None:
             return
         entry = self._selected_source_entry()
@@ -488,16 +895,47 @@ class CatalogManagerPanel(_FrameBase):
             )
             return
         app_id = str(sel[0])
+        workspace_dir: Optional[Path] = None
+        if choose_folder:
+            chosen = filedialog.askdirectory(
+                title=f"Select folder to clone/install {app_id} into",
+                parent=self.winfo_toplevel(),
+            )
+            if not chosen:
+                return
+            workspace_dir = Path(chosen)
         ch = self.channel_var.get()
         channel = None if ch == "all" else ch
-        source_url = str(entry["url"])
+        source_arg = self._effective_install_source(entry)
+        editable_choice = (
+            bool(self.install_editable_var.get()) if hasattr(self, "install_editable_var") else True
+        )
+        if (
+            app_id == "aurasprout"
+            and workspace_dir is None
+            and (self.paths.user_root / "standalone_install.json").is_file()
+        ):
+            self._run_self_update(
+                source_url=source_arg,
+                display_source=str(entry["url"]),
+                channel=channel or "stable",
+                editable=editable_choice,
+            )
+            return
         installer = self.installer
         self._run_op(
-            f"Installing {app_id} from {source_url} ...",
+            f"Installing {app_id} from {entry['url']} ...",
             lambda: installer.install_from_catalog(
-                source=source_url, app_id=app_id, channel=channel
+                source=source_arg,
+                app_id=app_id,
+                channel=channel,
+                workspace_dir=workspace_dir,
+                editable=editable_choice,
             ),
-            lambda rec: self._emit_status(f"Installed {rec.app_id} v{rec.version}"),
+            lambda rec: (
+                self._render_catalog_rows(),
+                self._emit_status(f"Installed {rec.app_id} v{rec.version}"),
+            ),
         )
 
     def install_selected_catalog_version(self) -> None:
@@ -515,18 +953,37 @@ class CatalogManagerPanel(_FrameBase):
             return
         app_id = str(app_sel[0])
         ver_key = str(ver_sel[0])
-        source_url = str(entry["url"])
+        source_arg = self._effective_install_source(entry)
         app_entry = self._loaded_catalog.apps.get(app_id) if self._loaded_catalog else None
         ver_entry = app_entry.versions.get(ver_key) if app_entry else None
         channel = ver_entry.channel if ver_entry else None
         version = ver_entry.version if ver_entry else ver_key
+        editable_choice = (
+            bool(self.install_editable_var.get()) if hasattr(self, "install_editable_var") else True
+        )
+        if app_id == "aurasprout" and (self.paths.user_root / "standalone_install.json").is_file():
+            self._run_self_update(
+                source_url=source_arg,
+                display_source=str(entry["url"]),
+                version=version,
+                channel=channel or "stable",
+                editable=editable_choice,
+            )
+            return
         installer = self.installer
         self._run_op(
-            f"Installing {app_id} v{version} from {source_url} ...",
+            f"Installing {app_id} v{version} from {entry['url']} ...",
             lambda: installer.install_from_catalog(
-                source=source_url, app_id=app_id, version=version, channel=channel
+                source=source_arg,
+                app_id=app_id,
+                version=version,
+                channel=channel,
+                editable=editable_choice,
             ),
-            lambda rec: self._emit_status(f"Installed {rec.app_id} v{rec.version}"),
+            lambda rec: (
+                self._render_catalog_rows(),
+                self._emit_status(f"Installed {rec.app_id} v{rec.version}"),
+            ),
         )
 
 
@@ -572,6 +1029,8 @@ class SproutDesktopHub:
             _LOG.debug("Window iconbitmap skipped: %s", exc)
         self._web_server: Optional[SproutManagementServer] = None
         self._loaded_catalog: Optional[CatalogManifest] = None
+        self._loaded_source_url: Optional[str] = None
+        self._loaded_work_dir: Optional[Path] = None
         self._source_choices: List[Dict[str, Any]] = []
         self._current_app_details: Optional[Dict[str, Any]] = None
         self._launched_procs: List[Dict[str, Any]] = []
@@ -579,6 +1038,7 @@ class SproutDesktopHub:
         self._poll_after_id: Optional[str] = None
         self._closed = False
         self._busy = False
+        self._busy_count = 0
 
         self._build_ui()
         self.refresh_apps()
@@ -616,6 +1076,34 @@ class SproutDesktopHub:
         if hasattr(self, "status_var"):
             self.status_var.set(text)
 
+    def _set_busy(self, busy: bool, label: str = "") -> None:
+        if self._closed or self.root is None:
+            return
+        if busy:
+            self._busy_count += 1
+            if label:
+                self._set_status(label)
+        else:
+            self._busy_count = max(0, self._busy_count - 1)
+
+        is_active = self._busy_count > 0
+        if hasattr(self, "progress_bar"):
+            try:
+                if is_active:
+                    if not self.progress_bar.winfo_ismapped():
+                        self.progress_bar.pack(side=tk.RIGHT, padx=(8, 0))
+                    self.progress_bar.start(12)
+                else:
+                    self.progress_bar.stop()
+                    if self.progress_bar.winfo_ismapped():
+                        self.progress_bar.pack_forget()
+            except Exception:
+                pass
+        try:
+            self.root.configure(cursor="watch" if is_active else "")
+        except Exception:
+            pass
+
     def _build_ui(self) -> None:
         header = ttk.Frame(self.root, padding=(12, 10))
         header.pack(fill=tk.X)
@@ -626,6 +1114,10 @@ class SproutDesktopHub:
             font=("Segoe UI", 10),
         ).pack(side=tk.LEFT, pady=(4, 0))
         ttk.Button(header, text="Open Web Portal", command=self.open_web_portal).pack(side=tk.RIGHT)
+        self.check_updates_btn = ttk.Button(
+            header, text="Check for Updates", command=self.check_for_self_updates
+        )
+        self.check_updates_btn.pack(side=tk.RIGHT, padx=(0, 6))
 
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 4))
@@ -646,10 +1138,12 @@ class SproutDesktopHub:
         self.mvenv_panel.pack(fill=tk.BOTH, expand=True)
 
         self.status_var = tk.StringVar(value="Ready")
-        status_bar = ttk.Label(
-            self.root, textvariable=self.status_var, anchor=tk.W, padding=(12, 4)
+        status_frame = ttk.Frame(self.root, padding=(12, 4))
+        status_frame.pack(fill=tk.X)
+        ttk.Label(status_frame, textvariable=self.status_var, anchor=tk.W).pack(
+            side=tk.LEFT, fill=tk.X, expand=True
         )
-        status_bar.pack(fill=tk.X)
+        self.progress_bar = ttk.Progressbar(status_frame, mode="indeterminate", length=190)
 
     def _build_installed_apps_tab(self) -> None:
         apps_tab = ttk.Frame(self.notebook, padding=8)
@@ -922,9 +1416,10 @@ class SproutDesktopHub:
             installer=self.installer,
             on_apps_changed=self.refresh_apps,
             status_callback=self._set_status,
+            busy_callback=self._set_busy,
             run_async_callback=self._run_async_op,
             show_install_actions=True,
-            show_manage_actions=False,
+            show_manage_actions=True,
         )
         self.notebook.add(self.catalog_panel, text="Catalogs & App Store")
 
@@ -1026,10 +1521,14 @@ class SproutDesktopHub:
         self.launch_port_var.set(str(details.get("port") or 8000))
         prev_vers = ", ".join(details.get("previousVersions") or []) or "none"
         tags_str = ", ".join(details.get("tags") or []) or "none"
+        attached_mode = details.get("attachedMode") or "extracted"
+        source_path = details.get("sourcePath") or "-"
+        repo_url = details.get("repositoryUrl") or ""
         self.detail_title_var.set(f"{details['name']} ({details['appId']} v{details['version']})")
         meta_lines = [
-            f"Channel: {details['channel']}   |   Default Port: {details['port']}   |   MVenv: {details['mvenvName'] or '-'}   |   Rollback versions: {prev_vers}",
+            f"Channel: {details['channel']}   |   Mode: {attached_mode}   |   Default Port: {details['port']}   |   MVenv: {details['mvenvName'] or '-'}   |   Rollback versions: {prev_vers}",
             f"Tags: {tags_str}   |   Install Path: {details['installPath']}",
+            f"Source Path: {source_path}" + (f"   |   Repo: {repo_url}" if repo_url else ""),
             f"Description: {details.get('description') or 'No description provided.'}",
         ]
         self.detail_meta_var.set("\n".join(meta_lines))
@@ -1220,7 +1719,7 @@ class SproutDesktopHub:
             )
             return
         self._busy = True
-        self._set_status(label)
+        self._set_busy(True, label)
 
         def _worker() -> None:
             try:
@@ -1236,13 +1735,19 @@ class SproutDesktopHub:
 
     def _finish_async_op(self, result: Any, error: Optional[str], on_done: Any) -> None:
         self._busy = False
+        if self._closed or self.root is None:
+            return
+        self._set_busy(False)
         if error:
             self._set_status(f"Error: {error}")
             messagebox.showerror("AuraSprout", error, parent=self.root)
             return
         self.refresh_apps()
         if hasattr(self, "mvenv_panel"):
-            self.mvenv_panel.refresh()
+            if hasattr(self.mvenv_panel, "refresh_mvenvs"):
+                self.mvenv_panel.refresh_mvenvs()
+            elif hasattr(self.mvenv_panel, "refresh"):
+                self.mvenv_panel.refresh()
         on_done(result)
 
     def install_local_package(self) -> None:
@@ -1561,6 +2066,83 @@ class SproutDesktopHub:
             lambda ok: self._set_status(
                 f"Uninstalled {app_id}" if ok else f"{app_id} was not installed"
             ),
+        )
+
+    def check_for_self_updates(self) -> None:
+        def _on_checked(info: Dict[str, Any]) -> None:
+            reason = info.get("reason")
+            if reason == "not_found":
+                self._set_status("AuraSprout not found in attached catalogs.")
+                messagebox.showinfo(
+                    "AuraSprout Updates",
+                    "No 'aurasprout' entry was found in your attached catalogs.\n\n"
+                    "Add AuraSprout to an attached catalog to enable self-updates.",
+                    parent=self.root,
+                )
+                return
+
+            cur_ver = info.get("currentVersion")
+            lat_ver = info.get("latestVersion")
+            src_url = str(info.get("sourceUrl") or "")
+            if not info.get("updateAvailable"):
+                self._set_status(f"AuraSprout is up to date (v{cur_ver}).")
+                messagebox.showinfo(
+                    "AuraSprout Updates",
+                    f"AuraSprout is up to date (v{cur_ver}).\nCatalog: {info.get('sourceLabel') or src_url}",
+                    parent=self.root,
+                )
+                return
+
+            changelog = (info.get("changelog") or "").strip()
+            detail = f"\nNotes: {changelog}" if changelog else ""
+            if info.get("isGit") and info.get("gitCommitSha"):
+                detail += f"\nGit commit: {str(info['gitCommitSha'])[:12]}"
+            if not messagebox.askyesno(
+                "AuraSprout Update Available",
+                f"Update available: v{cur_ver} -> v{lat_ver}\n"
+                f"Source: {info.get('sourceLabel') or src_url}{detail}\n\n"
+                "Install this update now?",
+                parent=self.root,
+            ):
+                self._set_status(f"Update available: v{lat_ver} (deferred)")
+                return
+
+            editable_choice = (
+                bool(self.catalog_panel.install_editable_var.get())
+                if hasattr(self, "catalog_panel")
+                and hasattr(self.catalog_panel, "install_editable_var")
+                else None
+            )
+            self._run_async_op(
+                f"Updating AuraSprout to v{lat_ver} ...",
+                lambda: self_update_from_catalog(
+                    source=src_url,
+                    version=str(lat_ver),
+                    channel=str(info.get("channel") or "stable"),
+                    editable=editable_choice,
+                    paths=self.paths,
+                ),
+                lambda rep: (
+                    self._set_status(
+                        f"Updated AuraSprout {rep.get('previousVersion')} -> {rep.get('newVersion')} (restart AuraSprout to reload)"
+                    ),
+                    messagebox.showinfo(
+                        "AuraSprout Updated",
+                        f"Updated AuraSprout {rep.get('previousVersion')} -> {rep.get('newVersion')}.\n\n"
+                        "Restart AuraSprout to load the updated version.",
+                        parent=self.root,
+                    ),
+                ),
+            )
+
+        self._run_async_op(
+            "Checking attached catalogs for AuraSprout updates ...",
+            lambda: check_self_update(
+                paths=self.paths,
+                catalog_manager=self.catalog_manager,
+                sources_registry=self.sources_registry,
+            ),
+            _on_checked,
         )
 
     def open_web_portal(self) -> str:

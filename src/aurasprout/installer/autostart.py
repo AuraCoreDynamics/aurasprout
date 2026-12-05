@@ -14,7 +14,10 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from aurasprout.contracts.paths import validate_identifier
+from aurasprout.contracts.paths import (
+    validate_identifier,
+    windowless_creationflags as windowless_creationflags,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -105,13 +108,6 @@ def resolve_entry_point_invocation(
         "AURASPROUT_PORT": str(port),
     }
     return [exec_bin, *arg_tokens], env_updates
-
-
-def windowless_creationflags() -> int:
-    """Return Windows `CREATE_NO_WINDOW` creationflag (or `0` on non-Windows)."""
-    if platform.system().lower() == "windows":
-        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return 0
 
 
 def resolve_windowless_python(python_exe: Path) -> Optional[Path]:

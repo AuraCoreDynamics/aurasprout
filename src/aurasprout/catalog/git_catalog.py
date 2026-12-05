@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from aurasprout.contracts.paths import validate_within_root
+from aurasprout.contracts.paths import validate_within_root, windowless_creationflags
 
 _SCP_GIT_RE = re.compile(r"^[a-zA-Z0-9._-]+@[^:/\\]+:.+")
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
@@ -116,7 +116,7 @@ def _file_url_to_path(url: str) -> Optional[Path]:
     return Path(raw_path).resolve()
 
 
-def _run_git(
+def _run_git_raw(
     args: List[str],
     *,
     cwd: Optional[Path] = None,
@@ -124,15 +124,26 @@ def _run_git(
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
-    proc = subprocess.run(
+    return subprocess.run(
         ["git", *args],
         cwd=str(cwd) if cwd is not None else None,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         shell=False,
         timeout=timeout,
         env=env,
+        creationflags=windowless_creationflags(),
     )
+
+
+def _run_git(
+    args: List[str],
+    *,
+    cwd: Optional[Path] = None,
+    timeout: float = 60.0,
+) -> subprocess.CompletedProcess[str]:
+    proc = _run_git_raw(args, cwd=cwd, timeout=timeout)
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout or f"git {' '.join(args)} failed").strip()
         raise RuntimeError(f"Git command failed ({proc.returncode}): {msg}")
@@ -174,25 +185,154 @@ def _default_git_identity(repo_dir: Path, timeout: float = 15.0) -> None:
         ("user.name", "AuraSprout Catalog"),
         ("user.email", "catalog@aurasprout.local"),
     ):
-        proc = subprocess.run(
-            ["git", "config", "--get", key],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            shell=False,
-            timeout=timeout,
-        )
+        proc = _run_git_raw(["config", "--get", key], cwd=repo_dir, timeout=timeout)
         if proc.returncode != 0 or not proc.stdout.strip():
             _run_git(["config", key, fallback], cwd=repo_dir, timeout=timeout)
 
 
+def _remote_has_any_refs(repo_dir: Path, timeout: float = 15.0) -> bool:
+    proc = _run_git_raw(
+        ["for-each-ref", "--count=1", "refs/remotes/origin"],
+        cwd=repo_dir,
+        timeout=timeout,
+    )
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def git_repo_status(repo_dir: Path, timeout: float = 15.0) -> Dict[str, Any]:
+    """Return local/remote status for a Git working tree (dirty, ahead count, branch, HEAD)."""
+    target = Path(repo_dir).resolve()
+    if not (target / ".git").is_dir():
+        return {
+            "isGit": False,
+            "dirty": False,
+            "ahead": 0,
+            "branch": "",
+            "commitSha": "",
+            "remoteUrl": "",
+        }
+    branch = _current_branch(target, timeout=timeout)
+    head = _head_sha(target, timeout=timeout)
+    dirty_proc = _run_git_raw(["status", "--porcelain"], cwd=target, timeout=timeout)
+    dirty = bool(dirty_proc.stdout.strip()) if dirty_proc.returncode == 0 else False
+    remote_url = ""
+    rem_proc = _run_git_raw(["remote", "get-url", "origin"], cwd=target, timeout=timeout)
+    if rem_proc.returncode == 0:
+        remote_url = rem_proc.stdout.strip()
+    ahead = 0
+    if branch and head:
+        chk = _run_git_raw(["rev-list", "--count", f"origin/{branch}..HEAD"], cwd=target, timeout=timeout)
+        if chk.returncode == 0 and chk.stdout.strip().isdigit():
+            ahead = int(chk.stdout.strip())
+        elif not _remote_has_any_refs(target, timeout=timeout):
+            ahead = 1
+    return {
+        "isGit": True,
+        "dirty": dirty,
+        "ahead": ahead,
+        "branch": branch,
+        "commitSha": head,
+        "remoteUrl": remote_url,
+    }
+
+
+def git_checkout_dir_for(source: str, cache_root: Path, *, branch: Optional[str] = None) -> Path:
+    """Return deterministic cache/work checkout directory for *source* + *branch*."""
+    remote_url, target_branch = parse_git_source(source, branch=branch)
+    root = Path(cache_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    key_material = f"{remote_url}#{target_branch or ''}".encode("utf-8")
+    digest = hashlib.sha256(key_material).hexdigest()[:16]
+    return validate_within_root(root, digest)
+
+
+def clone_or_update_git_app(
+    git_url: str,
+    dest_dir: Path,
+    *,
+    ref: Optional[str] = None,
+    timeout: float = 120.0,
+) -> GitSyncResult:
+    """Clone or fast-forward update an app Git repository into *dest_dir* for editable use."""
+    remote_url, target_ref = parse_git_source(git_url, branch=ref)
+    target = Path(dest_dir).resolve()
+    if (target / ".git").is_dir():
+        st = git_repo_status(target, timeout=min(timeout, 20.0))
+        if st["dirty"]:
+            raise RuntimeError(
+                f"Editable checkout at {target} has uncommitted local changes; "
+                "commit or stash them before updating."
+            )
+        _ensure_origin_remote(target, remote_url, timeout=min(timeout, 20.0))
+        _run_git(["fetch", "origin", "--prune"], cwd=target, timeout=timeout)
+        before_sha = _head_sha(target, timeout=15.0)
+        resolved = (
+            target_ref
+            or _current_branch(target, timeout=15.0)
+            or _remote_default_branch(target, timeout=15.0)
+        )
+        if resolved:
+            chk_remote = _run_git_raw(
+                ["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{resolved}"],
+                cwd=target,
+                timeout=15.0,
+            )
+            if chk_remote.returncode == 0:
+                cur = _current_branch(target, timeout=15.0)
+                if cur != resolved:
+                    _run_git(["checkout", resolved], cwd=target, timeout=timeout)
+                _run_git(["merge", "--ff-only", f"origin/{resolved}"], cwd=target, timeout=timeout)
+            else:
+                _run_git(["checkout", resolved], cwd=target, timeout=timeout)
+        after_sha = _head_sha(target, timeout=15.0)
+        return GitSyncResult(
+            repo_dir=target,
+            remote_url=remote_url,
+            branch=resolved or _current_branch(target, timeout=15.0),
+            commit_sha=after_sha,
+            action="pull",
+            changed=before_sha != after_sha,
+        )
+
+    if target.exists():
+        if any(target.iterdir()):
+            raise RuntimeError(
+                f"Target checkout directory {target} already exists and is not a Git repository."
+            )
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+    clone_args = ["clone"]
+    if target_ref:
+        clone_args.extend(["--branch", target_ref])
+    clone_args.extend(["--", remote_url, str(target)])
+    try:
+        _run_git(clone_args, timeout=timeout)
+    except RuntimeError:
+        if not target_ref:
+            raise
+        if target.exists():
+            import shutil
+
+            shutil.rmtree(target, ignore_errors=True)
+        _run_git(["clone", "--", remote_url, str(target)], timeout=timeout)
+        _run_git(["checkout", target_ref], cwd=target, timeout=timeout)
+
+    active_branch = target_ref or _current_branch(target, timeout=15.0)
+    return GitSyncResult(
+        repo_dir=target,
+        remote_url=remote_url,
+        branch=active_branch,
+        commit_sha=_head_sha(target, timeout=15.0),
+        action="clone",
+        changed=True,
+    )
+
+
 def _remote_default_branch(repo_dir: Path, timeout: float = 15.0) -> str:
-    proc = subprocess.run(
-        ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        cwd=str(repo_dir),
-        capture_output=True,
-        text=True,
-        shell=False,
+    proc = _run_git_raw(
+        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        cwd=repo_dir,
         timeout=timeout,
     )
     if proc.returncode == 0 and proc.stdout.strip():
@@ -201,12 +341,9 @@ def _remote_default_branch(repo_dir: Path, timeout: float = 15.0) -> str:
             return ref[len("origin/") :]
         return ref
     for candidate in ("main", "master"):
-        chk = subprocess.run(
-            ["git", "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{candidate}"],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            shell=False,
+        chk = _run_git_raw(
+            ["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{candidate}"],
+            cwd=repo_dir,
             timeout=timeout,
         )
         if chk.returncode == 0:
@@ -265,6 +402,16 @@ def sync_git_checkout(
     _ensure_origin_remote(checkout_dir, remote_url, timeout=timeout)
     _run_git(["fetch", "origin", "--prune"], cwd=checkout_dir, timeout=timeout)
 
+    if not _remote_has_any_refs(checkout_dir, timeout=timeout):
+        return GitSyncResult(
+            repo_dir=checkout_dir,
+            remote_url=remote_url,
+            branch=target_branch or _current_branch(checkout_dir, timeout=timeout) or "main",
+            commit_sha=before_sha,
+            action="fetch",
+            changed=False,
+        )
+
     resolved_branch = (
         target_branch
         or _current_branch(checkout_dir, timeout=timeout)
@@ -272,12 +419,9 @@ def sync_git_checkout(
     )
     if resolved_branch:
         target_ref = f"origin/{resolved_branch}"
-        chk = subprocess.run(
-            ["git", "show-ref", "--verify", "--quiet", f"refs/remotes/{target_ref}"],
-            cwd=str(checkout_dir),
-            capture_output=True,
-            text=True,
-            shell=False,
+        chk = _run_git_raw(
+            ["show-ref", "--verify", "--quiet", f"refs/remotes/{target_ref}"],
+            cwd=checkout_dir,
             timeout=timeout,
         )
         if chk.returncode == 0:
@@ -339,6 +483,19 @@ def pull_git_repo(
     before_sha = _head_sha(target, timeout=timeout)
     _run_git(["fetch", "origin", "--prune"], cwd=target, timeout=timeout)
 
+    if not _remote_has_any_refs(target, timeout=timeout):
+        resolved_branch = parsed_branch or _current_branch(target, timeout=timeout) or "main"
+        if not before_sha and _current_branch(target, timeout=timeout) != resolved_branch:
+            _run_git(["checkout", "-B", resolved_branch], cwd=target, timeout=timeout)
+        return GitSyncResult(
+            repo_dir=target,
+            remote_url=parsed_url,
+            branch=resolved_branch,
+            commit_sha=before_sha,
+            action="clone" if not had_git else "pull",
+            changed=False,
+        )
+
     resolved_branch = (
         parsed_branch
         or _current_branch(target, timeout=timeout)
@@ -346,12 +503,9 @@ def pull_git_repo(
     )
     if resolved_branch:
         target_ref = f"origin/{resolved_branch}"
-        chk = subprocess.run(
-            ["git", "show-ref", "--verify", "--quiet", f"refs/remotes/{target_ref}"],
-            cwd=str(target),
-            capture_output=True,
-            text=True,
-            shell=False,
+        chk = _run_git_raw(
+            ["show-ref", "--verify", "--quiet", f"refs/remotes/{target_ref}"],
+            cwd=target,
             timeout=timeout,
         )
         ref_to_checkout = target_ref if chk.returncode == 0 else "FETCH_HEAD"

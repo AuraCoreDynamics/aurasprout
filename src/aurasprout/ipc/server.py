@@ -755,10 +755,12 @@ class IpcBridgeServer:
         return self
 
     def stop(self) -> None:
-        self._httpd.shutdown()
+        if self._thread is not None and self._thread.is_alive():
+            self._httpd.shutdown()
         self._httpd.server_close()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
+        self._thread = None
 
     def __enter__(self) -> "IpcBridgeServer":
         return self.start()

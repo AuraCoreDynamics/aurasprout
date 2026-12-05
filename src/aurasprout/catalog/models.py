@@ -536,16 +536,24 @@ class AppManifest:
         target.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
 
 
+SOURCE_TYPES = ("apkg", "git")
+
+
 @dataclass
 class AppVersionEntry:
     """Catalog version entry matching `catalog.schema.json#/definitions/appVersionEntry`."""
 
     version: str
-    bundle_filename: str
-    bundle_sha256: str
-    bundle_size_bytes: int
+    bundle_filename: str = ""
+    bundle_sha256: str = ""
+    bundle_size_bytes: int = 0
     channel: str = "stable"
     release_date: str = field(default_factory=now_utc_iso)
+    source_type: str = "apkg"
+    git_url: Optional[str] = None
+    git_ref: Optional[str] = None
+    git_commit_sha: Optional[str] = None
+    git_subdir: Optional[str] = None
     bundle_url: str = ""
     manifest_sha256: str = ""
     manifest_uri: str = ""
@@ -558,15 +566,41 @@ class AppVersionEntry:
     changelog: str = ""
     metadata: Dict[str, str] = field(default_factory=dict)
 
+    @property
+    def is_git(self) -> bool:
+        return self.source_type == "git" or bool(self.git_url)
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AppVersionEntry":
         ch = str(data.get("channel") or "stable")
         if ch not in RELEASE_CHANNELS:
             ch = "stable"
+        git_url = data.get("gitUrl") or data.get("git_url")
+        raw_src_type = str(
+            data.get("sourceType") or data.get("source_type") or ("git" if git_url else "apkg")
+        ).lower()
+        source_type = raw_src_type if raw_src_type in SOURCE_TYPES else ("git" if git_url else "apkg")
         return cls(
             version=str(data.get("version", "1.0.0")),
             channel=ch,
             release_date=str(data.get("releaseDate") or data.get("release_date") or now_utc_iso()),
+            source_type=source_type,
+            git_url=str(git_url).strip() if git_url else None,
+            git_ref=(
+                str(data.get("gitRef") or data.get("git_ref")).strip()
+                if (data.get("gitRef") or data.get("git_ref"))
+                else None
+            ),
+            git_commit_sha=(
+                str(data.get("gitCommitSha") or data.get("git_commit_sha")).strip()
+                if (data.get("gitCommitSha") or data.get("git_commit_sha"))
+                else None
+            ),
+            git_subdir=(
+                str(data.get("gitSubdir") or data.get("git_subdir")).strip()
+                if (data.get("gitSubdir") or data.get("git_subdir"))
+                else None
+            ),
             bundle_filename=str(data.get("bundleFilename") or data.get("bundle_filename") or ""),
             bundle_url=str(data.get("bundleUrl") or data.get("bundle_url") or ""),
             bundle_sha256=str(data.get("bundleSha256") or data.get("bundle_sha256") or ""),
@@ -596,10 +630,21 @@ class AppVersionEntry:
             "version": self.version,
             "channel": self.channel,
             "releaseDate": self.release_date,
-            "bundleFilename": self.bundle_filename,
-            "bundleSha256": self.bundle_sha256,
-            "bundleSizeBytes": int(self.bundle_size_bytes),
         }
+        if self.is_git:
+            payload["sourceType"] = "git"
+            if self.git_url:
+                payload["gitUrl"] = self.git_url
+            if self.git_ref is not None:
+                payload["gitRef"] = self.git_ref
+            if self.git_commit_sha is not None:
+                payload["gitCommitSha"] = self.git_commit_sha
+            if self.git_subdir is not None:
+                payload["gitSubdir"] = self.git_subdir
+        else:
+            payload["bundleFilename"] = self.bundle_filename
+            payload["bundleSha256"] = self.bundle_sha256
+            payload["bundleSizeBytes"] = int(self.bundle_size_bytes)
         if self.bundle_url:
             payload["bundleUrl"] = self.bundle_url
         if self.manifest_sha256:

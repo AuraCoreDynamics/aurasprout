@@ -18,7 +18,12 @@ from aurasprout.cli_volunteer import handle_volunteer_command, register_voluntee
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.demo.sandbox.cli import handle_demo_command, register_demo_commands
 from aurasprout.installer.engine import SproutInstallerEngine
-from aurasprout.installer.self_install import install_standalone, uninstall_self
+from aurasprout.installer.self_install import (
+    check_self_update,
+    install_standalone,
+    self_update_from_catalog,
+    uninstall_self,
+)
 from aurasprout.ipc.server import IpcBridgeServer
 from aurasprout.ui.desktop import launch_desktop_hub
 from aurasprout.ui.server import ManagementServerState, SproutManagementServer
@@ -88,6 +93,38 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_si.add_argument("--shortcut", action="store_true", help="Create user desktop shortcut")
     p_si.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_supd = subparsers.add_parser(
+        "self-update",
+        help="Check or apply AuraSprout updates from an attached catalog",
+    )
+    p_supd.add_argument(
+        "--check", action="store_true", help="Check if an update is available without installing"
+    )
+    p_supd.add_argument(
+        "--from-catalog", default=None, help="Explicit catalog URL, Git repo, or directory"
+    )
+    p_supd.add_argument("--version", default=None, help="Specific catalog version to install")
+    p_supd.add_argument("--channel", default="stable", help="Catalog release channel")
+    p_supd.add_argument(
+        "--editable",
+        dest="editable",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Install Git update in editable mode (default for Git catalog entries)",
+    )
+    p_supd.add_argument(
+        "--no-editable",
+        dest="editable",
+        action="store_const",
+        const=False,
+        help="Install Git update non-editably into standalone venv",
+    )
+    p_supd.add_argument(
+        "--no-register", action="store_true", help="Skip OS registry and Start Menu updates"
+    )
+    p_supd.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_su = subparsers.add_parser(
         "self-uninstall", help="Full cleanup/uninstall of AuraSprout user & OS state"
@@ -219,6 +256,44 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(report, indent=2))
         else:
             print(f"Installed AuraSprout standalone -> {report['install_dir']}")
+        return 0
+
+    if args.command == "self-update":
+        if args.check:
+            info = check_self_update(
+                paths=paths,
+                source=args.from_catalog,
+                channel=args.channel,
+            )
+            if args.json:
+                print(json.dumps(info, indent=2))
+            else:
+                if info.get("updateAvailable"):
+                    print(
+                        f"Update available: {info['currentVersion']} -> {info['latestVersion']} "
+                        f"({info['reason']}) from {info.get('sourceUrl')}"
+                    )
+                elif info.get("reason") == "not_found":
+                    print("AuraSprout was not found in any attached catalog.")
+                else:
+                    print(f"AuraSprout is up to date ({info['currentVersion']}).")
+            return 0
+
+        report = self_update_from_catalog(
+            source=args.from_catalog,
+            version=args.version,
+            channel=args.channel,
+            editable=args.editable,
+            paths=paths,
+            register_os=not args.no_register,
+        )
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(
+                f"Updated AuraSprout {report['previousVersion']} -> {report['newVersion']} "
+                f"({report['install_dir']})"
+            )
         return 0
 
     if args.command == "self-uninstall" or (

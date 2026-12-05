@@ -43,7 +43,19 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     p_inst.add_argument("--dest", default=None, help="Custom installation directory")
     p_inst.add_argument("--mvenv", default=None, help="Explicit AuraSeed managed venv name")
     p_inst.add_argument(
-        "--editable", action="store_true", help="Editable install from local source"
+        "--editable",
+        dest="editable",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Editable install (default for Git catalog apps; attaches live workspace)",
+    )
+    p_inst.add_argument(
+        "--no-editable",
+        dest="editable",
+        action="store_const",
+        const=False,
+        help="Install Git catalog app as a copied non-editable version instead of workspace",
     )
     p_inst.add_argument("--shortcut", action="store_true", help="Create user desktop shortcut")
     p_inst.add_argument("--port", type=int, default=None, help="Override default service port")
@@ -128,6 +140,18 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     )
     p_cpush.add_argument("--channel", default="stable", help="Release channel")
     p_cpush.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_caddgit = cat_sub.add_parser(
+        "add-git",
+        help="Add a Git-hosted app repository pointer (editable source distribution) to a catalog",
+    )
+    p_caddgit.add_argument("git_url", help="Git repository URL or path containing app.manifest.json")
+    p_caddgit.add_argument("--catalog-dir", default=None, help="Target catalog root directory")
+    p_caddgit.add_argument("--branch", default=None, help="Optional Git branch/ref")
+    p_caddgit.add_argument("--subdir", default=None, help="Optional repository subdirectory")
+    p_caddgit.add_argument("--channel", default="stable", help="Release channel")
+    p_caddgit.add_argument("--changelog", default="", help="Optional release notes")
+    p_caddgit.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_cbuild = cat_sub.add_parser(
         "build", help="Rebuild static zero-CDN index.html portal for a catalog"
@@ -255,6 +279,7 @@ def handle_catalog_and_install_command(
                 channel=args.channel,
                 dest_dir=dest,
                 mvenv_name=args.mvenv,
+                editable=args.editable,
                 create_shortcut=args.shortcut,
                 port=args.port,
             )
@@ -265,7 +290,7 @@ def handle_catalog_and_install_command(
                     source_dir=target_path,
                     dest_dir=dest,
                     mvenv_name=args.mvenv,
-                    editable=args.editable,
+                    editable=bool(args.editable),
                     create_shortcut=args.shortcut,
                     port=args.port,
                     channel=args.channel,
@@ -396,6 +421,25 @@ def handle_catalog_and_install_command(
             else:
                 print(
                     f"Pushed {resp.get('appId')}@{resp.get('latestVersion')} ({resp.get('bundleSha256')}) -> {resp.get('catalogUrl', args.server)}"
+                )
+            return 0
+
+        if args.catalog_cmd == "add-git":
+            cat_dir = Path(args.catalog_dir) if args.catalog_dir else None
+            cat = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+            ver = cat.publish_git_app(
+                args.git_url,
+                branch=args.branch,
+                subdir=args.subdir,
+                channel=args.channel,
+                changelog=args.changelog,
+            )
+            if args.json:
+                print(json.dumps(ver.to_dict(), indent=2))
+            else:
+                print(
+                    f"Published Git app v{ver.version} -> {ver.git_url}"
+                    + (f" ({ver.git_ref})" if ver.git_ref else "")
                 )
             return 0
 

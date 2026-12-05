@@ -19,7 +19,10 @@ import httpx
 
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
 from aurasprout.catalog.git_catalog import (
+    git_checkout_dir_for,
+    git_repo_status,
     is_git_source,
+    parse_git_source,
     pull_git_repo,
     push_git_repo,
     sync_git_checkout,
@@ -169,6 +172,63 @@ class SproutCatalogManager:
             "apps": sorted(self.manifest.apps.keys()),
         }
 
+    def open_writable_catalog(
+        self,
+        source: str,
+        *,
+        branch: Optional[str] = None,
+        pull_if_clean: bool = True,
+    ) -> "SproutCatalogManager":
+        """Return a writable SproutCatalogManager backed by a local dir or writable Git worktree."""
+        raw = (source or "").strip()
+        if not raw:
+            return self
+        if is_git_source(raw):
+            work_root = self.paths.catalog_cache_dir / "work"
+            work_dir = git_checkout_dir_for(raw, work_root, branch=branch)
+            remote_url, parsed_branch = parse_git_source(raw, branch=branch)
+            if not (work_dir / ".git").is_dir():
+                pull_git_repo(
+                    work_dir,
+                    remote_url=remote_url,
+                    branch=parsed_branch,
+                    timeout=max(self.timeout, 60.0),
+                )
+            elif pull_if_clean:
+                st = git_repo_status(work_dir)
+                if not st["dirty"] and st["ahead"] == 0:
+                    try:
+                        pull_git_repo(
+                            work_dir,
+                            remote_url=remote_url,
+                            branch=parsed_branch,
+                            timeout=max(self.timeout, 60.0),
+                        )
+                    except RuntimeError as exc:
+                        _LOG.debug("Skipping pull on writable catalog %s: %s", work_dir, exc)
+            return SproutCatalogManager(
+                catalog_dir=work_dir,
+                base_url="",
+                paths=self.paths,
+                timeout=self.timeout,
+            )
+
+        if raw.startswith(("http://", "https://")):
+            raise ValueError(
+                "Remote HTTP catalogs are read-only; select a local or Git catalog to edit."
+            )
+
+        local_dir = Path(raw).resolve()
+        if local_dir == self.catalog_dir:
+            self.reload()
+            return self
+        return SproutCatalogManager(
+            catalog_dir=local_dir,
+            base_url="",
+            paths=self.paths,
+            timeout=self.timeout,
+        )
+
     def build_static_site(
         self,
         output_dir: Optional[Path] = None,
@@ -182,6 +242,84 @@ class SproutCatalogManager:
         index_file = out_dir / "index.html"
         index_file.write_text(html_content, encoding="utf-8")
         return index_file
+
+    def publish_git_app(
+        self,
+        git_url: str,
+        *,
+        branch: Optional[str] = None,
+        subdir: Optional[str] = None,
+        channel: str = "stable",
+        changelog: str = "",
+        tags: Optional[List[str]] = None,
+        is_latest: bool = True,
+    ) -> AppVersionEntry:
+        """Inspect a Git-hosted app repository and publish a source pointer entry to this catalog."""
+        if channel not in RELEASE_CHANNELS:
+            raise ValueError(f"Unsupported channel {channel!r}; expected one of {RELEASE_CHANNELS}")
+
+        remote_url, parsed_branch = parse_git_source(git_url, branch=branch)
+        inspect_root = self.paths.catalog_cache_dir / "_apps_inspect"
+        sync_res = sync_git_checkout(
+            remote_url,
+            inspect_root,
+            branch=parsed_branch,
+            refresh=True,
+            timeout=max(self.timeout, 60.0),
+        )
+        clean_subdir = (subdir or "").strip().strip("/\\") or None
+        app_root = (
+            validate_within_root(sync_res.repo_dir, clean_subdir)
+            if clean_subdir
+            else sync_res.repo_dir
+        )
+        manifest = AppManifest.from_file(app_root)
+        app_id = validate_identifier(manifest.app_id, "appId")
+        ver = validate_identifier(manifest.version, "version")
+
+        dest_app_dir = validate_within_root(self.apps_dir, app_id)
+        dest_app_dir.mkdir(parents=True, exist_ok=True)
+
+        ch_dir = validate_within_root(self.channels_dir, channel)
+        ch_dir.mkdir(parents=True, exist_ok=True)
+        manifest.to_file(validate_within_root(ch_dir, f"{app_id}.manifest.json"))
+        ver_manifest_path = validate_within_root(dest_app_dir, f"{app_id}-{ver}.manifest.json")
+        manifest.to_file(ver_manifest_path)
+
+        manifest_sha256 = compute_sha256(ver_manifest_path)
+        combined_tags = list(dict.fromkeys([*(tags or []), *manifest.distribution.tags]))
+        resolved_ref = parsed_branch or sync_res.branch or None
+
+        version_entry = AppVersionEntry(
+            version=ver,
+            channel=channel,
+            release_date=now_utc_iso(),
+            source_type="git",
+            git_url=remote_url,
+            git_ref=resolved_ref,
+            git_commit_sha=sync_res.commit_sha or None,
+            git_subdir=clean_subdir,
+            manifest_sha256=manifest_sha256,
+            manifest_uri=f"channels/{channel}/{app_id}.manifest.json",
+            entrypoint_command=manifest.distribution.entrypoint_command,
+            default_port=manifest.distribution.default_port,
+            subprojects=list(manifest.distribution.subprojects),
+            artifacts=list(manifest.distribution.artifacts),
+            changelog=changelog,
+        )
+        self.manifest.register_app_version(
+            app_id=app_id,
+            display_name=manifest.name,
+            version_entry=version_entry,
+            description=manifest.description,
+            tags=combined_tags,
+            is_latest=is_latest,
+            name=manifest.name,
+            website_url=manifest.website_url,
+            repository_url=manifest.repository_url or remote_url,
+        )
+        self.save()
+        return version_entry
 
     def publish_source_directory(
         self,
@@ -409,6 +547,26 @@ class SproutCatalogManager:
             manifest.base_url = str(local.parent)
         return manifest
 
+    def resolve_catalog_entry(
+        self,
+        source: str,
+        app_id: str,
+        version: Optional[str] = None,
+        channel: Optional[str] = None,
+        *,
+        branch: Optional[str] = None,
+        refresh: bool = True,
+    ) -> Tuple[CatalogManifest, CatalogAppEntry, AppVersionEntry]:
+        """Fetch *source* manifest and resolve `(manifest, app_entry, version_entry)`."""
+        manifest = self.fetch_remote_manifest(source, branch=branch, refresh=refresh)
+        app = manifest.get_app(app_id)
+        if not app:
+            raise KeyError(f"Application {app_id!r} not found in catalog source {source!r}")
+        v_entry = app.get_version(version, channel=channel)
+        if not v_entry:
+            raise KeyError(f"No matching version/channel for {app_id!r} in catalog")
+        return manifest, app, v_entry
+
     def download_verified_package(
         self,
         source: str,
@@ -436,6 +594,11 @@ class SproutCatalogManager:
         v_entry = app.get_version(version, channel=channel)
         if not v_entry:
             raise KeyError(f"No matching version/channel for {app_id!r} in catalog")
+        if v_entry.is_git:
+            raise ValueError(
+                f"Application {app_id!r} v{v_entry.version} is a Git source entry ({v_entry.git_url}); "
+                "install via SproutInstallerEngine.install_from_catalog() to clone and attach as editable."
+            )
 
         target_dir = (
             Path(dest_dir).resolve()
