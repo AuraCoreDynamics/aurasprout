@@ -760,6 +760,16 @@ def install_standalone(
         source_dir=resolved_src if resolved_src and resolved_src.exists() else None,
     )
     registered_skill_paths = [str(p) for p in staged_bundle["skill_dirs"].values()]
+    try:
+        from aurasprout.installer.harness import link_skill_to_harnesses
+
+        for skill_dir in staged_bundle["skill_dirs"].values():
+            for hl in link_skill_to_harnesses(Path(skill_dir)):
+                hl_str = str(hl)
+                if hl_str not in registered_skill_paths:
+                    registered_skill_paths.append(hl_str)
+    except (ImportError, OSError):
+        pass
 
     sprout_paths = SproutPaths(cell_root=resolved_cell_root, user_root=resolved_user_root)
     apps_registry = InstalledAppsRegistry(paths=sprout_paths)
