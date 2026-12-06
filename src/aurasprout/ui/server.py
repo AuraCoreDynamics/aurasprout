@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hmac
 import http.cookies
+import inspect
 import json
 import logging
 import os
@@ -84,7 +85,11 @@ class ManagementServerState:
         self._install_jobs_lock = threading.Lock()
         self._install_jobs: Dict[str, Dict[str, Any]] = {}
 
-    def _perform_install(self, body: Dict[str, Any]) -> Dict[str, Any]:
+    def _perform_install(
+        self,
+        body: Dict[str, Any],
+        progress_cb: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         pkg_path = body.get("packagePath")
         app_id = body.get("appId")
         version = body.get("version")
@@ -97,10 +102,19 @@ class ManagementServerState:
             src = Path(str(pkg_path)).resolve()
             if src.is_dir():
                 rec = self.installer.install_from_directory(
-                    src, dest_dir=dest_dir, channel=channel, editable=editable
+                    src,
+                    dest_dir=dest_dir,
+                    channel=channel,
+                    editable=editable,
+                    progress_cb=progress_cb,
                 )
             else:
-                rec = self.installer.install_from_package(src, dest_dir=dest_dir, channel=channel)
+                rec = self.installer.install_from_package(
+                    src,
+                    dest_dir=dest_dir,
+                    channel=channel,
+                    progress_cb=progress_cb,
+                )
         elif app_id:
             installed_rec = None
             if source_hint and str(source_hint) != "local":
@@ -111,6 +125,7 @@ class ManagementServerState:
                     channel=channel,
                     dest_dir=dest_dir,
                     editable=editable,
+                    progress_cb=progress_cb,
                 )
             else:
                 local_app = self.catalog_manager.reload() and self.catalog_manager.get_app(
@@ -129,6 +144,7 @@ class ManagementServerState:
                         channel=channel,
                         dest_dir=dest_dir,
                         editable=editable,
+                        progress_cb=progress_cb,
                     )
                 elif str(source_hint or "") != "local":
                     for src_item in self.sources_registry.list_sources():
@@ -140,6 +156,7 @@ class ManagementServerState:
                                 channel=channel,
                                 dest_dir=dest_dir,
                                 editable=editable,
+                                progress_cb=progress_cb,
                             )
                             break
                         except KeyError:
@@ -153,6 +170,61 @@ class ManagementServerState:
             raise ValueError("Provide either 'packagePath' or 'appId' to install")
         return rec.to_summary_dict()
 
+    def _apply_install_progress(self, job_id: str, event: Dict[str, Any]) -> None:
+        now = time.time()
+        ev_type = event.get("type")
+        with self._install_jobs_lock:
+            cur = self._install_jobs.get(job_id)
+            if cur is None:
+                return
+            if ev_type == "plan":
+                existing_by_id = {s["id"]: s for s in cur.get("steps", []) if isinstance(s, dict)}
+                new_steps: List[Dict[str, Any]] = []
+                for raw_step in event.get("steps") or []:
+                    sid = str(raw_step.get("id") or "")
+                    prev = existing_by_id.get(sid)
+                    new_steps.append(
+                        {
+                            "id": sid,
+                            "label": str(raw_step.get("label") or sid),
+                            "status": prev["status"] if prev else "pending",
+                            "detail": prev["detail"] if prev else "",
+                            "startedAt": prev["startedAt"] if prev else None,
+                            "finishedAt": prev["finishedAt"] if prev else None,
+                        }
+                    )
+                cur["steps"] = new_steps
+                return
+
+            if ev_type == "step":
+                sid = str(event.get("stepId") or "")
+                status = str(event.get("status") or "in_progress")
+                detail = str(event.get("detail") or "")
+                steps = cur.setdefault("steps", [])
+                target = next((s for s in steps if s.get("id") == sid), None)
+                if target is None:
+                    target = {
+                        "id": sid,
+                        "label": str(event.get("label") or sid),
+                        "status": "pending",
+                        "detail": "",
+                        "startedAt": None,
+                        "finishedAt": None,
+                    }
+                    steps.append(target)
+                target["status"] = status
+                if detail:
+                    target["detail"] = detail
+                if status == "in_progress":
+                    if target["startedAt"] is None:
+                        target["startedAt"] = now
+                    cur["currentStep"] = target["label"]
+                    cur["message"] = target["label"]
+                elif status in ("completed", "failed"):
+                    if target["startedAt"] is None:
+                        target["startedAt"] = now
+                    target["finishedAt"] = now
+
     def start_install_job(self, body: Dict[str, Any]) -> Dict[str, Any]:
         job_id = secrets.token_hex(6)
         label_target = str(body.get("appId") or body.get("packagePath") or "application")
@@ -161,6 +233,8 @@ class ManagementServerState:
             "status": "running",
             "appId": str(body.get("appId") or ""),
             "message": f"Installing {label_target}...",
+            "currentStep": "Initializing",
+            "steps": [],
             "startedAt": time.time(),
             "finishedAt": None,
             "result": None,
@@ -169,31 +243,55 @@ class ManagementServerState:
         with self._install_jobs_lock:
             self._install_jobs[job_id] = job
 
+        def _on_progress(ev: Dict[str, Any]) -> None:
+            self._apply_install_progress(job_id, ev)
+
         def _worker() -> None:
             try:
-                summary = self._perform_install(body)
+                sig = inspect.signature(self._perform_install)
+                if "progress_cb" in sig.parameters:
+                    summary = self._perform_install(body, progress_cb=_on_progress)
+                else:
+                    summary = self._perform_install(body)
+                now = time.time()
                 with self._install_jobs_lock:
                     cur = self._install_jobs[job_id]
+                    for step in cur.get("steps", []):
+                        if step.get("status") == "in_progress":
+                            step["status"] = "completed"
+                            step["finishedAt"] = now
                     cur["status"] = "succeeded"
                     cur["result"] = summary
                     cur["appId"] = str(summary.get("appId") or cur["appId"])
+                    cur["currentStep"] = "Completed"
                     cur["message"] = f"Installed {cur['appId']} v{summary.get('version', '')}"
-                    cur["finishedAt"] = time.time()
+                    cur["finishedAt"] = now
             except Exception as exc:
+                now = time.time()
                 with self._install_jobs_lock:
                     cur = self._install_jobs[job_id]
+                    for step in cur.get("steps", []):
+                        if step.get("status") == "in_progress":
+                            step["status"] = "failed"
+                            step["detail"] = str(exc)
+                            step["finishedAt"] = now
                     cur["status"] = "failed"
                     cur["error"] = str(exc)
+                    cur["currentStep"] = "Failed"
                     cur["message"] = f"Install failed: {exc}"
-                    cur["finishedAt"] = time.time()
+                    cur["finishedAt"] = now
 
         threading.Thread(target=_worker, daemon=True, name=f"install-job-{job_id}").start()
-        return dict(job)
+        return self.get_install_job(job_id) or dict(job)
 
     def get_install_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self._install_jobs_lock:
             job = self._install_jobs.get(job_id)
-            return dict(job) if job is not None else None
+            if job is None:
+                return None
+            out = dict(job)
+            out["steps"] = [dict(s) for s in job.get("steps", [])]
+            return out
 
     def issue_session(self, candidate_token: str) -> Optional[tuple[str, str]]:
         if not candidate_token or not hmac.compare_digest(candidate_token, self.bootstrap_token):

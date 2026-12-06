@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from auraseed.mvenv.manager import MvenvManager
 from auraseed.mvenv.models import MvenvCreateRequest, MvenvRecord
@@ -48,6 +48,21 @@ from aurasprout.installer.registry import (
 )
 
 _LOG = logging.getLogger(__name__)
+
+ProgressCallback = Callable[[Dict[str, Any]], None]
+
+
+def _emit_progress(
+    progress_cb: Optional[ProgressCallback],
+    event_type: str,
+    **payload: Any,
+) -> None:
+    if progress_cb is None:
+        return
+    try:
+        progress_cb({"type": event_type, **payload})
+    except Exception:
+        pass
 
 
 class SproutInstallerEngine:
@@ -565,7 +580,21 @@ class SproutInstallerEngine:
         source_fingerprint: Optional[str] = None,
         git_branch: Optional[str] = None,
         git_commit_sha: Optional[str] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+        _emit_plan: bool = True,
     ) -> InstalledAppRecord:
+        if _emit_plan:
+            _emit_progress(
+                progress_cb,
+                "plan",
+                steps=[
+                    {"id": "stage", "label": "Stage files & run pre-install hooks"},
+                    {"id": "mvenv", "label": "Prepare isolated Python environment"},
+                    {"id": "install", "label": "Install dependencies & package"},
+                    {"id": "finalize", "label": "Run post-install hooks, launchers & register app"},
+                ],
+            )
+        _emit_progress(progress_cb, "step", stepId="stage", status="in_progress", detail=f"Staging {source_dir}")
         payload_root = Path(source_dir).resolve()
         if not payload_root.exists():
             raise FileNotFoundError(f"Application source directory not found: {payload_root}")
@@ -642,6 +671,14 @@ class SproutInstallerEngine:
         manifest.to_file(version_dir / "app.manifest.json")
         self._copy_app_artifacts(manifest, payload_root, src_root, version_dir)
 
+        _emit_progress(
+            progress_cb,
+            "step",
+            stepId="mvenv",
+            status="in_progress",
+            detail=f"Preparing MVenv for {app_id}",
+            completePrevious=False,
+        )
         mvenv_rec = self._ensure_mvenv(manifest, mvenv_name, base_python, sovereign=sovereign)
         python_exe = Path(mvenv_rec.python_path).resolve()
         assigned_port = int(port or manifest.distribution.default_port or 8000)
@@ -651,6 +688,7 @@ class SproutInstallerEngine:
             "preInstall"
         ) or manifest.distribution.hooks.get("pre_install")
         if pre_hook_rel:
+            _emit_progress(progress_cb, "step", stepId="stage", status="in_progress", detail=f"Running pre-install hook ({pre_hook_rel})")
             hook_base = payload_root if (payload_root / pre_hook_rel).exists() else src_root
             hook_path = validate_within_root(hook_base, pre_hook_rel)
             self._run_hook(
@@ -663,7 +701,16 @@ class SproutInstallerEngine:
                 assigned_port,
                 artifacts_dir=artifacts_target,
             )
+        _emit_progress(progress_cb, "step", stepId="stage", status="completed", detail=f"Staged v{ver}")
+        _emit_progress(progress_cb, "step", stepId="mvenv", status="completed", detail=f"Using {mvenv_rec.name}")
 
+        _emit_progress(
+            progress_cb,
+            "step",
+            stepId="install",
+            status="in_progress",
+            detail=f"Installing {app_id} dependencies & package...",
+        )
         install_target_src = src_root if editable else src_copy_target
         self._install_dependencies_and_source(
             manifest=manifest,
@@ -672,6 +719,14 @@ class SproutInstallerEngine:
             src_root=install_target_src,
             wheelhouse_dir=None,
             editable=editable,
+        )
+        _emit_progress(progress_cb, "step", stepId="install", status="completed", detail="Dependencies & package installed")
+        _emit_progress(
+            progress_cb,
+            "step",
+            stepId="finalize",
+            status="in_progress",
+            detail="Running post-install hooks, launchers & registration...",
         )
 
         post_hook_rel = manifest.distribution.hooks.get(
@@ -918,6 +973,7 @@ class SproutInstallerEngine:
             git_commit_sha=git_commit_sha,
         )
         self.registry.register(record)
+        _emit_progress(progress_cb, "step", stepId="finalize", status="completed", detail=f"Registered {app_id} v{ver}")
         return record
 
     def install_from_package(
@@ -938,16 +994,35 @@ class SproutInstallerEngine:
         source_fingerprint: Optional[str] = None,
         git_branch: Optional[str] = None,
         git_commit_sha: Optional[str] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+        _emit_plan: bool = True,
     ) -> InstalledAppRecord:
+        if _emit_plan:
+            _emit_progress(
+                progress_cb,
+                "plan",
+                steps=[
+                    {"id": "verify", "label": "Verify package archive"},
+                    {"id": "extract", "label": "Extract package archive"},
+                    {"id": "stage", "label": "Stage files & run pre-install hooks"},
+                    {"id": "mvenv", "label": "Prepare isolated Python environment"},
+                    {"id": "install", "label": "Install dependencies & package"},
+                    {"id": "finalize", "label": "Run post-install hooks, launchers & register app"},
+                ],
+            )
+        _emit_progress(progress_cb, "step", stepId="verify", status="in_progress", detail=f"Checking {package_path}")
         pkg = Path(package_path).resolve()
         if not pkg.exists():
             raise FileNotFoundError(f"Package archive not found: {pkg}")
         if expected_sha256:
             verify_sha256(pkg, expected_sha256)
+        _emit_progress(progress_cb, "step", stepId="verify", status="completed", detail=pkg.name)
 
         staging = Path(tempfile.mkdtemp(prefix="aurasprout_install_"))
         try:
+            _emit_progress(progress_cb, "step", stepId="extract", status="in_progress", detail=f"Extracting {pkg.name}")
             extract_archive_safely(pkg, staging)
+            _emit_progress(progress_cb, "step", stepId="extract", status="completed", detail=f"Extracted {pkg.name}")
             return self.install_from_directory(
                 source_dir=staging,
                 dest_dir=dest_dir,
@@ -965,6 +1040,8 @@ class SproutInstallerEngine:
                 source_fingerprint=source_fingerprint,
                 git_branch=git_branch,
                 git_commit_sha=git_commit_sha,
+                progress_cb=progress_cb,
+                _emit_plan=False,
             )
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -983,7 +1060,20 @@ class SproutInstallerEngine:
         workspace_dir: Optional[Path] = None,
         editable: Optional[bool] = None,
         track: Optional[str] = None,
+        progress_cb: Optional[ProgressCallback] = None,
     ) -> InstalledAppRecord:
+        _emit_progress(
+            progress_cb,
+            "plan",
+            steps=[
+                {"id": "resolve", "label": "Resolve catalog entry"},
+                {"id": "fetch", "label": "Fetch application source / package"},
+                {"id": "mvenv", "label": "Prepare isolated Python environment"},
+                {"id": "install", "label": "Install dependencies & package"},
+                {"id": "finalize", "label": "Create launchers, skills & register app"},
+            ],
+        )
+        _emit_progress(progress_cb, "step", stepId="resolve", status="in_progress", detail=f"Fetching manifest for {app_id}")
         _, app_entry, ver_entry = self.catalog_manager.resolve_catalog_entry(
             source=source,
             app_id=app_id,
@@ -1018,12 +1108,58 @@ class SproutInstallerEngine:
                 else (install_root / "source").resolve()
             )
             use_editable = True if editable is None else bool(editable)
+            if use_editable:
+                _emit_progress(
+                    progress_cb,
+                    "plan",
+                    steps=[
+                        {"id": "resolve", "label": "Resolve catalog entry"},
+                        {"id": "fetch", "label": "Clone or update Git repository"},
+                        {"id": "mvenv", "label": "Prepare isolated Python environment"},
+                        {"id": "install", "label": "Install dependencies & package (editable)"},
+                        {"id": "finalize", "label": "Create launchers, skills & register app"},
+                    ],
+                )
+            else:
+                _emit_progress(
+                    progress_cb,
+                    "plan",
+                    steps=[
+                        {"id": "resolve", "label": "Resolve catalog entry"},
+                        {"id": "fetch", "label": "Clone or update Git repository"},
+                        {"id": "stage", "label": "Stage files & run pre-install hooks"},
+                        {"id": "mvenv", "label": "Prepare isolated Python environment"},
+                        {"id": "install", "label": "Install dependencies & package"},
+                        {"id": "finalize", "label": "Run post-install hooks, launchers & register app"},
+                    ],
+                )
+            _emit_progress(
+                progress_cb,
+                "step",
+                stepId="resolve",
+                status="completed",
+                detail=f"{safe_id} v{ver_entry.version} ({ver_entry.channel})",
+            )
+            _emit_progress(
+                progress_cb,
+                "step",
+                stepId="fetch",
+                status="in_progress",
+                detail=f"Syncing {ver_entry.git_url} ({ver_entry.git_ref or 'default'})",
+            )
             sync_res = clone_or_update_git_app(
                 ver_entry.git_url,
                 clone_dir,
                 ref=ver_entry.git_ref,
                 commit_sha=ver_entry.git_commit_sha,
                 pin_commit=not use_editable,
+            )
+            _emit_progress(
+                progress_cb,
+                "step",
+                stepId="fetch",
+                status="completed",
+                detail=f"Synced {sync_res.commit_sha[:12]}" if sync_res.commit_sha else "Repository synced",
             )
             app_workspace = (
                 validate_within_root(sync_res.repo_dir, ver_entry.git_subdir)
@@ -1041,6 +1177,8 @@ class SproutInstallerEngine:
                     dest_dir=install_root,
                     channel=ver_entry.channel,
                     repository_url=ver_entry.git_url,
+                    progress_cb=progress_cb,
+                    _emit_plan=False,
                 )
             return self.install_from_directory(
                 source_dir=app_workspace,
@@ -1055,8 +1193,37 @@ class SproutInstallerEngine:
                 source_fingerprint=ver_entry.computed_fingerprint or None,
                 git_branch=ver_entry.git_branch or ver_entry.git_ref,
                 git_commit_sha=ver_entry.git_commit_sha or sync_res.commit_sha or None,
+                progress_cb=progress_cb,
+                _emit_plan=False,
             )
 
+        _emit_progress(
+            progress_cb,
+            "plan",
+            steps=[
+                {"id": "resolve", "label": "Resolve catalog entry"},
+                {"id": "fetch", "label": "Download & verify .apkg (SHA-256)"},
+                {"id": "extract", "label": "Extract package archive"},
+                {"id": "stage", "label": "Stage files & run pre-install hooks"},
+                {"id": "mvenv", "label": "Prepare isolated Python environment"},
+                {"id": "install", "label": "Install dependencies & package"},
+                {"id": "finalize", "label": "Run post-install hooks, launchers & register app"},
+            ],
+        )
+        _emit_progress(
+            progress_cb,
+            "step",
+            stepId="resolve",
+            status="completed",
+            detail=f"{app_entry.app_id} v{ver_entry.version} ({ver_entry.channel})",
+        )
+        _emit_progress(
+            progress_cb,
+            "step",
+            stepId="fetch",
+            status="in_progress",
+            detail=f"Downloading {app_entry.app_id} v{ver_entry.version}...",
+        )
         dl_dir = Path(tempfile.mkdtemp(prefix="aurasprout_cat_install_"))
         try:
             bundle_path, dl_ver = self.catalog_manager.download_verified_package(
@@ -1066,6 +1233,13 @@ class SproutInstallerEngine:
                 channel=channel,
                 dest_dir=dl_dir,
                 track=track,
+            )
+            _emit_progress(
+                progress_cb,
+                "step",
+                stepId="fetch",
+                status="completed",
+                detail=bundle_path.name,
             )
             return self.install_from_package(
                 package_path=bundle_path,
@@ -1080,6 +1254,8 @@ class SproutInstallerEngine:
                 source_fingerprint=dl_ver.computed_fingerprint or None,
                 git_branch=dl_ver.git_branch or (dl_ver.provenance.git_branch if dl_ver.provenance else None),
                 git_commit_sha=dl_ver.git_commit_sha or (dl_ver.provenance.git_commit_sha if dl_ver.provenance else None),
+                progress_cb=progress_cb,
+                _emit_plan=False,
             )
         finally:
             shutil.rmtree(dl_dir, ignore_errors=True)
@@ -1315,7 +1491,20 @@ class SproutInstallerEngine:
         dest_dir: Optional[Path] = None,
         channel: str = "dev",
         repository_url: Optional[str] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+        _emit_plan: bool = True,
     ) -> InstalledAppRecord:
+        if _emit_plan:
+            _emit_progress(
+                progress_cb,
+                "plan",
+                steps=[
+                    {"id": "mvenv", "label": "Prepare isolated Python environment"},
+                    {"id": "install", "label": "Install dependencies & package (editable)"},
+                    {"id": "finalize", "label": "Create launchers, skills & register app"},
+                ],
+            )
+        _emit_progress(progress_cb, "step", stepId="mvenv", status="in_progress", detail=f"Preparing MVenv for {app_id or workspace_dir.name}")
         """Attach a local source code directory/workspace directly to AuraSprout.
 
         Enables zero-copy, real-time live editing:
@@ -1371,6 +1560,14 @@ class SproutInstallerEngine:
             or manifest.distribution.default_port
             or 8000
         )
+        _emit_progress(progress_cb, "step", stepId="mvenv", status="completed", detail=f"Using {mvenv_rec.name}")
+        _emit_progress(
+            progress_cb,
+            "step",
+            stepId="install",
+            status="in_progress",
+            detail=f"Installing {resolved_app_id} dependencies & editable source...",
+        )
 
         # 4. Install dependencies and source in editable mode targeting ws_root
         self._install_dependencies_and_source(
@@ -1380,6 +1577,14 @@ class SproutInstallerEngine:
             src_root=ws_root,
             wheelhouse_dir=None,
             editable=True,
+        )
+        _emit_progress(progress_cb, "step", stepId="install", status="completed", detail="Editable package installed")
+        _emit_progress(
+            progress_cb,
+            "step",
+            stepId="finalize",
+            status="in_progress",
+            detail="Creating launchers, linking skills & registering app...",
         )
 
         # 5. Generate launchers
@@ -1528,6 +1733,7 @@ class SproutInstallerEngine:
             source_path=str(ws_root),
         )
         self.registry.register(record)
+        _emit_progress(progress_cb, "step", stepId="finalize", status="completed", detail=f"Registered {resolved_app_id} v{ver}")
         return record
 
     def detach_workspace(self, app_id: str) -> InstalledAppRecord:

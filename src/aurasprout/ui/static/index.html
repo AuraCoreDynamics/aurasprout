@@ -671,6 +671,19 @@
       font-weight: 500;
     }
     #busy-banner.active { display: inline-flex; }
+    #busy-banner.clickable {
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    #busy-banner.clickable:hover {
+      background: rgba(56, 189, 248, 0.24);
+      border-color: rgba(56, 189, 248, 0.6);
+    }
+    .busy-details-hint {
+      font-size: 11px;
+      color: var(--accent-text);
+      margin-left: 2px;
+    }
     .busy-spinner {
       width: 12px;
       height: 12px;
@@ -681,6 +694,156 @@
     }
     @keyframes busy-spin {
       to { transform: rotate(360deg); }
+    }
+
+    /* Install Progress Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 950;
+      background: rgba(7, 10, 17, 0.72);
+      backdrop-filter: blur(3px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      max-height: 82vh;
+    }
+    .modal-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .modal-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .modal-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .progress-summary {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .progress-track {
+      height: 6px;
+      background: var(--bg-elevated);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .progress-fill.succeeded { background: var(--ok); }
+    .progress-fill.failed { background: var(--danger); }
+    .step-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+    }
+    .step-item.in_progress {
+      background: var(--accent-soft);
+      border-color: rgba(59, 130, 246, 0.35);
+    }
+    .step-item.completed {
+      border-color: rgba(16, 185, 129, 0.22);
+    }
+    .step-item.failed {
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.4);
+    }
+    .step-item.pending { opacity: 0.65; }
+    .step-icon {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .step-item.completed .step-icon { color: var(--ok-text); }
+    .step-item.failed .step-icon { color: var(--danger-text); }
+    .step-item.pending .step-icon { color: var(--text-muted); }
+    .step-content {
+      flex: 1;
+      min-width: 0;
+    }
+    .step-label {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+    .step-detail {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      word-break: break-word;
+    }
+    .step-item.failed .step-detail { color: var(--danger-text); }
+    .step-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+    }
+    .modal-footer {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
     }
   </style>
 </head>
@@ -693,9 +856,10 @@
       <span class="brand-sub">Off-Grid App Hub &amp; Supervisor</span>
     </div>
     <div class="topbar-right">
-      <div id="busy-banner" role="status" aria-live="polite">
+      <div id="busy-banner" role="status" aria-live="polite" tabindex="0">
         <span class="busy-spinner"></span>
         <span id="busy-banner-text">Working...</span>
+        <span id="busy-banner-hint" class="busy-details-hint" style="display:none;">Details</span>
       </div>
       <button id="btn-refresh-all" class="ghost btn-xs" type="button">Refresh</button>
       <span id="conn-pill" class="conn-pill">
@@ -1042,6 +1206,30 @@
     </main>
   </div>
 
+  <div id="install-progress-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h2 id="install-modal-title" class="modal-title">Installation Progress</h2>
+          <span id="install-modal-badge" class="badge">Running</span>
+        </div>
+        <button id="btn-close-install-modal" class="ghost btn-xs" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="progress-summary">
+          <span id="install-modal-summary">Preparing...</span>
+          <span id="install-modal-elapsed" class="muted">0s</span>
+        </div>
+        <div class="progress-track">
+          <div id="install-modal-bar" class="progress-fill"></div>
+        </div>
+        <ul id="install-modal-steps" class="step-list"></ul>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-dismiss-install-modal" class="secondary btn-xs" type="button">Hide</button>
+      </div>
+    </div>
+  </div>
   <div id="toast-container"></div>
   <script src="app.js"></script>
 </body>

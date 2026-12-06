@@ -182,3 +182,107 @@ def test_async_install_job_api_lifecycle(tmp_path: Path, monkeypatch) -> None:
         time.sleep(0.02)
     assert failed_job is not None
     assert "boom install" in failed_job["error"]
+
+
+def test_async_install_job_step_progress_tracking(tmp_path: Path, monkeypatch) -> None:
+    import time
+    from aurasprout.contracts.paths import SproutPaths
+    from aurasprout.ui.server import ManagementServerState, dispatch_api_json
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    state = ManagementServerState(paths=paths)
+
+    def _fake_catalog_install(**kwargs):
+        cb = kwargs.get("progress_cb")
+        assert cb is not None
+        cb(
+            {
+                "type": "plan",
+                "steps": [
+                    {"id": "resolve", "label": "Resolve catalog entry"},
+                    {"id": "fetch", "label": "Clone or update Git repository"},
+                    {"id": "install", "label": "Install dependencies & package"},
+                ],
+            }
+        )
+        cb({"type": "step", "stepId": "resolve", "status": "completed", "detail": "auracode v1.1.0"})
+        cb({"type": "step", "stepId": "fetch", "status": "in_progress", "detail": "Cloning repo..."})
+        time.sleep(0.05)
+        cb({"type": "step", "stepId": "fetch", "status": "completed", "detail": "Synced"})
+        cb({"type": "step", "stepId": "install", "status": "in_progress", "detail": "pip install"})
+        cb({"type": "step", "stepId": "install", "status": "completed", "detail": "Done"})
+
+        class _Rec:
+            def to_summary_dict(self):
+                return {"appId": "auracode", "version": "1.1.0"}
+
+        return _Rec()
+
+    monkeypatch.setattr(state.installer, "install_from_catalog", _fake_catalog_install)
+
+    status, job = dispatch_api_json(
+        state,
+        "POST",
+        "/api/v1/apps/install",
+        body={"appId": "auracode", "source": "https://example.com/catalog.json", "async": True},
+    )
+    assert status == 202
+    assert isinstance(job["steps"], list)
+    job_id = job["jobId"]
+
+    final_job = None
+    for _ in range(50):
+        st_code, payload = dispatch_api_json(
+            state, "GET", f"/api/v1/apps/install-jobs/{job_id}"
+        )
+        assert st_code == 200
+        if payload["status"] == "succeeded":
+            final_job = payload
+            break
+        time.sleep(0.02)
+
+    assert final_job is not None
+    assert [s["id"] for s in final_job["steps"]] == ["resolve", "fetch", "install"]
+    assert all(s["status"] == "completed" for s in final_job["steps"])
+    assert final_job["steps"][0]["detail"] == "auracode v1.1.0"
+    assert final_job["currentStep"] == "Completed"
+
+    # Failure marks the active step as failed and preserves remaining pending steps
+    def _failing_install(**kwargs):
+        cb = kwargs.get("progress_cb")
+        cb(
+            {
+                "type": "plan",
+                "steps": [
+                    {"id": "resolve", "label": "Resolve catalog entry"},
+                    {"id": "fetch", "label": "Clone or update Git repository"},
+                    {"id": "install", "label": "Install dependencies & package"},
+                ],
+            }
+        )
+        cb({"type": "step", "stepId": "resolve", "status": "completed", "detail": "ok"})
+        cb({"type": "step", "stepId": "fetch", "status": "in_progress", "detail": "Cloning..."})
+        raise RuntimeError("git clone failed")
+
+    monkeypatch.setattr(state.installer, "install_from_catalog", _failing_install)
+    st_err, err_job = dispatch_api_json(
+        state,
+        "POST",
+        "/api/v1/apps/install",
+        body={"appId": "auracode", "source": "https://example.com/catalog.json", "async": True},
+    )
+    assert st_err == 202
+    failed_job = None
+    for _ in range(50):
+        _, payload = dispatch_api_json(
+            state, "GET", f"/api/v1/apps/install-jobs/{err_job['jobId']}"
+        )
+        if payload["status"] == "failed":
+            failed_job = payload
+            break
+        time.sleep(0.02)
+
+    assert failed_job is not None
+    statuses = {s["id"]: s["status"] for s in failed_job["steps"]}
+    assert statuses == {"resolve": "completed", "fetch": "failed", "install": "pending"}
+    assert "git clone failed" in failed_job["steps"][1]["detail"]

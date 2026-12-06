@@ -16,6 +16,8 @@
   var cachedProcesses = [];
   var cachedMasRows = [];
   var cachedRuntimes = [];
+  var activeInstallJob = null;
+  var installModalOpen = false;
 
   try {
     csrfToken = window.sessionStorage.getItem("aurasprout_csrf") || "";
@@ -78,8 +80,134 @@
   function setBusy(active, label) {
     var banner = document.getElementById("busy-banner");
     var textEl = document.getElementById("busy-banner-text");
+    var hintEl = document.getElementById("busy-banner-hint");
     if (textEl && label) textEl.textContent = label;
-    if (banner) banner.classList.toggle("active", Boolean(active));
+    if (banner) {
+      banner.classList.toggle("active", Boolean(active));
+      banner.classList.toggle("clickable", Boolean(active && activeInstallJob));
+    }
+    if (hintEl) {
+      hintEl.style.display = active && activeInstallJob ? "inline" : "none";
+    }
+  }
+
+  function openInstallModal() {
+    if (!activeInstallJob) return;
+    installModalOpen = true;
+    var modal = document.getElementById("install-progress-modal");
+    if (modal) modal.classList.add("open");
+    renderInstallModal();
+  }
+
+  function closeInstallModal() {
+    installModalOpen = false;
+    var modal = document.getElementById("install-progress-modal");
+    if (modal) modal.classList.remove("open");
+    if (activeInstallJob && activeInstallJob.data && activeInstallJob.data.status !== "running") {
+      activeInstallJob = null;
+    }
+  }
+
+  function renderInstallModal() {
+    if (!installModalOpen || !activeInstallJob) return;
+    var data = activeInstallJob.data || {};
+    var steps = Array.isArray(data.steps) ? data.steps : [];
+    var status = data.status || "running";
+    var started = activeInstallJob.started || Date.now();
+    var finishedMs = data.finishedAt ? data.finishedAt * 1000 : Date.now();
+    var elapsed = Math.max(0, Math.round((finishedMs - started) / 1000));
+
+    var titleEl = document.getElementById("install-modal-title");
+    var badgeEl = document.getElementById("install-modal-badge");
+    var summaryEl = document.getElementById("install-modal-summary");
+    var elapsedEl = document.getElementById("install-modal-elapsed");
+    var barEl = document.getElementById("install-modal-bar");
+    var listEl = document.getElementById("install-modal-steps");
+    var dismissBtn = document.getElementById("btn-dismiss-install-modal");
+
+    if (titleEl) {
+      titleEl.textContent = activeInstallJob.label || ("Installing " + (data.appId || "application"));
+    }
+    if (badgeEl) {
+      badgeEl.className = "badge" + (status === "succeeded" ? " ok" : (status === "failed" ? " err" : ""));
+      badgeEl.textContent = status === "succeeded" ? "Completed" : (status === "failed" ? "Failed" : "Running");
+    }
+    var completedCount = steps.filter(function (s) { return s.status === "completed"; }).length;
+    var totalCount = steps.length;
+    var pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : (status === "succeeded" ? 100 : 10);
+    if (status === "succeeded") pct = 100;
+
+    if (summaryEl) {
+      if (status === "failed") {
+        summaryEl.textContent = data.error || data.message || "Installation failed";
+      } else if (totalCount > 0) {
+        summaryEl.textContent = completedCount + " of " + totalCount + " steps completed";
+      } else {
+        summaryEl.textContent = data.message || "Preparing installation...";
+      }
+    }
+    if (elapsedEl) elapsedEl.textContent = elapsed + "s";
+    if (barEl) {
+      barEl.style.width = pct + "%";
+      barEl.className = "progress-fill" + (status === "succeeded" ? " succeeded" : (status === "failed" ? " failed" : ""));
+    }
+    if (dismissBtn) {
+      dismissBtn.textContent = status === "running" ? "Hide" : "Close";
+    }
+    if (listEl) {
+      listEl.innerHTML = "";
+      if (steps.length === 0) {
+        var emptyLi = document.createElement("li");
+        emptyLi.className = "step-item in_progress";
+        emptyLi.innerHTML = '<span class="step-icon"><span class="busy-spinner"></span></span>' +
+          '<div class="step-content"><div class="step-label">Initializing installation</div></div>';
+        listEl.appendChild(emptyLi);
+      } else {
+        steps.forEach(function (step) {
+          var st = step.status || "pending";
+          var li = document.createElement("li");
+          li.className = "step-item " + st;
+
+          var iconSpan = document.createElement("span");
+          iconSpan.className = "step-icon";
+          if (st === "completed") {
+            iconSpan.textContent = "✓";
+          } else if (st === "failed") {
+            iconSpan.textContent = "✕";
+          } else if (st === "in_progress") {
+            var sp = document.createElement("span");
+            sp.className = "busy-spinner";
+            iconSpan.appendChild(sp);
+          } else {
+            iconSpan.textContent = "○";
+          }
+
+          var contentDiv = document.createElement("div");
+          contentDiv.className = "step-content";
+          var labelDiv = document.createElement("div");
+          labelDiv.className = "step-label";
+          labelDiv.textContent = step.label || step.id || "Step";
+          contentDiv.appendChild(labelDiv);
+          if (step.detail) {
+            var detailDiv = document.createElement("div");
+            detailDiv.className = "step-detail";
+            detailDiv.textContent = step.detail;
+            contentDiv.appendChild(detailDiv);
+          }
+
+          li.appendChild(iconSpan);
+          li.appendChild(contentDiv);
+
+          if (step.startedAt && step.finishedAt) {
+            var metaSpan = document.createElement("span");
+            metaSpan.className = "step-meta";
+            metaSpan.textContent = Math.max(0, Math.round(step.finishedAt - step.startedAt)) + "s";
+            li.appendChild(metaSpan);
+          }
+          listEl.appendChild(li);
+        });
+      }
+    }
   }
 
   async function runAction(fn, opts) {
@@ -120,16 +248,31 @@
     if (!jobId) {
       throw new Error("Install job failed to start");
     }
-    while (true) {
-      var elapsed = Math.max(0, Math.round((Date.now() - started) / 1000));
-      setBusy(true, (label || "Installing...") + " (" + elapsed + "s)");
-      await new Promise(function (resolve) { window.setTimeout(resolve, 600); });
-      var cur = await apiFetch("/api/v1/apps/install-jobs/" + encodeURIComponent(jobId));
-      if (cur.status === "succeeded") {
-        return cur.result || {};
+    activeInstallJob = { jobId: jobId, label: label || "Installing...", started: started, data: job };
+    try {
+      while (true) {
+        var elapsed = Math.max(0, Math.round((Date.now() - started) / 1000));
+        var curData = activeInstallJob.data || {};
+        var steps = Array.isArray(curData.steps) ? curData.steps : [];
+        var doneCount = steps.filter(function (s) { return s.status === "completed"; }).length;
+        var stepText = curData.currentStep ? (": " + curData.currentStep) : "";
+        var countText = steps.length > 0 ? (doneCount + "/" + steps.length + " • ") : "";
+        setBusy(true, (label || "Installing...") + stepText + " (" + countText + elapsed + "s)");
+        renderInstallModal();
+        await new Promise(function (resolve) { window.setTimeout(resolve, 500); });
+        var cur = await apiFetch("/api/v1/apps/install-jobs/" + encodeURIComponent(jobId));
+        activeInstallJob.data = cur;
+        renderInstallModal();
+        if (cur.status === "succeeded") {
+          return cur.result || {};
+        }
+        if (cur.status === "failed") {
+          throw new Error(cur.error || cur.message || "Installation failed");
+        }
       }
-      if (cur.status === "failed") {
-        throw new Error(cur.error || cur.message || "Installation failed");
+    } finally {
+      if (!installModalOpen) {
+        activeInstallJob = null;
       }
     }
   }
@@ -1635,6 +1778,31 @@
         if (panel) panel.style.display = "none";
       });
     }
+    var busyBanner = document.getElementById("busy-banner");
+    if (busyBanner) {
+      busyBanner.addEventListener("click", function () {
+        if (activeInstallJob) openInstallModal();
+      });
+      busyBanner.addEventListener("keydown", function (ev) {
+        if ((ev.key === "Enter" || ev.key === " ") && activeInstallJob) {
+          ev.preventDefault();
+          openInstallModal();
+        }
+      });
+    }
+    var closeModalBtn = document.getElementById("btn-close-install-modal");
+    var dismissModalBtn = document.getElementById("btn-dismiss-install-modal");
+    var installModal = document.getElementById("install-progress-modal");
+    if (closeModalBtn) closeModalBtn.addEventListener("click", closeInstallModal);
+    if (dismissModalBtn) dismissModalBtn.addEventListener("click", closeInstallModal);
+    if (installModal) {
+      installModal.addEventListener("click", function (ev) {
+        if (ev.target === installModal) closeInstallModal();
+      });
+    }
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && installModalOpen) closeInstallModal();
+    });
     window.setInterval(function () {
       var chk = document.getElementById("auto-refresh-procs");
       if (!chk || !chk.checked || (!csrfToken && !bridgeReady)) return;
