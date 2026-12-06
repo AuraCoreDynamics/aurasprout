@@ -474,3 +474,91 @@ def test_e2e_live_windows_sandbox_container(tmp_path: Path) -> None:
     assert data["success"] is True
     assert data["auraseedReady"] is True
     assert data["aurasproutReady"] is True
+
+
+@pytest.mark.skipif(
+    platform.system().lower() != "windows" or not shutil.which("powershell.exe"),
+    reason="Windows PowerShell required to execute Sandbox bootstrap.ps1",
+)
+def test_e2e_sandbox_bootstrap_ps1_zip_installer(tmp_path: Path) -> None:
+    """Execute Sandbox bootstrap.ps1 using install_method='zip' end-to-end."""
+    host_paths = SproutPaths(
+        cell_root=tmp_path / "host_cell", user_root=tmp_path / "host_user"
+    )
+    host = DemoCatalogHost(demo_root=tmp_path / "demo_root", paths=host_paths)
+    host.init_catalog(catalog_name="Sandbox Zip E2E", branch="main")
+    mock_app = _make_mock_app(tmp_path / "mock_app_src", app_id="mock-hello", version="1.0.0")
+    host.register_app(mock_app)
+    host.build_and_publish_all(push=True)
+
+    spawner = SandboxSpawner(host)
+    rec = spawner.spawn(
+        SandboxLaunchSpec(
+            instance_id="ps1-zip-e2e",
+            mode="noninteractive",
+            ui_mode="none",
+            install_method="zip",
+        ),
+        dry_run=True,
+    )
+    assert list((Path(rec.instance_dir) / "stage").glob("aurasprout-*-installer.zip"))
+
+    isolated_user = tmp_path / "sbx_user"
+    isolated_cell = tmp_path / "sbx_cell"
+    isolated_standalone = tmp_path / "sbx_standalone"
+    isolated_mvenvs = tmp_path / "sbx_mvenvs"
+
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env["AURASEED_DISABLE_SHORTCUTS"] = "1"
+    env["PIP_CACHE_DIR"] = str(tmp_path / "pip_cache")
+
+    cmd = [
+        "powershell.exe",
+        "-NoLogo",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        rec.bootstrap_script,
+        "-RemoteGitRepo",
+        str(host.remote_repo_dir),
+        "-BootstrapDir",
+        str(host.bootstrap_cache_dir),
+        "-InstanceDir",
+        str(Path(rec.instance_dir) / "stage"),
+        "-OutputDir",
+        rec.output_dir,
+        "-UserRoot",
+        str(isolated_user),
+        "-CellRoot",
+        str(isolated_cell),
+        "-StandaloneDest",
+        str(isolated_standalone),
+        "-MvenvRoot",
+        str(isolated_mvenvs),
+        "-BasePython",
+        sys.executable,
+        "-SkipToolInstall",
+        "-NoRegisterOs",
+    ]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(tmp_path),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        shell=False,
+        timeout=300,
+    )
+    assert proc.returncode == 0, (
+        f"bootstrap.ps1 (zip) failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+    result_data = json.loads(Path(rec.result_file).read_text(encoding="utf-8-sig"))
+    assert result_data["success"] is True
+    assert result_data["auraseedReady"] is True
+    assert result_data["aurasproutReady"] is True
+    assert result_data["catalogAppCount"] == 1
+    assert result_data["verifiedAppId"] == "mock-hello"

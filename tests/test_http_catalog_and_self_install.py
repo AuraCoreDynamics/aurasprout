@@ -609,6 +609,8 @@ def test_native_installer_zip_scripts_syntax_and_checks(tmp_path: Path) -> None:
         sh = zf.read("setup.sh").decode("utf-8")
 
     assert "import sys, venv, ensurepip" in bat
+    assert "import tkinter" in bat
+    assert "FALLBACK_PYTHON" in bat
     assert "-UseBasicParsing" in ps1
     assert "import tkinter" in ps1
     assert "Include_tcltk=1" in ps1
@@ -674,3 +676,133 @@ def test_install_standalone_upgrades_inplace_when_target_locked(
     assert report["verified"] is True
     assert sentinel.is_file() and sentinel.read_text(encoding="utf-8") == "intact"
     assert (dest_dir / "pyvenv.cfg").is_file()
+
+
+def test_install_standalone_prefers_tk_capable_python_when_sys_lacks_tkinter(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When current sys.executable lacks tkinter, install_standalone switches to _find_tk_capable_python()."""
+    from aurasprout.installer import self_install as si
+
+    user_root = tmp_path / "user_root"
+    cell_root = tmp_path / "cell_root"
+    dest_dir = tmp_path / "standalone"
+    is_win = platform.system().lower() == "windows"
+    tk_py = tmp_path / "tk_python" / ("python.exe" if is_win else "python")
+    tk_py.parent.mkdir(parents=True, exist_ok=True)
+    tk_py.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(
+        si,
+        "_python_has_tkinter",
+        lambda exe: Path(exe).resolve() == tk_py.resolve(),
+    )
+    monkeypatch.setattr(si, "_find_tk_capable_python", lambda: str(tk_py))
+
+    recorded_cmds: list[list[str]] = []
+
+    def _fake_run(cmd, **kwargs):
+        cmd_list = [str(c) for c in cmd]
+        recorded_cmds.append(cmd_list)
+        if len(cmd_list) >= 4 and cmd_list[1:3] == ["-m", "venv"]:
+            venv_dir = Path(cmd_list[3])
+            scripts_dir = venv_dir / ("Scripts" if is_win else "bin")
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            (venv_dir / "pyvenv.cfg").write_text("home = mock_tk\n", encoding="utf-8")
+            (scripts_dir / ("python.exe" if is_win else "python")).write_text("", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="CLEANROOM_OK\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    report = install_standalone(
+        dest_dir=dest_dir,
+        user_root=user_root,
+        cell_root=cell_root,
+        dep_sources=(),
+        register_os=False,
+        add_to_path=False,
+        create_shortcut=False,
+        create_start_menu=False,
+    )
+    assert report["verified"] is True
+    assert Path(report["base_python"]).resolve() == tk_py.resolve()
+    venv_cmds = [c for c in recorded_cmds if len(c) >= 3 and c[1:3] == ["-m", "venv"]]
+    assert venv_cmds and Path(venv_cmds[0][0]).resolve() == tk_py.resolve()
+
+
+def test_native_installer_zip_clean_unpacked_install_e2e(tmp_path: Path) -> None:
+    """Build real installer zip, unpack it, and execute setup.py in a clean isolated environment."""
+    import os as _os
+    import zipfile
+    import pytest
+    import auraseed
+    from aurasprout.installer.bundle import build_native_installer_zip
+
+    sprout_repo = Path(__file__).resolve().parents[1]
+    seed_repo = Path(auraseed.__file__).resolve().parents[1]
+    if not (seed_repo / "pyproject.toml").is_file():
+        pytest.skip("auraseed source repo not available")
+
+    zip_path = build_native_installer_zip(
+        tmp_path / "dist",
+        sprout_repo,
+        seed_repo,
+        version="0.2.1",
+    )
+    unpack_dir = tmp_path / "unpacked"
+    with zipfile.ZipFile(zip_path) as zf:
+        zf.extractall(unpack_dir)
+
+    dest_dir = tmp_path / "standalone"
+    user_root = tmp_path / "user_root"
+    cell_root = tmp_path / "cell_root"
+    home_dir = tmp_path / "home"
+    (home_dir / ".gemini" / "antigravity").mkdir(parents=True)
+
+    env = _os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env["AURASPROUT_HOME"] = str(user_root)
+    env["AURAGRID_CELL_ROOT"] = str(cell_root)
+    env["AURASEED_DISABLE_SHORTCUTS"] = "1"
+    env["HOME"] = str(home_dir)
+    env["USERPROFILE"] = str(home_dir)
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(unpack_dir / "setup.py"),
+            "--dest",
+            str(dest_dir),
+            "--no-shortcut",
+            "--no-add-to-path",
+            "--no-register-os",
+        ],
+        cwd=str(unpack_dir),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        shell=False,
+        timeout=180,
+    )
+    assert res.returncode == 0, f"setup.py failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert (user_root / "standalone_install.json").is_file()
+    assert (user_root / "installed_apps.json").is_file()
+    assert (dest_dir / "skills" / "aurasprout" / "SKILL.md").is_file()
+    assert (home_dir / ".gemini" / "antigravity" / "skills" / "aurasprout" / "SKILL.md").is_file()
+
+    is_win = platform.system().lower() == "windows"
+    standalone_py = dest_dir / ("Scripts" if is_win else "bin") / ("python.exe" if is_win else "python")
+    assert standalone_py.is_file()
+    for mod in ("aurasprout", "auraseed"):
+        chk = subprocess.run(
+            [str(standalone_py), "-I", "-m", mod, "--help"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=30,
+        )
+        assert chk.returncode == 0, f"{mod} --help failed:\n{chk.stderr}"

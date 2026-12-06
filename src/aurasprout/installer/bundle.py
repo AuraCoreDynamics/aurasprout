@@ -33,17 +33,15 @@ echo.
 
 set "SCRIPT_DIR=%~dp0"
 set "FOUND_PYTHON="
+set "FALLBACK_PYTHON="
 
-:: 1. Search PATH for valid Python 3.10+ with venv + ensurepip
+:: 1. Search PATH for valid Python 3.10+ with venv + ensurepip (preferring tkinter)
 for %%X in (python.exe) do (
     if exist "%%~$PATH:X" (
         for %%F in ("%%~$PATH:X") do (
             if %%~zF gtr 0 (
-                "%%~$PATH:X" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
-                if !errorlevel! equ 0 (
-                    set "FOUND_PYTHON=%%~$PATH:X"
-                    goto :RunInstaller
-                )
+                call :CheckPython "%%~$PATH:X"
+                if defined FOUND_PYTHON goto :RunInstaller
             )
         )
     )
@@ -54,25 +52,26 @@ set "CANDIDATE_PATHS=%LOCALAPPDATA%\\Programs\\Python\\Python314\\python.exe %LO
 
 for %%P in (%CANDIDATE_PATHS%) do (
     if exist "%%P" (
-        "%%P" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
-        if !errorlevel! equ 0 (
-            set "FOUND_PYTHON=%%P"
-            goto :RunInstaller
-        )
+        call :CheckPython "%%P"
+        if defined FOUND_PYTHON goto :RunInstaller
     )
 )
 
 :: 3. Check existing AuraSeed bootstrapped runtimes
 set "USER_BOOTSTRAP=%LOCALAPPDATA%\\AuraSeed\\base_python\\python.exe"
 if exist "%USER_BOOTSTRAP%" (
-    "%USER_BOOTSTRAP%" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
-    if !errorlevel! equ 0 (
-        set "FOUND_PYTHON=%USER_BOOTSTRAP%"
-        goto :RunInstaller
-    )
+    call :CheckPython "%USER_BOOTSTRAP%"
+    if defined FOUND_PYTHON goto :RunInstaller
 )
 
-:: 4. If no Python >= 3.10 with venv/ensurepip is found, delegate to PowerShell installer with automated bootstrap
+:: 4. Use non-tkinter fallback only if no tkinter-capable Python was found
+if defined FALLBACK_PYTHON (
+    echo [AuraSprout Warning] Selected Python lacks tkinter; Desktop Hub GUI may require Tcl/Tk.
+    set "FOUND_PYTHON=!FALLBACK_PYTHON!"
+    goto :RunInstaller
+)
+
+:: 5. If no Python >= 3.10 with venv/ensurepip is found, delegate to PowerShell installer with automated bootstrap
 if exist "%SCRIPT_DIR%setup.ps1" (
     echo [AuraSprout] No Python 3.10+ with venv/ensurepip detected. Delegating to PowerShell bootstrapper...
     powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%setup.ps1" %*
@@ -82,6 +81,17 @@ if exist "%SCRIPT_DIR%setup.ps1" (
 echo [AuraSprout Error] No Python 3.10+ runtime with venv/ensurepip found. Please install Python or PowerShell.
 pause
 exit /b 1
+
+:CheckPython
+"%~1" -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+if !errorlevel! neq 0 exit /b 1
+"%~1" -c "import tkinter" >nul 2>&1
+if !errorlevel! equ 0 (
+    set "FOUND_PYTHON=%~1"
+    exit /b 0
+)
+if not defined FALLBACK_PYTHON set "FALLBACK_PYTHON=%~1"
+exit /b 0
 
 :RunInstaller
 echo [AuraSprout] Using Python interpreter: !FOUND_PYTHON!
@@ -304,6 +314,7 @@ def main() -> int:
     parser.add_argument("--no-shortcut", dest="shortcut", action="store_false")
     parser.add_argument("--add-to-path", action="store_true", default=True, help="Add to user PATH")
     parser.add_argument("--no-add-to-path", dest="add_to_path", action="store_false")
+    parser.add_argument("--no-register-os", dest="register_os", action="store_false", default=True)
     args = parser.parse_args()
 
     sprout_src = BUNDLED_DIR / "aurasprout"
@@ -316,7 +327,7 @@ def main() -> int:
         dep_sources=[seed_src] if seed_src.is_dir() else None,
         add_to_path=args.add_to_path,
         create_shortcut=args.shortcut,
-        register_os=True,
+        register_os=args.register_os,
     )
 
     print(f"[AuraSprout] Installed to: {result.get('install_dir')}")

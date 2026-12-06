@@ -83,6 +83,7 @@ class SandboxLaunchSpec:
     aurasprout_source: Optional[Path] = None
     auraseed_source: Optional[Path] = None
     wheelhouse_dir: Optional[Path] = None
+    install_method: str = "self_install"
     extra_mapped_folders: List[MappedFolderSpec] = field(default_factory=list)
 
 
@@ -185,6 +186,7 @@ $Branch = {_ps_single_quote(spec.branch)}
 $InstanceId = {_ps_single_quote(spec.instance_id)}
 $PythonUrl = {_ps_single_quote(spec.python_installer_url)}
 $GitUrl = {_ps_single_quote(spec.git_installer_url)}
+$InstallMethod = {_ps_single_quote(spec.install_method)}
 $PreinstallJson = {_ps_single_quote(preinstall_json)}
 $CustomNonInteractiveCmd = {_ps_single_quote(noninteractive_cmd)}
 $OfflineOnly = ${"true" if not spec.networking else "false"}
@@ -360,49 +362,82 @@ try {{
         }}
     }}
 
-    Write-Host "[Sandbox] Performing standalone cleanroom aurasprout self-install..."
-    $selfInstallArgs = @('-m', 'aurasprout')
-    if ($UserRoot) {{ $selfInstallArgs += @('--user-root', $UserRoot) }}
-    if ($CellRoot) {{ $selfInstallArgs += @('--cell-root', $CellRoot) }}
-    $selfInstallArgs += @('self-install', '--base-python', $pyExe, '--json')
-    if ($StandaloneDest) {{
-        $selfInstallArgs += @('--dest', $StandaloneDest)
-    }}
-    if ($NoRegisterOs) {{
-        $selfInstallArgs += '--no-register'
-    }} else {{
-        $selfInstallArgs += @('--add-to-path', '--shortcut')
-    }}
-    if ($TempSproutSrc) {{
-        $selfInstallArgs += @('--source', $TempSproutSrc)
-    }}
-    if ($TempSeedSrc) {{
-        $selfInstallArgs += @('--dep', $TempSeedSrc)
-    }}
-    if ((Test-Path $WheelhouseDir) -and $OfflineOnly) {{
-        $selfInstallArgs += @('--wheelhouse', $WheelhouseDir)
-    }}
-    $prevPyPath = $env:PYTHONPATH
-    $bootPaths = @()
-    if ($TempSproutSrc) {{ $bootPaths += (Join-Path $TempSproutSrc 'src') }}
-    if ($TempSeedSrc) {{ $bootPaths += $TempSeedSrc }}
-    if ($bootPaths.Count -gt 0) {{
-        $env:PYTHONPATH = ($bootPaths -join ';')
-    }}
-    try {{
-        $siOut = (& $pyExe @selfInstallArgs | Out-String)
-        $siExit = $LASTEXITCODE
-    }} finally {{
-        if ($null -eq $prevPyPath) {{
-            Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-        }} else {{
-            $env:PYTHONPATH = $prevPyPath
+    if ($InstallMethod -eq 'zip') {{
+        Write-Host "[Sandbox] Performing standalone cleanroom aurasprout zip installer..."
+        $ZipPkg = Get-ChildItem -Path $InstanceDir -Filter 'aurasprout-*-installer.zip' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $ZipPkg) {{
+            throw "Installer zip not found in $InstanceDir"
         }}
+        $ZipUnpack = Join-Path $StageWork 'zip_installer'
+        if (Test-Path $ZipUnpack) {{ Remove-Item -Recurse -Force $ZipUnpack }}
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPkg.FullName, $ZipUnpack)
+        $SetupPy = Join-Path $ZipUnpack 'setup.py'
+        if (-not (Test-Path $SetupPy)) {{
+            throw "setup.py missing from unpacked zip: $ZipUnpack"
+        }}
+        $zipArgs = @($SetupPy)
+        if ($StandaloneDest) {{ $zipArgs += @('--dest', $StandaloneDest) }}
+        if ($NoRegisterOs) {{
+            $zipArgs += @('--no-shortcut', '--no-add-to-path', '--no-register-os')
+        }}
+        if ($UserRoot) {{ $env:AURASPROUT_HOME = $UserRoot }}
+        if ($CellRoot) {{ $env:AURAGRID_CELL_ROOT = $CellRoot }}
+        & $pyExe @zipArgs
+        if ($LASTEXITCODE -ne 0) {{
+            throw "zip setup.py failed ($LASTEXITCODE)"
+        }}
+        $receiptRoot = if ($UserRoot) {{ $UserRoot }} else {{ Join-Path $env:LOCALAPPDATA 'AuraSprout' }}
+        $receiptFile = Join-Path $receiptRoot 'standalone_install.json'
+        if (-not (Test-Path $receiptFile)) {{
+            throw "standalone_install.json missing after zip install: $receiptFile"
+        }}
+        $siData = Get-Content -Path $receiptFile -Raw | ConvertFrom-Json
+    }} else {{
+        Write-Host "[Sandbox] Performing standalone cleanroom aurasprout self-install..."
+        $selfInstallArgs = @('-m', 'aurasprout')
+        if ($UserRoot) {{ $selfInstallArgs += @('--user-root', $UserRoot) }}
+        if ($CellRoot) {{ $selfInstallArgs += @('--cell-root', $CellRoot) }}
+        $selfInstallArgs += @('self-install', '--base-python', $pyExe, '--json')
+        if ($StandaloneDest) {{
+            $selfInstallArgs += @('--dest', $StandaloneDest)
+        }}
+        if ($NoRegisterOs) {{
+            $selfInstallArgs += '--no-register'
+        }} else {{
+            $selfInstallArgs += @('--add-to-path', '--shortcut')
+        }}
+        if ($TempSproutSrc) {{
+            $selfInstallArgs += @('--source', $TempSproutSrc)
+        }}
+        if ($TempSeedSrc) {{
+            $selfInstallArgs += @('--dep', $TempSeedSrc)
+        }}
+        if ((Test-Path $WheelhouseDir) -and $OfflineOnly) {{
+            $selfInstallArgs += @('--wheelhouse', $WheelhouseDir)
+        }}
+        $prevPyPath = $env:PYTHONPATH
+        $bootPaths = @()
+        if ($TempSproutSrc) {{ $bootPaths += (Join-Path $TempSproutSrc 'src') }}
+        if ($TempSeedSrc) {{ $bootPaths += $TempSeedSrc }}
+        if ($bootPaths.Count -gt 0) {{
+            $env:PYTHONPATH = ($bootPaths -join ';')
+        }}
+        try {{
+            $siOut = (& $pyExe @selfInstallArgs | Out-String)
+            $siExit = $LASTEXITCODE
+        }} finally {{
+            if ($null -eq $prevPyPath) {{
+                Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+            }} else {{
+                $env:PYTHONPATH = $prevPyPath
+            }}
+        }}
+        if ($siExit -ne 0) {{
+            throw "aurasprout self-install failed ($siExit): $siOut"
+        }}
+        $siData = ConvertFrom-Json -InputObject $siOut
     }}
-    if ($siExit -ne 0) {{
-        throw "aurasprout self-install failed ($siExit): $siOut"
-    }}
-    $siData = ConvertFrom-Json -InputObject $siOut
     $StandalonePy = $siData.python_path
     if (-not $StandalonePy -or -not (Test-Path $StandalonePy)) {{
         throw "Standalone python executable missing from self-install report: $siOut"
@@ -616,6 +651,14 @@ class SandboxSpawner:
 
         bootstrap_ps1 = inst_stage / "bootstrap.ps1"
         bootstrap_ps1.write_text(build_bootstrap_ps1(resolved_spec), encoding="utf-8")
+
+        if resolved_spec.install_method == "zip":
+            from aurasprout.installer.bundle import build_native_installer_zip
+
+            sprout_staged = self.bootstrap_src_dir / "aurasprout"
+            seed_staged = self.bootstrap_src_dir / "auraseed"
+            if sprout_staged.is_dir() and seed_staged.is_dir():
+                build_native_installer_zip(inst_stage, sprout_staged, seed_staged)
 
         mapped: List[MappedFolderSpec] = [
             MappedFolderSpec(

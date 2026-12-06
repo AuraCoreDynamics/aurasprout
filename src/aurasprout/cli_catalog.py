@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from aurasprout.catalog.manager import ReleaseIdCollisionError, SproutCatalogManager
+from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.packager import SproutPackager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths
