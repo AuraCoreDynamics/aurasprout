@@ -246,16 +246,69 @@ def git_checkout_dir_for(source: str, cache_root: Path, *, branch: Optional[str]
     return validate_within_root(root, digest)
 
 
+def ls_remote_refs(git_url: str, timeout: float = 30.0) -> Dict[str, str]:
+    """Query remote heads and tags via `git ls-remote` without mutating any catalog/checkout."""
+    remote_url, _ = parse_git_source(git_url)
+    proc = _run_git(["ls-remote", "--heads", "--tags", remote_url], timeout=timeout)
+    refs: Dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            sha, ref_name = parts
+            refs[ref_name] = sha
+    return refs
+
+
+def read_git_head_info(repo_dir: Path, timeout: float = 15.0) -> Dict[str, str]:
+    """Return local branch and HEAD SHA for a directory inside a Git repo (empty values if none)."""
+    target = Path(repo_dir).resolve()
+    if not is_local_git_repo(target) and not (target / ".git").exists():
+        # Walk up to check parent repo when subdir inside monorepo
+        probe = _run_git_raw(["rev-parse", "--is-inside-work-tree"], cwd=target, timeout=timeout)
+        if probe.returncode != 0 or probe.stdout.strip().lower() != "true":
+            return {"remoteUrl": "", "branch": "", "commitSha": ""}
+    sha = _head_sha(target, timeout=timeout)
+    branch = _current_branch(target, timeout=timeout)
+    remote = _run_git_raw(["remote", "get-url", "origin"], cwd=target, timeout=timeout)
+    return {
+        "remoteUrl": remote.stdout.strip() if remote.returncode == 0 else "",
+        "branch": branch,
+        "commitSha": sha,
+    }
+
+
 def clone_or_update_git_app(
     git_url: str,
     dest_dir: Path,
     *,
     ref: Optional[str] = None,
+    commit_sha: Optional[str] = None,
+    pin_commit: bool = False,
     timeout: float = 120.0,
 ) -> GitSyncResult:
-    """Clone or fast-forward update an app Git repository into *dest_dir* for editable use."""
+    """Clone or update an app Git repository into *dest_dir* (branch-tracking or commit-pinned)."""
     remote_url, target_ref = parse_git_source(git_url, branch=ref)
+    pinned_sha = _validate_git_arg(commit_sha, "commitSha") if commit_sha else None
     target = Path(dest_dir).resolve()
+
+    def _checkout_pinned(repo_dir: Path, sha: str) -> str:
+        chk_obj = _run_git_raw(["cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo_dir, timeout=15.0)
+        if chk_obj.returncode != 0:
+            fetch_sha = _run_git_raw(["fetch", "origin", sha], cwd=repo_dir, timeout=timeout)
+            if fetch_sha.returncode != 0:
+                _run_git_raw(["fetch", "origin", "--tags"], cwd=repo_dir, timeout=timeout)
+        chk_after = _run_git_raw(["cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo_dir, timeout=15.0)
+        if chk_after.returncode != 0:
+            raise RuntimeError(
+                f"Pinned commit {sha} is unreachable on remote {remote_url!r} "
+                f"(referenced branch {target_ref!r} may have been deleted)."
+            )
+        _run_git(["checkout", "--detach", sha], cwd=repo_dir, timeout=timeout)
+        return _head_sha(repo_dir, timeout=15.0)
+
     if (target / ".git").is_dir():
         st = git_repo_status(target, timeout=min(timeout, 20.0))
         if st["dirty"]:
@@ -266,6 +319,16 @@ def clone_or_update_git_app(
         _ensure_origin_remote(target, remote_url, timeout=min(timeout, 20.0))
         _run_git(["fetch", "origin", "--prune"], cwd=target, timeout=timeout)
         before_sha = _head_sha(target, timeout=15.0)
+        if pin_commit and pinned_sha:
+            after_sha = _checkout_pinned(target, pinned_sha)
+            return GitSyncResult(
+                repo_dir=target,
+                remote_url=remote_url,
+                branch=target_ref or "",
+                commit_sha=after_sha,
+                action="pull",
+                changed=before_sha != after_sha,
+            )
         resolved = (
             target_ref
             or _current_branch(target, timeout=15.0)
@@ -303,7 +366,7 @@ def clone_or_update_git_app(
         target.parent.mkdir(parents=True, exist_ok=True)
 
     clone_args = ["clone"]
-    if target_ref:
+    if target_ref and not (pin_commit and pinned_sha):
         clone_args.extend(["--branch", target_ref])
     clone_args.extend(["--", remote_url, str(target)])
     try:
@@ -316,7 +379,19 @@ def clone_or_update_git_app(
 
             shutil.rmtree(target, ignore_errors=True)
         _run_git(["clone", "--", remote_url, str(target)], timeout=timeout)
-        _run_git(["checkout", target_ref], cwd=target, timeout=timeout)
+        if not (pin_commit and pinned_sha):
+            _run_git(["checkout", target_ref], cwd=target, timeout=timeout)
+
+    if pin_commit and pinned_sha:
+        sha = _checkout_pinned(target, pinned_sha)
+        return GitSyncResult(
+            repo_dir=target,
+            remote_url=remote_url,
+            branch=target_ref or "",
+            commit_sha=sha,
+            action="clone",
+            changed=True,
+        )
 
     active_branch = target_ref or _current_branch(target, timeout=15.0)
     return GitSyncResult(

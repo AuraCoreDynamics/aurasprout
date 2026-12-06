@@ -48,6 +48,7 @@ def split_command_tokens(cmd: str) -> List[str]:
 
 
 _VALID_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
+_VALID_RELEASE_ID_RE = re.compile(r"^[a-zA-Z0-9_.+-]+$")
 
 
 def validate_identifier(value: str, label: str = "identifier") -> str:
@@ -64,6 +65,30 @@ def validate_identifier(value: str, label: str = "identifier") -> str:
     ):
         raise ValueError(f"Unsafe or invalid {label}: {value!r}")
     return cleaned
+
+
+def validate_release_id(value: str, label: str = "releaseId") -> str:
+    """Validate a snapshot releaseId/version key (allows SemVer '+' build suffix, blocks traversal)."""
+    cleaned = (value or "").strip()
+    if (
+        not cleaned
+        or cleaned in (".", "..")
+        or cleaned.startswith(".")
+        or "/" in cleaned
+        or "\\" in cleaned
+        or "\x00" in cleaned
+        or ".." in cleaned
+        or not _VALID_RELEASE_ID_RE.match(cleaned)
+    ):
+        raise ValueError(f"Unsafe or invalid {label}: {value!r}")
+    return cleaned
+
+
+def sanitize_branch_segment(branch: str) -> str:
+    """Sanitize a Git branch/ref name into a releaseId-safe lowercase token."""
+    raw = re.sub(r"^refs/(?:heads|tags)/", "", (branch or "").strip())
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw).strip("-.")
+    return cleaned or "head"
 
 
 def validate_within_root(root: Path, target: str | Path) -> Path:

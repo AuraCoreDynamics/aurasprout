@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from aurasprout.catalog.manager import SproutCatalogManager
+from aurasprout.catalog.manager import ReleaseIdCollisionError, SproutCatalogManager
 from aurasprout.catalog.packager import SproutPackager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths
@@ -38,7 +38,8 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
         "target", help="App directory, .apkg path, or appId (when using --from-catalog)"
     )
     p_inst.add_argument("--from-catalog", default=None, help="Catalog directory path or URL")
-    p_inst.add_argument("--version", default=None, help="Specific catalog version")
+    p_inst.add_argument("--version", default=None, help="Specific catalog version or releaseId")
+    p_inst.add_argument("--track", default=None, help="Channel or branch track pointer (e.g. stable, branch:feat/x)")
     p_inst.add_argument("--channel", default="stable", help="Catalog release channel")
     p_inst.add_argument("--dest", default=None, help="Custom installation directory")
     p_inst.add_argument("--mvenv", default=None, help="Explicit AuraSeed managed venv name")
@@ -122,6 +123,8 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
         "--token-file", default=None, help="File containing AuraSprout HTTP UI bootstrap token"
     )
     p_cpub.add_argument("--channel", default="stable", help="Release channel")
+    p_cpub.add_argument("--release-id", default=None, help="Explicit immutable snapshot releaseId")
+    p_cpub.add_argument("--track", default=None, help="Track pointer to update (e.g. stable, branch:feat)")
     p_cpub.add_argument("--base-url", default=None, help="Optional baseUrl")
     p_cpub.add_argument("--json", action="store_true", help="Emit JSON output")
 
@@ -150,8 +153,18 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     p_caddgit.add_argument("--branch", default=None, help="Optional Git branch/ref")
     p_caddgit.add_argument("--subdir", default=None, help="Optional repository subdirectory")
     p_caddgit.add_argument("--channel", default="stable", help="Release channel")
+    p_caddgit.add_argument("--release-id", default=None, help="Explicit immutable snapshot releaseId")
+    p_caddgit.add_argument("--track", default=None, help="Track pointer to update")
     p_caddgit.add_argument("--changelog", default="", help="Optional release notes")
     p_caddgit.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_ccheck = cat_sub.add_parser(
+        "check-updates",
+        help="Read-only check for newer upstream Git release tags or sub-release branch commits",
+    )
+    p_ccheck.add_argument("--catalog-dir", default=None, help="Target catalog root directory")
+    p_ccheck.add_argument("--app-id", default=None, help="Filter check to a single appId")
+    p_ccheck.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_cbuild = cat_sub.add_parser(
         "build", help="Rebuild static zero-CDN index.html portal for a catalog"
@@ -282,6 +295,7 @@ def handle_catalog_and_install_command(
                 editable=args.editable,
                 create_shortcut=args.shortcut,
                 port=args.port,
+                track=getattr(args, "track", None),
             )
         else:
             target_path = Path(args.target)
@@ -400,11 +414,27 @@ def handle_catalog_and_install_command(
                 return 0
             cat_dir = Path(args.catalog_dir) if args.catalog_dir else None
             cat = SproutCatalogManager(catalog_dir=cat_dir, base_url=args.base_url, paths=paths)
-            ver = cat.publish_package(Path(args.source), channel=args.channel)
+            import sys
+
+            def _prompt_release_id(app_id: str, candidate: str, old_fp: str, new_fp: str) -> Optional[str]:
+                if not sys.stdin.isatty():
+                    return None
+                return input(
+                    f"Collision on {app_id!r} releaseId {candidate!r} ({old_fp} != {new_fp}). "
+                    "Enter a unique releaseId: "
+                ).strip()
+
+            ver = cat.publish_package(
+                Path(args.source),
+                channel=args.channel,
+                release_id=getattr(args, "release_id", None),
+                track=getattr(args, "track", None),
+                prompt_fn=_prompt_release_id if sys.stdin.isatty() else None,
+            )
             if args.json:
                 print(json.dumps(ver.to_dict(), indent=2))
             else:
-                print(f"Published version {ver.version} ({ver.bundle_sha256})")
+                print(f"Published snapshot {ver.effective_release_id} (v{ver.version}, {ver.bundle_sha256})")
             return 0
 
         if args.catalog_cmd == "push":
@@ -427,20 +457,49 @@ def handle_catalog_and_install_command(
         if args.catalog_cmd == "add-git":
             cat_dir = Path(args.catalog_dir) if args.catalog_dir else None
             cat = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+            import sys
+
+            def _prompt_git_release_id(app_id: str, candidate: str, old_fp: str, new_fp: str) -> Optional[str]:
+                if not sys.stdin.isatty():
+                    return None
+                return input(
+                    f"Collision on {app_id!r} releaseId {candidate!r} ({old_fp} != {new_fp}). "
+                    "Enter a unique releaseId: "
+                ).strip()
+
             ver = cat.publish_git_app(
                 args.git_url,
                 branch=args.branch,
                 subdir=args.subdir,
                 channel=args.channel,
                 changelog=args.changelog,
+                release_id=getattr(args, "release_id", None),
+                track=getattr(args, "track", None),
+                prompt_fn=_prompt_git_release_id if sys.stdin.isatty() else None,
             )
             if args.json:
                 print(json.dumps(ver.to_dict(), indent=2))
             else:
                 print(
-                    f"Published Git app v{ver.version} -> {ver.git_url}"
+                    f"Published Git snapshot {ver.effective_release_id} (v{ver.version}) -> {ver.git_url}"
                     + (f" ({ver.git_ref})" if ver.git_ref else "")
                 )
+            return 0
+
+        if args.catalog_cmd == "check-updates":
+            cat_dir = Path(args.catalog_dir) if args.catalog_dir else None
+            cat = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+            updates = cat.check_updates(app_id=getattr(args, "app_id", None))
+            if args.json:
+                print(json.dumps({"updates": updates}, indent=2))
+            else:
+                if not updates:
+                    print("No upstream updates detected.")
+                for u in updates:
+                    print(
+                        f"[{u['kind']}] {u['appId']}: {u.get('currentVersion')} -> "
+                        f"{u.get('upstreamVersion') or u.get('upstreamFingerprint')}"
+                    )
             return 0
 
         if args.catalog_cmd == "build":
