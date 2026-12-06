@@ -29,6 +29,7 @@ from aurasprout.contracts.paths import (
     is_junction_or_reparse,
     split_command_tokens,
     validate_identifier,
+    validate_release_id,
     validate_within_root,
 )
 from aurasprout.installer.autostart import (
@@ -557,6 +558,10 @@ class SproutInstallerEngine:
         sovereign: bool = True,
         desktop_dir: Optional[Path] = None,
         skills_dir: Optional[Path] = None,
+        release_key: Optional[str] = None,
+        source_fingerprint: Optional[str] = None,
+        git_branch: Optional[str] = None,
+        git_commit_sha: Optional[str] = None,
     ) -> InstalledAppRecord:
         payload_root = Path(source_dir).resolve()
         if not payload_root.exists():
@@ -564,7 +569,8 @@ class SproutInstallerEngine:
 
         manifest = AppManifest.from_file(payload_root)
         app_id = validate_identifier(manifest.app_id, "appId")
-        ver = validate_identifier(manifest.version, "version")
+        ver = validate_release_id(manifest.version, "version")
+        effective_key = validate_release_id(release_key or ver, "releaseKey")
 
         is_packaged_archive = (
             (payload_root / "app.manifest.json").exists()
@@ -590,7 +596,7 @@ class SproutInstallerEngine:
             else validate_within_root(self.registry.apps_dir, app_id)
         )
         versions_root = install_root / "versions"
-        version_dir = validate_within_root(versions_root, ver)
+        version_dir = validate_within_root(versions_root, effective_key)
         app_data_dir = install_root / "app_data"
         install_root.mkdir(parents=True, exist_ok=True)
         versions_root.mkdir(parents=True, exist_ok=True)
@@ -599,12 +605,13 @@ class SproutInstallerEngine:
         # Preserve previous versions & app_data across upgrades
         existing_record = self.registry.get(app_id)
         prev_versions = list(existing_record.previous_versions) if existing_record else []
-        if (
-            existing_record
-            and existing_record.version != ver
-            and existing_record.version not in prev_versions
-        ):
-            prev_versions.append(existing_record.version)
+        prev_key = (
+            (existing_record.release_key or existing_record.version)
+            if existing_record
+            else None
+        )
+        if prev_key and prev_key != effective_key and prev_key not in prev_versions:
+            prev_versions.append(prev_key)
 
         if version_dir.exists():
             shutil.rmtree(version_dir)
@@ -795,6 +802,10 @@ class SproutInstallerEngine:
             attached_mode="extracted",
             source_path=str(src_copy_target),
             repository_url=manifest.repository_url,
+            release_key=effective_key,
+            source_fingerprint=source_fingerprint,
+            git_branch=git_branch,
+            git_commit_sha=git_commit_sha,
         )
 
         active_link = install_root / "active"
@@ -898,6 +909,10 @@ class SproutInstallerEngine:
             repository_url=manifest.repository_url,
             attached_mode="extracted",
             source_path=str(src_copy_target),
+            release_key=effective_key,
+            source_fingerprint=source_fingerprint,
+            git_branch=git_branch,
+            git_commit_sha=git_commit_sha,
         )
         self.registry.register(record)
         return record
@@ -916,6 +931,10 @@ class SproutInstallerEngine:
         sovereign: bool = True,
         desktop_dir: Optional[Path] = None,
         skills_dir: Optional[Path] = None,
+        release_key: Optional[str] = None,
+        source_fingerprint: Optional[str] = None,
+        git_branch: Optional[str] = None,
+        git_commit_sha: Optional[str] = None,
     ) -> InstalledAppRecord:
         pkg = Path(package_path).resolve()
         if not pkg.exists():
@@ -939,6 +958,10 @@ class SproutInstallerEngine:
                 sovereign=sovereign,
                 desktop_dir=desktop_dir,
                 skills_dir=skills_dir,
+                release_key=release_key,
+                source_fingerprint=source_fingerprint,
+                git_branch=git_branch,
+                git_commit_sha=git_commit_sha,
             )
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -956,12 +979,14 @@ class SproutInstallerEngine:
         port: Optional[int] = None,
         workspace_dir: Optional[Path] = None,
         editable: Optional[bool] = None,
+        track: Optional[str] = None,
     ) -> InstalledAppRecord:
         _, app_entry, ver_entry = self.catalog_manager.resolve_catalog_entry(
             source=source,
             app_id=app_id,
             version=version,
             channel=channel,
+            track=track,
         )
         if ver_entry.is_git:
             if not ver_entry.git_url:
@@ -989,17 +1014,19 @@ class SproutInstallerEngine:
                 if workspace_dir is not None
                 else (install_root / "source").resolve()
             )
+            use_editable = True if editable is None else bool(editable)
             sync_res = clone_or_update_git_app(
                 ver_entry.git_url,
                 clone_dir,
                 ref=ver_entry.git_ref,
+                commit_sha=ver_entry.git_commit_sha,
+                pin_commit=not use_editable,
             )
             app_workspace = (
                 validate_within_root(sync_res.repo_dir, ver_entry.git_subdir)
                 if ver_entry.git_subdir
                 else sync_res.repo_dir
             )
-            use_editable = True if editable is None else bool(editable)
             if use_editable:
                 return self.attach_workspace(
                     workspace_dir=app_workspace,
@@ -1021,6 +1048,10 @@ class SproutInstallerEngine:
                 create_shortcut=create_shortcut,
                 port=port or ver_entry.default_port,
                 channel=ver_entry.channel,
+                release_key=ver_entry.effective_release_id,
+                source_fingerprint=ver_entry.computed_fingerprint or None,
+                git_branch=ver_entry.git_branch or ver_entry.git_ref,
+                git_commit_sha=ver_entry.git_commit_sha or sync_res.commit_sha or None,
             )
 
         dl_dir = Path(tempfile.mkdtemp(prefix="aurasprout_cat_install_"))
@@ -1031,6 +1062,7 @@ class SproutInstallerEngine:
                 version=version,
                 channel=channel,
                 dest_dir=dl_dir,
+                track=track,
             )
             return self.install_from_package(
                 package_path=bundle_path,
@@ -1041,6 +1073,10 @@ class SproutInstallerEngine:
                 create_shortcut=create_shortcut,
                 port=port or dl_ver.default_port,
                 channel=dl_ver.channel,
+                release_key=dl_ver.effective_release_id,
+                source_fingerprint=dl_ver.computed_fingerprint or None,
+                git_branch=dl_ver.git_branch or (dl_ver.provenance.git_branch if dl_ver.provenance else None),
+                git_commit_sha=dl_ver.git_commit_sha or (dl_ver.provenance.git_commit_sha if dl_ver.provenance else None),
             )
         finally:
             shutil.rmtree(dl_dir, ignore_errors=True)
@@ -1062,28 +1098,31 @@ class SproutInstallerEngine:
         if not candidate_version:
             raise ValueError(f"No previous version available to rollback for {safe_id!r}")
 
-        ver_safe = validate_identifier(candidate_version, "version")
+        ver_safe = validate_release_id(candidate_version, "version")
         target_dir = validate_within_root(install_root / "versions", ver_safe)
         if not target_dir.exists():
             raise FileNotFoundError(f"Rollback version directory missing: {target_dir}")
         active_src_dir = (target_dir / "src") if (target_dir / "src").is_dir() else target_dir
 
         manifest = AppManifest.from_file(target_dir)
+        current_key = record.release_key or record.version
         updated_prev = [v for v in record.previous_versions if v != ver_safe]
-        if record.version not in updated_prev:
-            updated_prev.append(record.version)
+        if current_key not in updated_prev:
+            updated_prev.append(current_key)
 
         InstalledAppsRegistry.write_active_version_pointer(
             install_dir=install_root,
             app_id=safe_id,
-            version=ver_safe,
+            version=manifest.version,
             previous_versions=updated_prev,
             attached_mode="extracted",
             source_path=str(active_src_dir),
             repository_url=manifest.repository_url or record.repository_url,
+            release_key=ver_safe,
         )
         self._create_active_junction(install_root / "active", active_src_dir)
-        record.version = ver_safe
+        record.version = manifest.version
+        record.release_key = ver_safe
         record.attached_mode = "extracted"
         record.source_path = str(active_src_dir)
         record.previous_versions = updated_prev

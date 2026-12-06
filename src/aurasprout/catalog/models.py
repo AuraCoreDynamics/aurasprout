@@ -708,6 +708,58 @@ SOURCE_TYPES = ("apkg", "git")
 
 
 @dataclass
+class SnapshotProvenance:
+    """Build/source provenance recorded for a snapshot or DDIL-materialized .apkg."""
+
+    source_type: str = "apkg"
+    git_url: Optional[str] = None
+    git_ref: Optional[str] = None
+    git_branch: Optional[str] = None
+    git_commit_sha: Optional[str] = None
+    git_subdir: Optional[str] = None
+    materialized_at: Optional[str] = None
+    expedited: bool = False
+    expedited_reason: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "SnapshotProvenance":
+        src_type = str(data.get("sourceType") or data.get("source_type") or "apkg").lower()
+        if src_type not in SOURCE_TYPES:
+            src_type = "apkg"
+        return cls(
+            source_type=src_type,
+            git_url=data.get("gitUrl") or data.get("git_url"),
+            git_ref=data.get("gitRef") or data.get("git_ref"),
+            git_branch=data.get("gitBranch") or data.get("git_branch"),
+            git_commit_sha=data.get("gitCommitSha") or data.get("git_commit_sha"),
+            git_subdir=data.get("gitSubdir") or data.get("git_subdir"),
+            materialized_at=data.get("materializedAt") or data.get("materialized_at"),
+            expedited=bool(data.get("expedited", False)),
+            expedited_reason=data.get("expeditedReason") or data.get("expedited_reason"),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"sourceType": self.source_type}
+        if self.git_url is not None:
+            payload["gitUrl"] = self.git_url
+        if self.git_ref is not None:
+            payload["gitRef"] = self.git_ref
+        if self.git_branch is not None:
+            payload["gitBranch"] = self.git_branch
+        if self.git_commit_sha is not None:
+            payload["gitCommitSha"] = self.git_commit_sha
+        if self.git_subdir is not None:
+            payload["gitSubdir"] = self.git_subdir
+        if self.materialized_at is not None:
+            payload["materializedAt"] = self.materialized_at
+        if self.expedited:
+            payload["expedited"] = True
+        if self.expedited_reason is not None:
+            payload["expeditedReason"] = self.expedited_reason
+        return payload
+
+
+@dataclass
 class AppVersionEntry:
     """Catalog version entry matching `catalog.schema.json#/definitions/appVersionEntry`."""
 
@@ -718,10 +770,14 @@ class AppVersionEntry:
     channel: str = "stable"
     release_date: str = field(default_factory=now_utc_iso)
     source_type: str = "apkg"
+    release_id: Optional[str] = None
+    source_fingerprint: Optional[str] = None
     git_url: Optional[str] = None
     git_ref: Optional[str] = None
+    git_branch: Optional[str] = None
     git_commit_sha: Optional[str] = None
     git_subdir: Optional[str] = None
+    provenance: Optional[SnapshotProvenance] = None
     bundle_url: str = ""
     manifest_sha256: str = ""
     manifest_uri: str = ""
@@ -738,6 +794,20 @@ class AppVersionEntry:
     def is_git(self) -> bool:
         return self.source_type == "git" or bool(self.git_url)
 
+    @property
+    def effective_release_id(self) -> str:
+        return self.release_id or self.version
+
+    @property
+    def computed_fingerprint(self) -> str:
+        if self.source_fingerprint:
+            return self.source_fingerprint
+        if self.is_git and self.git_commit_sha:
+            return f"git:{self.git_commit_sha.lower()}"
+        if self.bundle_sha256:
+            return f"sha256:{self.bundle_sha256.lower()}"
+        return ""
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AppVersionEntry":
         ch = str(data.get("channel") or "stable")
@@ -748,8 +818,14 @@ class AppVersionEntry:
             data.get("sourceType") or data.get("source_type") or ("git" if git_url else "apkg")
         ).lower()
         source_type = raw_src_type if raw_src_type in SOURCE_TYPES else ("git" if git_url else "apkg")
+        raw_rel_id = data.get("releaseId") or data.get("release_id")
+        raw_fp = data.get("sourceFingerprint") or data.get("source_fingerprint")
+        raw_prov = data.get("provenance")
+        prov = SnapshotProvenance.from_dict(raw_prov) if isinstance(raw_prov, dict) else None
         return cls(
             version=str(data.get("version", "1.0.0")),
+            release_id=str(raw_rel_id).strip() if raw_rel_id else None,
+            source_fingerprint=str(raw_fp).strip() if raw_fp else None,
             channel=ch,
             release_date=str(data.get("releaseDate") or data.get("release_date") or now_utc_iso()),
             source_type=source_type,
@@ -757,6 +833,11 @@ class AppVersionEntry:
             git_ref=(
                 str(data.get("gitRef") or data.get("git_ref")).strip()
                 if (data.get("gitRef") or data.get("git_ref"))
+                else None
+            ),
+            git_branch=(
+                str(data.get("gitBranch") or data.get("git_branch")).strip()
+                if (data.get("gitBranch") or data.get("git_branch"))
                 else None
             ),
             git_commit_sha=(
@@ -769,6 +850,7 @@ class AppVersionEntry:
                 if (data.get("gitSubdir") or data.get("git_subdir"))
                 else None
             ),
+            provenance=prov,
             bundle_filename=str(data.get("bundleFilename") or data.get("bundle_filename") or ""),
             bundle_url=str(data.get("bundleUrl") or data.get("bundle_url") or ""),
             bundle_sha256=str(data.get("bundleSha256") or data.get("bundle_sha256") or ""),
@@ -799,12 +881,19 @@ class AppVersionEntry:
             "channel": self.channel,
             "releaseDate": self.release_date,
         }
+        if self.release_id is not None:
+            payload["releaseId"] = self.release_id
+        fp = self.computed_fingerprint
+        if fp:
+            payload["sourceFingerprint"] = fp
         if self.is_git:
             payload["sourceType"] = "git"
             if self.git_url:
                 payload["gitUrl"] = self.git_url
             if self.git_ref is not None:
                 payload["gitRef"] = self.git_ref
+            if self.git_branch is not None:
+                payload["gitBranch"] = self.git_branch
             if self.git_commit_sha is not None:
                 payload["gitCommitSha"] = self.git_commit_sha
             if self.git_subdir is not None:
@@ -813,6 +902,10 @@ class AppVersionEntry:
             payload["bundleFilename"] = self.bundle_filename
             payload["bundleSha256"] = self.bundle_sha256
             payload["bundleSizeBytes"] = int(self.bundle_size_bytes)
+            if self.git_branch is not None:
+                payload["gitBranch"] = self.git_branch
+        if self.provenance is not None:
+            payload["provenance"] = self.provenance.to_dict()
         if self.bundle_url:
             payload["bundleUrl"] = self.bundle_url
         if self.manifest_sha256:
@@ -854,29 +947,58 @@ class CatalogAppEntry:
     website_url: Optional[str] = None
     repository_url: Optional[str] = None
     versions: Dict[str, AppVersionEntry] = field(default_factory=dict)
+    tracks: Dict[str, str] = field(default_factory=dict)
     created_at: str = field(default_factory=now_utc_iso)
     updated_at: str = field(default_factory=now_utc_iso)
     metadata: Dict[str, str] = field(default_factory=dict)
 
     def get_version(
-        self, ver: Optional[str] = None, channel: Optional[str] = None
+        self,
+        ver: Optional[str] = None,
+        channel: Optional[str] = None,
+        track: Optional[str] = None,
     ) -> Optional[AppVersionEntry]:
         if not self.versions:
             return None
+        if track and track in self.tracks:
+            tracked_key = self.tracks[track]
+            if tracked_key in self.versions:
+                return self.versions[tracked_key]
         if ver and ver != "latest":
-            return self.versions.get(ver)
+            if ver in self.versions:
+                return self.versions[ver]
+            matching_ver = [v for v in self.versions.values() if v.version == ver]
+            if channel:
+                ch_match = [v for v in matching_ver if v.channel == channel]
+                if ch_match:
+                    matching_ver = ch_match
+            if matching_ver:
+                matching_ver.sort(key=lambda v: v.release_date, reverse=True)
+                return matching_ver[0]
+            return None
         if channel:
+            if channel in self.tracks and self.tracks[channel] in self.versions:
+                return self.versions[self.tracks[channel]]
             matching = [v for v in self.versions.values() if v.channel == channel]
             if matching:
                 matching.sort(key=lambda v: v.release_date, reverse=True)
                 return matching[0]
         return self.versions.get(self.latest_version)
 
-    def add_version(self, version_entry: AppVersionEntry, is_latest: bool = True) -> None:
-        self.versions[version_entry.version] = version_entry
+    def add_version(
+        self,
+        version_entry: AppVersionEntry,
+        is_latest: bool = True,
+        track: Optional[str] = None,
+    ) -> None:
+        release_key = version_entry.effective_release_id
+        self.versions[release_key] = version_entry
+        self.tracks[version_entry.channel] = release_key
+        if track:
+            self.tracks[track] = release_key
         self.updated_at = now_utc_iso()
         if is_latest or not self.latest_version:
-            self.latest_version = version_entry.version
+            self.latest_version = release_key
             self.channel = version_entry.channel
 
     @classmethod
@@ -886,6 +1008,12 @@ class CatalogAppEntry:
         display_name = str(data.get("displayName") or data.get("display_name") or name)
         versions_raw = data.get("versions") or {}
         versions = {str(k): AppVersionEntry.from_dict(v) for k, v in versions_raw.items()}
+        tracks_raw = data.get("tracks") or {}
+        tracks = (
+            {str(k): str(v) for k, v in tracks_raw.items()}
+            if isinstance(tracks_raw, dict)
+            else {}
+        )
         ch = str(data.get("channel") or "stable")
         if ch not in RELEASE_CHANNELS:
             ch = "stable"
@@ -902,6 +1030,7 @@ class CatalogAppEntry:
             website_url=data.get("websiteUrl") or data.get("website_url"),
             repository_url=data.get("repositoryUrl") or data.get("repository_url"),
             versions=versions,
+            tracks=tracks,
             created_at=str(data.get("createdAt") or data.get("created_at") or now_utc_iso()),
             updated_at=str(data.get("updatedAt") or data.get("updated_at") or now_utc_iso()),
             metadata={str(k): str(v) for k, v in (data.get("metadata") or {}).items()},
@@ -929,6 +1058,8 @@ class CatalogAppEntry:
             payload["manifestUri"] = self.manifest_uri
         if self.tags:
             payload["tags"] = list(self.tags)
+        if self.tracks:
+            payload["tracks"] = dict(self.tracks)
         if self.metadata:
             payload["metadata"] = dict(self.metadata)
         return payload
@@ -961,6 +1092,7 @@ class CatalogManifest:
         name: Optional[str] = None,
         website_url: Optional[str] = None,
         repository_url: Optional[str] = None,
+        track: Optional[str] = None,
     ) -> CatalogAppEntry:
         self.updated_at = now_utc_iso()
         app = self.apps.get(app_id)
@@ -989,7 +1121,7 @@ class CatalogManifest:
             if repository_url:
                 app.repository_url = repository_url
 
-        app.add_version(version_entry, is_latest=is_latest)
+        app.add_version(version_entry, is_latest=is_latest, track=track)
         return app
 
     @classmethod

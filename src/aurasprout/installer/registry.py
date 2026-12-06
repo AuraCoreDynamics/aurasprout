@@ -9,7 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from aurasprout.contracts.paths import SproutPaths, validate_identifier, validate_within_root
+from aurasprout.contracts.paths import (
+    SproutPaths,
+    validate_identifier,
+    validate_release_id,
+    validate_within_root,
+)
 
 
 def _now_utc_iso() -> str:
@@ -69,6 +74,10 @@ class InstalledAppRecord:
     repository_url: Optional[str] = None
     attached_mode: str = "extracted"
     source_path: Optional[str] = None
+    release_key: Optional[str] = None
+    source_fingerprint: Optional[str] = None
+    git_branch: Optional[str] = None
+    git_commit_sha: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "InstalledAppRecord":
@@ -93,6 +102,10 @@ class InstalledAppRecord:
             repository_url=data.get("repositoryUrl") or data.get("repository_url"),
             attached_mode=str(data.get("attachedMode") or data.get("attached_mode") or "extracted"),
             source_path=data.get("sourcePath") or data.get("source_path"),
+            release_key=data.get("releaseKey") or data.get("release_key"),
+            source_fingerprint=data.get("sourceFingerprint") or data.get("source_fingerprint"),
+            git_branch=data.get("gitBranch") or data.get("git_branch"),
+            git_commit_sha=data.get("gitCommitSha") or data.get("git_commit_sha"),
         )
 
     def to_summary_dict(self) -> Dict[str, Any]:
@@ -112,6 +125,14 @@ class InstalledAppRecord:
             d["attachedMode"] = self.attached_mode
         if self.source_path:
             d["sourcePath"] = self.source_path
+        if self.release_key:
+            d["releaseKey"] = self.release_key
+        if self.source_fingerprint:
+            d["sourceFingerprint"] = self.source_fingerprint
+        if self.git_branch:
+            d["gitBranch"] = self.git_branch
+        if self.git_commit_sha:
+            d["gitCommitSha"] = self.git_commit_sha
         return d
 
     def to_dict(self) -> Dict[str, Any]:
@@ -206,6 +227,10 @@ class InstalledAppsRegistry:
         attached_mode: Optional[str] = None,
         source_path: Optional[str] = None,
         repository_url: Optional[str] = None,
+        release_key: Optional[str] = None,
+        source_fingerprint: Optional[str] = None,
+        git_branch: Optional[str] = None,
+        git_commit_sha: Optional[str] = None,
     ) -> Path:
         """Write `active_version.json` pointer (non-admin Windows & POSIX safe)."""
         root = Path(install_dir).resolve()
@@ -220,15 +245,13 @@ class InstalledAppsRegistry:
         mode = attached_mode or existing_data.get("attachedMode") or "extracted"
         src = source_path or existing_data.get("sourcePath")
         repo = repository_url or existing_data.get("repositoryUrl")
+        effective_key = validate_release_id(release_key or version, "releaseKey")
 
         payload = {
             "appId": app_id,
             "activeVersion": version,
-            "versionDir": str(
-                validate_within_root(
-                    root, Path("versions") / validate_identifier(version, "version")
-                )
-            ),
+            "releaseKey": effective_key,
+            "versionDir": str(validate_within_root(root, Path("versions") / effective_key)),
             "appDataDir": str(validate_within_root(root, "app_data")),
             "activeDir": str(root / "active"),
             "previousVersions": list(previous_versions or []),
@@ -239,6 +262,12 @@ class InstalledAppsRegistry:
             payload["sourcePath"] = str(src)
         if repo:
             payload["repositoryUrl"] = str(repo)
+        if source_fingerprint:
+            payload["sourceFingerprint"] = str(source_fingerprint)
+        if git_branch:
+            payload["gitBranch"] = str(git_branch)
+        if git_commit_sha:
+            payload["gitCommitSha"] = str(git_commit_sha)
 
         tmp = ptr_file.with_name(f"{ptr_file.name}.tmp")
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")

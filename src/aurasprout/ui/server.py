@@ -407,7 +407,19 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         except PermissionError as exc:
             self._send_json(409, {"error": "Conflict", "detail": str(exc)})
         except ValueError as exc:
-            self._send_json(400, {"error": "BadRequest", "detail": str(exc)})
+            from aurasprout.catalog.manager import ReleaseIdCollisionError
+
+            if isinstance(exc, ReleaseIdCollisionError):
+                self._send_json(
+                    409,
+                    {
+                        "error": "ReleaseIdCollision",
+                        "candidateId": exc.candidate_id,
+                        "detail": str(exc),
+                    },
+                )
+            else:
+                self._send_json(400, {"error": "BadRequest", "detail": str(exc)})
         except Exception as exc:
             _LOG.exception("Unhandled Management UI error on %s %s", method, path)
             self._send_json(500, {"error": "InternalError", "detail": str(exc)})
@@ -864,16 +876,26 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                         str(body["gitUrl"]),
                         branch=body.get("branch"),
                         channel=ch,
-                        changelog=body.get("changelog"),
+                        changelog=body.get("changelog") or "",
+                        release_id=body.get("releaseId"),
+                        track=body.get("track"),
                     )
                 elif body.get("packagePath"):
                     pkg_path = Path(str(body["packagePath"])).resolve()
                     if pkg_path.is_dir():
                         ver_entry = st.catalog_manager.publish_source_directory(
-                            pkg_path, channel=ch
+                            pkg_path,
+                            channel=ch,
+                            release_id=body.get("releaseId"),
+                            track=body.get("track"),
                         )
                     else:
-                        ver_entry = st.catalog_manager.publish_package(pkg_path, channel=ch)
+                        ver_entry = st.catalog_manager.publish_package(
+                            pkg_path,
+                            channel=ch,
+                            release_id=body.get("releaseId"),
+                            track=body.get("track"),
+                        )
                 else:
                     raise ValueError(
                         "Provide 'packagePath', 'gitUrl', 'packageBase64', or binary upload body"
@@ -881,10 +903,11 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
 
             # Find published catalog entry
             published_app = None
+            rel_key = ver_entry.effective_release_id
             for app in st.catalog_manager.manifest.apps.values():
                 if (
-                    ver_entry.version in app.versions
-                    and app.versions[ver_entry.version].bundle_sha256 == ver_entry.bundle_sha256
+                    rel_key in app.versions
+                    and app.versions[rel_key].computed_fingerprint == ver_entry.computed_fingerprint
                 ):
                     published_app = app
                     break
@@ -898,11 +921,19 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     "displayName": published_app.display_name,
                     "description": published_app.description,
                     "latestVersion": published_app.latest_version,
+                    "releaseId": rel_key,
+                    "sourceFingerprint": ver_entry.computed_fingerprint,
                     "channel": published_app.channel,
                     "bundleSha256": ver_entry.bundle_sha256,
                     "tags": list(published_app.tags),
                 },
             )
+            return
+
+        if method == "GET" and path == "/api/v1/catalog/updates":
+            app_filter = query.get("appId", [None])[0]
+            updates = st.catalog_manager.check_updates(app_id=app_filter)
+            self._send_json(200, {"updates": updates})
             return
 
         if (

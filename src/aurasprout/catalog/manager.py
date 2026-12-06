@@ -13,16 +13,18 @@ import urllib.parse
 import zipfile
 import tarfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
 from aurasprout.catalog.git_catalog import (
     git_checkout_dir_for,
     git_repo_status,
     is_git_source,
+    ls_remote_refs,
     parse_git_source,
     pull_git_repo,
     push_git_repo,
+    read_git_head_info,
     sync_git_checkout,
 )
 from aurasprout.catalog.html_generator import generate_catalog_html
@@ -32,12 +34,40 @@ from aurasprout.catalog.models import (
     AppVersionEntry,
     CatalogAppEntry,
     CatalogManifest,
+    SnapshotProvenance,
     now_utc_iso,
 )
 from aurasprout.catalog.packager import SproutPackager
-from aurasprout.contracts.paths import SproutPaths, validate_identifier, validate_within_root
+from aurasprout.contracts.paths import (
+    SproutPaths,
+    sanitize_branch_segment,
+    validate_identifier,
+    validate_release_id,
+    validate_within_root,
+)
 
 _LOG = logging.getLogger(__name__)
+
+
+class ReleaseIdCollisionError(ValueError):
+    """Raised when deterministic releaseId disambiguation collides with a different snapshot."""
+
+    def __init__(
+        self,
+        app_id: str,
+        candidate_id: str,
+        existing_fingerprint: str,
+        new_fingerprint: str,
+    ) -> None:
+        self.app_id = app_id
+        self.candidate_id = candidate_id
+        self.existing_fingerprint = existing_fingerprint
+        self.new_fingerprint = new_fingerprint
+        super().__init__(
+            f"Release ID collision for {app_id!r}: {candidate_id!r} already exists with a "
+            f"different snapshot fingerprint ({existing_fingerprint or 'none'} != {new_fingerprint or 'none'}). "
+            "Supply an explicit unique --release-id."
+        )
 
 
 def _extract_manifest_from_archive(archive_path: Path) -> AppManifest:
@@ -241,6 +271,52 @@ class SproutCatalogManager:
         index_file.write_text(html_content, encoding="utf-8")
         return index_file
 
+    @staticmethod
+    def _resolve_release_id(
+        app_id: str,
+        app_entry: Optional[CatalogAppEntry],
+        version: str,
+        fingerprint: str,
+        *,
+        explicit_release_id: Optional[str] = None,
+        branch: Optional[str] = None,
+        short_sha: Optional[str] = None,
+        is_git: bool = False,
+        prompt_fn: Optional[Callable[[str, str, str, str], Optional[str]]] = None,
+    ) -> str:
+        existing_versions = app_entry.versions if app_entry is not None else {}
+
+        if explicit_release_id:
+            candidate = validate_release_id(explicit_release_id, "releaseId")
+        elif version not in existing_versions:
+            candidate = validate_release_id(version, "version")
+        else:
+            existing = existing_versions[version]
+            existing_fp = existing.computed_fingerprint
+            if existing_fp and fingerprint and existing_fp.lower() == fingerprint.lower():
+                return version
+            if is_git or branch:
+                branch_tok = sanitize_branch_segment(branch or existing.git_branch or "git")
+                sha_tok = (short_sha or fingerprint.split(":", 1)[-1] or "snap")[:7]
+                candidate = validate_release_id(f"{version}+{branch_tok}-{sha_tok}", "releaseId")
+            else:
+                sha_tok = (short_sha or fingerprint.split(":", 1)[-1] or "pkg")[:8]
+                candidate = validate_release_id(f"{version}+{sha_tok}", "releaseId")
+
+        while candidate in existing_versions:
+            existing_entry = existing_versions[candidate]
+            existing_fp = existing_entry.computed_fingerprint
+            if existing_fp and fingerprint and existing_fp.lower() == fingerprint.lower():
+                return candidate
+            if prompt_fn is None:
+                raise ReleaseIdCollisionError(app_id, candidate, existing_fp, fingerprint)
+            user_val = prompt_fn(app_id, candidate, existing_fp, fingerprint)
+            if not user_val or not str(user_val).strip():
+                raise ReleaseIdCollisionError(app_id, candidate, existing_fp, fingerprint)
+            candidate = validate_release_id(str(user_val).strip(), "releaseId")
+
+        return candidate
+
     def publish_git_app(
         self,
         git_url: str,
@@ -251,8 +327,11 @@ class SproutCatalogManager:
         changelog: str = "",
         tags: Optional[List[str]] = None,
         is_latest: bool = True,
+        release_id: Optional[str] = None,
+        track: Optional[str] = None,
+        prompt_fn: Optional[Callable[[str, str, str, str], Optional[str]]] = None,
     ) -> AppVersionEntry:
-        """Inspect a Git-hosted app repository and publish a source pointer entry to this catalog."""
+        """Inspect a Git-hosted app repository and publish an immutable source snapshot entry."""
         if channel not in RELEASE_CHANNELS:
             raise ValueError(f"Unsupported channel {channel!r}; expected one of {RELEASE_CHANNELS}")
 
@@ -273,7 +352,22 @@ class SproutCatalogManager:
         )
         manifest = AppManifest.from_file(app_root)
         app_id = validate_identifier(manifest.app_id, "appId")
-        ver = validate_identifier(manifest.version, "version")
+        ver = validate_release_id(manifest.version, "version")
+
+        resolved_ref = parsed_branch or sync_res.branch or None
+        commit_sha = (sync_res.commit_sha or "").strip() or None
+        fingerprint = f"git:{commit_sha.lower()}" if commit_sha else ""
+        resolved_release_id = self._resolve_release_id(
+            app_id,
+            self.manifest.get_app(app_id),
+            ver,
+            fingerprint,
+            explicit_release_id=release_id,
+            branch=resolved_ref,
+            short_sha=commit_sha,
+            is_git=True,
+            prompt_fn=prompt_fn,
+        )
 
         dest_app_dir = validate_within_root(self.apps_dir, app_id)
         dest_app_dir.mkdir(parents=True, exist_ok=True)
@@ -281,22 +375,37 @@ class SproutCatalogManager:
         ch_dir = validate_within_root(self.channels_dir, channel)
         ch_dir.mkdir(parents=True, exist_ok=True)
         manifest.to_file(validate_within_root(ch_dir, f"{app_id}.manifest.json"))
-        ver_manifest_path = validate_within_root(dest_app_dir, f"{app_id}-{ver}.manifest.json")
+        ver_manifest_path = validate_within_root(
+            dest_app_dir, f"{app_id}-{resolved_release_id}.manifest.json"
+        )
         manifest.to_file(ver_manifest_path)
 
         manifest_sha256 = compute_sha256(ver_manifest_path)
         combined_tags = list(dict.fromkeys([*(tags or []), *manifest.distribution.tags]))
-        resolved_ref = parsed_branch or sync_res.branch or None
+        effective_track = track or (f"branch:{resolved_ref}" if resolved_ref else None)
+        prov = SnapshotProvenance(
+            source_type="git",
+            git_url=remote_url,
+            git_ref=resolved_ref,
+            git_branch=resolved_ref,
+            git_commit_sha=commit_sha,
+            git_subdir=clean_subdir,
+            materialized_at=now_utc_iso(),
+        )
 
         version_entry = AppVersionEntry(
             version=ver,
+            release_id=resolved_release_id,
+            source_fingerprint=fingerprint or None,
             channel=channel,
             release_date=now_utc_iso(),
             source_type="git",
             git_url=remote_url,
             git_ref=resolved_ref,
-            git_commit_sha=sync_res.commit_sha or None,
+            git_branch=resolved_ref,
+            git_commit_sha=commit_sha,
             git_subdir=clean_subdir,
+            provenance=prov,
             manifest_sha256=manifest_sha256,
             manifest_uri=f"channels/{channel}/{app_id}.manifest.json",
             entrypoint_command=manifest.distribution.entrypoint_command,
@@ -315,6 +424,7 @@ class SproutCatalogManager:
             name=manifest.name,
             website_url=manifest.website_url,
             repository_url=manifest.repository_url or remote_url,
+            track=effective_track,
         )
         self.save()
         return version_entry
@@ -327,8 +437,23 @@ class SproutCatalogManager:
         changelog: str = "",
         wheelhouse_dir: Optional[Path] = None,
         is_latest: bool = True,
+        release_id: Optional[str] = None,
+        track: Optional[str] = None,
+        prompt_fn: Optional[Callable[[str, str, str, str], Optional[str]]] = None,
+        provenance: Optional[SnapshotProvenance] = None,
     ) -> AppVersionEntry:
         packager = SproutPackager(app_dir)
+        git_info = read_git_head_info(app_dir) if provenance is None else {}
+        effective_prov = provenance
+        if effective_prov is None and git_info.get("commitSha"):
+            effective_prov = SnapshotProvenance(
+                source_type="git",
+                git_url=git_info.get("remoteUrl") or None,
+                git_ref=git_info.get("branch") or None,
+                git_branch=git_info.get("branch") or None,
+                git_commit_sha=git_info.get("commitSha") or None,
+                materialized_at=now_utc_iso(),
+            )
         tmp_out = Path(tempfile.mkdtemp(prefix="aurasprout_pub_"))
         try:
             apkg_path, _, _ = packager.package(tmp_out, wheelhouse_dir=wheelhouse_dir)
@@ -338,6 +463,10 @@ class SproutCatalogManager:
                 delta_from_version=delta_from_version,
                 changelog=changelog,
                 is_latest=is_latest,
+                release_id=release_id,
+                track=track,
+                prompt_fn=prompt_fn,
+                provenance=effective_prov,
             )
         finally:
             shutil.rmtree(tmp_out, ignore_errors=True)
@@ -351,6 +480,10 @@ class SproutCatalogManager:
         changelog: str = "",
         tags: Optional[List[str]] = None,
         is_latest: bool = True,
+        release_id: Optional[str] = None,
+        track: Optional[str] = None,
+        prompt_fn: Optional[Callable[[str, str, str, str], Optional[str]]] = None,
+        provenance: Optional[SnapshotProvenance] = None,
     ) -> AppVersionEntry:
         if channel not in RELEASE_CHANNELS:
             raise ValueError(f"Unsupported channel {channel!r}; expected one of {RELEASE_CHANNELS}")
@@ -384,32 +517,56 @@ class SproutCatalogManager:
                     delta_from_version=delta_from_version,
                     changelog=changelog,
                     is_latest=is_latest,
+                    release_id=release_id,
+                    track=track,
+                    prompt_fn=prompt_fn,
+                    provenance=provenance,
                 )
 
         try:
             manifest = _extract_manifest_from_archive(src_path)
             app_id = validate_identifier(manifest.app_id, "appId")
-            ver = validate_identifier(manifest.version, "version")
+            ver = validate_release_id(manifest.version, "version")
+            sha256 = compute_sha256(src_path)
+            fingerprint = f"sha256:{sha256.lower()}"
+            branch_hint = provenance.git_branch if provenance is not None else None
+            resolved_release_id = self._resolve_release_id(
+                app_id,
+                self.manifest.get_app(app_id),
+                ver,
+                fingerprint,
+                explicit_release_id=release_id,
+                branch=branch_hint,
+                short_sha=sha256,
+                is_git=False,
+                prompt_fn=prompt_fn,
+            )
 
             dest_app_dir = validate_within_root(self.apps_dir, app_id)
             dest_app_dir.mkdir(parents=True, exist_ok=True)
-            bundle_filename = f"{app_id}-{ver}.apkg"
+            bundle_filename = f"{app_id}-{resolved_release_id}.apkg"
             dest_bundle = validate_within_root(dest_app_dir, bundle_filename)
             shutil.copy2(src_path, dest_bundle)
 
-            sha256 = compute_sha256(dest_bundle)
             size_bytes = dest_bundle.stat().st_size
 
             # Write channel manifest copy for CatalogChannelReconciler compatibility
             ch_dir = validate_within_root(self.channels_dir, channel)
             ch_dir.mkdir(parents=True, exist_ok=True)
             manifest.to_file(validate_within_root(ch_dir, f"{app_id}.manifest.json"))
-            manifest.to_file(validate_within_root(dest_app_dir, f"{app_id}-{ver}.manifest.json"))
+            manifest.to_file(
+                validate_within_root(dest_app_dir, f"{app_id}-{resolved_release_id}.manifest.json")
+            )
 
             manifest_sha256 = compute_sha256(
-                validate_within_root(dest_app_dir, f"{app_id}-{ver}.manifest.json")
+                validate_within_root(dest_app_dir, f"{app_id}-{resolved_release_id}.manifest.json")
             )
             combined_tags = list(dict.fromkeys([*(tags or []), *manifest.distribution.tags]))
+            effective_prov = provenance or SnapshotProvenance(
+                source_type="apkg",
+                materialized_at=now_utc_iso(),
+            )
+            effective_track = track or (f"branch:{branch_hint}" if branch_hint else None)
 
             rel_bundle_url = f"apps/{app_id}/{bundle_filename}"
             if self.base_url:
@@ -417,8 +574,12 @@ class SproutCatalogManager:
 
             version_entry = AppVersionEntry(
                 version=ver,
+                release_id=resolved_release_id,
+                source_fingerprint=fingerprint,
                 channel=channel,
                 release_date=now_utc_iso(),
+                git_branch=branch_hint,
+                provenance=effective_prov,
                 bundle_filename=bundle_filename,
                 bundle_url=rel_bundle_url,
                 bundle_sha256=sha256,
@@ -443,6 +604,7 @@ class SproutCatalogManager:
                 name=manifest.name,
                 website_url=manifest.website_url,
                 repository_url=manifest.repository_url,
+                track=effective_track,
             )
             self.save()
             return version_entry
@@ -547,6 +709,99 @@ class SproutCatalogManager:
             manifest.base_url = str(local.parent)
         return manifest
 
+    def check_updates(
+        self,
+        app_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Read-only upstream discovery checking Git tags and branch heads without mutating catalog.json."""
+        notifications: List[Dict[str, Any]] = []
+        apps = (
+            [self.manifest.apps[app_id]]
+            if app_id and app_id in self.manifest.apps
+            else list(self.manifest.apps.values())
+        )
+        for app in apps:
+            git_urls = []
+            for ver in app.versions.values():
+                url = ver.git_url or (ver.provenance.git_url if ver.provenance else None)
+                if url and url not in git_urls:
+                    git_urls.append(url)
+            for git_url in git_urls:
+                try:
+                    refs = ls_remote_refs(git_url, timeout=self.timeout)
+                except RuntimeError as exc:
+                    _LOG.debug("check_updates failed for %s (%s): %s", app.app_id, git_url, exc)
+                    continue
+
+                # 1. Check sub-release branch movement for tracked snapshots from this repo
+                for ver in app.versions.values():
+                    entry_url = ver.git_url or (ver.provenance.git_url if ver.provenance else None)
+                    if entry_url != git_url:
+                        continue
+                    branch_name = ver.git_branch or ver.git_ref or (
+                        ver.provenance.git_branch if ver.provenance else None
+                    )
+                    pinned_sha = ver.git_commit_sha or (
+                        ver.provenance.git_commit_sha if ver.provenance else None
+                    )
+                    if branch_name and pinned_sha:
+                        head_ref = (
+                            branch_name
+                            if branch_name.startswith("refs/heads/")
+                            else f"refs/heads/{branch_name}"
+                        )
+                        upstream_sha = refs.get(head_ref)
+                        if upstream_sha and upstream_sha.lower() != pinned_sha.lower():
+                            notifications.append(
+                                {
+                                    "appId": app.app_id,
+                                    "kind": "sub-release-commit",
+                                    "channel": ver.channel,
+                                    "currentVersion": ver.version,
+                                    "upstreamVersion": ver.version,
+                                    "currentReleaseId": ver.effective_release_id,
+                                    "currentFingerprint": f"git:{pinned_sha.lower()}",
+                                    "upstreamFingerprint": f"git:{upstream_sha.lower()}",
+                                    "gitUrl": git_url,
+                                    "gitBranch": branch_name,
+                                    "detectedAt": now_utc_iso(),
+                                    "autoPromotable": ver.channel in ("canary", "nightly"),
+                                }
+                            )
+
+                # 2. Check for newer release tags (vX.Y.Z or X.Y.Z)
+                known_versions = {v.version.lstrip("v") for v in app.versions.values()}
+                best_tag = None
+                best_tuple = tuple(int(p) for p in app.latest_version.split("+", 1)[0].split(".", 2) if p.isdigit())
+                for ref_name, sha in refs.items():
+                    if not ref_name.startswith("refs/tags/") or ref_name.endswith("^{}"):
+                        continue
+                    tag_ver = ref_name[len("refs/tags/") :].lstrip("v")
+                    parts = [p for p in tag_ver.split("-")[0].split(".") if p.isdigit()]
+                    if len(parts) < 2:
+                        continue
+                    ver_tuple = tuple(int(p) for p in parts[:3])
+                    if tag_ver not in known_versions and ver_tuple > best_tuple:
+                        best_tuple = ver_tuple
+                        best_tag = (tag_ver, sha)
+                if best_tag is not None:
+                    tag_ver, sha = best_tag
+                    notifications.append(
+                        {
+                            "appId": app.app_id,
+                            "kind": "release",
+                            "channel": app.channel,
+                            "currentVersion": app.latest_version,
+                            "upstreamVersion": tag_ver,
+                            "currentReleaseId": app.latest_version,
+                            "upstreamFingerprint": f"git:{sha.lower()}",
+                            "gitUrl": git_url,
+                            "detectedAt": now_utc_iso(),
+                            "autoPromotable": app.channel in ("canary", "nightly"),
+                        }
+                    )
+        return notifications
+
     def resolve_catalog_entry(
         self,
         source: str,
@@ -555,6 +810,7 @@ class SproutCatalogManager:
         channel: Optional[str] = None,
         *,
         branch: Optional[str] = None,
+        track: Optional[str] = None,
         refresh: bool = True,
     ) -> Tuple[CatalogManifest, CatalogAppEntry, AppVersionEntry]:
         """Fetch *source* manifest and resolve `(manifest, app_entry, version_entry)`."""
@@ -562,7 +818,7 @@ class SproutCatalogManager:
         app = manifest.get_app(app_id)
         if not app:
             raise KeyError(f"Application {app_id!r} not found in catalog source {source!r}")
-        v_entry = app.get_version(version, channel=channel)
+        v_entry = app.get_version(version, channel=channel, track=track)
         if not v_entry:
             raise KeyError(f"No matching version/channel for {app_id!r} in catalog")
         return manifest, app, v_entry
@@ -576,6 +832,7 @@ class SproutCatalogManager:
         dest_dir: Optional[Path] = None,
         *,
         branch: Optional[str] = None,
+        track: Optional[str] = None,
         refresh: bool = True,
     ) -> Tuple[Path, AppVersionEntry]:
         git_source = is_git_source(source)
@@ -591,7 +848,7 @@ class SproutCatalogManager:
         app = manifest.get_app(app_id)
         if not app:
             raise KeyError(f"Application {app_id!r} not found in catalog source {source!r}")
-        v_entry = app.get_version(version, channel=channel)
+        v_entry = app.get_version(version, channel=channel, track=track)
         if not v_entry:
             raise KeyError(f"No matching version/channel for {app_id!r} in catalog")
         if v_entry.is_git:
