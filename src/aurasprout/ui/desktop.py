@@ -33,6 +33,7 @@ from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.models import RELEASE_CHANNELS, CatalogManifest
 from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths, split_command_tokens
+from aurasprout.logging_setup import configure_logging
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.registry import InstalledAppsRegistry
 from aurasprout.installer.self_install import check_self_update, self_update_from_catalog
@@ -595,6 +596,7 @@ class CatalogManagerPanel(_FrameBase):
                 result = fn()
                 self._safe_after(0, lambda: self._finish_op(result, None, on_done))
             except Exception as exc:
+                _LOG.exception("Catalog panel operation failed (%s)", label)
                 err = str(exc)
                 self._safe_after(0, lambda: self._finish_op(None, err, on_done))
 
@@ -1727,6 +1729,7 @@ class SproutDesktopHub:
                 if self.root is not None:
                     self.root.after(0, lambda: self._finish_async_op(result, None, on_done))
             except Exception as exc:
+                _LOG.exception("Desktop Hub operation failed (%s)", label)
                 err = str(exc)
                 if self.root is not None:
                     self.root.after(0, lambda: self._finish_async_op(None, err, on_done))
@@ -2165,6 +2168,7 @@ class SproutDesktopHub:
 
 
 def launch_desktop_hub(paths: Optional[SproutPaths] = None) -> int:
+    configure_logging(paths)
     if not HAS_TK:
         print(
             "[AuraSprout GUI] Tkinter is not available in this Python environment. "

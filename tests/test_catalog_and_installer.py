@@ -435,3 +435,44 @@ def test_install_and_uninstall_registers_and_removes_skills(tmp_path: Path) -> N
 
     assert engine.uninstall_app("skill-app", remove_mvenv=True) is True
     assert not (skills_dest / "skill-app").exists()
+
+
+def test_run_hook_passes_legacy_install_dir_cli_flags(tmp_path: Path) -> None:
+    import sys
+    from aurasprout.catalog.models import AppManifest
+
+    hook_script = tmp_path / "post_install.py"
+    marker = tmp_path / "hook_args.json"
+    hook_script.write_text(
+        "import argparse, json, os\n"
+        "from pathlib import Path\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--install-dir', required=True)\n"
+        "p.add_argument('--bundle-dir', default='')\n"
+        "p.add_argument('--port', type=int, default=0)\n"
+        "p.add_argument('--hook', default='')\n"
+        "args, _ = p.parse_known_args()\n"
+        f"Path({str(marker)!r}).write_text(json.dumps({{'install_dir': args.install_dir, 'bundle_dir': args.bundle_dir, 'port': args.port, 'hook': args.hook, 'env_install_dir': os.environ['AURASPROUT_INSTALL_DIR']}}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    install_dir = tmp_path / "install_dir"
+    app_root = tmp_path / "app_root"
+    install_dir.mkdir()
+    app_root.mkdir()
+    manifest = AppManifest(app_id="legacy-hook-app", name="Legacy Hook App", version="0.1.0")
+
+    SproutInstallerEngine._run_hook(
+        "postInstall",
+        hook_script,
+        Path(sys.executable),
+        install_dir,
+        app_root,
+        manifest,
+        8777,
+    )
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert data["install_dir"] == str(install_dir)
+    assert data["bundle_dir"] == str(app_root)
+    assert data["port"] == 8777
+    assert data["hook"] == "postInstall"
+    assert data["env_install_dir"] == str(install_dir)

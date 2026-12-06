@@ -285,6 +285,14 @@ class SproutPaths:
         return self.user_root / "processes.json"
 
     @property
+    def logs_dir(self) -> Path:
+        return self.user_root / "logs"
+
+    @property
+    def app_log_file(self) -> Path:
+        return self.logs_dir / "aurasprout.log"
+
+    @property
     def audit_log_file(self) -> Path:
         return self.sprout_dir / "governance_audit.json"
 

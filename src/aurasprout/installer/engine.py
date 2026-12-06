@@ -353,8 +353,26 @@ class SproutInstallerEngine:
             "AURASEED_HOOK": hook_name,
         }
         env.update(hook_env)
+        cmd = [str(Path(python_exe).resolve()), str(Path(hook_script).resolve())]
+        try:
+            hook_text = hook_script.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            hook_text = ""
+        if "--install-dir" in hook_text:
+            cmd.extend(
+                [
+                    "--install-dir",
+                    str(install_dir),
+                    "--bundle-dir",
+                    str(app_root),
+                    "--port",
+                    str(port),
+                    "--hook",
+                    hook_name,
+                ]
+            )
         res = subprocess.run(
-            [str(Path(python_exe).resolve()), str(Path(hook_script).resolve())],
+            cmd,
             cwd=str(install_dir),
             env=env,
             capture_output=True,
@@ -363,9 +381,9 @@ class SproutInstallerEngine:
             timeout=180,
         )
         if res.returncode != 0:
-            raise RuntimeError(
-                f"Lifecycle hook '{hook_name}' failed ({res.returncode}): {res.stderr or res.stdout}"
-            )
+            msg = f"Lifecycle hook '{hook_name}' failed ({res.returncode}): {res.stderr or res.stdout}"
+            _LOG.error("%s (script=%s, install_dir=%s)", msg, hook_script, install_dir)
+            raise RuntimeError(msg)
 
     def _ensure_mvenv(
         self,

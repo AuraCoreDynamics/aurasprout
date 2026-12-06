@@ -139,7 +139,8 @@
 
     if (summaryEl) {
       if (status === "failed") {
-        summaryEl.textContent = data.error || data.message || "Installation failed";
+        var logNote = data.logFile ? (" (Log: " + data.logFile + ")") : "";
+        summaryEl.textContent = (data.error || data.message || "Installation failed") + logNote;
       } else if (totalCount > 0) {
         summaryEl.textContent = completedCount + " of " + totalCount + " steps completed";
       } else {

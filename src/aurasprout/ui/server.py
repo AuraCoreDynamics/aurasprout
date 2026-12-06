@@ -32,6 +32,7 @@ from aurasprout.contracts.paths import SproutPaths, split_command_tokens, valida
 from aurasprout.coordination.leases import VolunteerLeaseManager
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.registry import InstalledAppsRegistry
+from aurasprout.logging_setup import configure_logging
 from aurasprout.supervisor.runner import SproutSupervisor
 
 import re
@@ -63,6 +64,7 @@ class ManagementServerState:
         bootstrap_token: Optional[str] = None,
     ) -> None:
         self.paths = paths or SproutPaths()
+        configure_logging(self.paths)
         self.mvenv_manager = mvenv_manager or MvenvManager()
         self.catalog_manager = catalog_manager or SproutCatalogManager(paths=self.paths)
         self.sources_registry = sources_registry or CatalogSourcesRegistry(paths=self.paths)
@@ -228,6 +230,7 @@ class ManagementServerState:
     def start_install_job(self, body: Dict[str, Any]) -> Dict[str, Any]:
         job_id = secrets.token_hex(6)
         label_target = str(body.get("appId") or body.get("packagePath") or "application")
+        _LOG.info("Starting install job %s for %s", job_id, label_target)
         job: Dict[str, Any] = {
             "jobId": job_id,
             "status": "running",
@@ -235,6 +238,7 @@ class ManagementServerState:
             "message": f"Installing {label_target}...",
             "currentStep": "Initializing",
             "steps": [],
+            "logFile": str(self.paths.app_log_file),
             "startedAt": time.time(),
             "finishedAt": None,
             "result": None,
@@ -266,7 +270,9 @@ class ManagementServerState:
                     cur["currentStep"] = "Completed"
                     cur["message"] = f"Installed {cur['appId']} v{summary.get('version', '')}"
                     cur["finishedAt"] = now
+                _LOG.info("Install job %s succeeded for %s", job_id, summary.get("appId") or label_target)
             except Exception as exc:
+                _LOG.exception("Install job %s failed for %s", job_id, label_target)
                 now = time.time()
                 with self._install_jobs_lock:
                     cur = self._install_jobs[job_id]
@@ -577,7 +583,12 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         if method == "GET" and path in ("/api/health", "/api/v1/health"):
             self._send_json(
                 200,
-                {"status": "Healthy", "version": __version__, "nodeId": self.ui_state.node_id},
+                {
+                    "status": "Healthy",
+                    "version": __version__,
+                    "nodeId": self.ui_state.node_id,
+                    "logFile": str(self.ui_state.paths.app_log_file),
+                },
             )
             return
 
@@ -1395,7 +1406,12 @@ def dispatch_api_json(
     norm_method = (method or "GET").upper()
 
     if norm_method == "GET" and path in ("/api/health", "/api/v1/health"):
-        return 200, {"status": "Healthy", "version": __version__, "nodeId": ui_state.node_id}
+        return 200, {
+            "status": "Healthy",
+            "version": __version__,
+            "nodeId": ui_state.node_id,
+            "logFile": str(ui_state.paths.app_log_file),
+        }
 
     adapter = _InProcessRequestAdapter(ui_state=ui_state, body=body)
     try:

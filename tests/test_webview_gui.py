@@ -286,3 +286,54 @@ def test_async_install_job_step_progress_tracking(tmp_path: Path, monkeypatch) -
     statuses = {s["id"]: s["status"] for s in failed_job["steps"]}
     assert statuses == {"resolve": "completed", "fetch": "failed", "install": "pending"}
     assert "git clone failed" in failed_job["steps"][1]["detail"]
+
+
+def test_app_error_logging_to_disk_and_health_endpoint(tmp_path: Path, monkeypatch) -> None:
+    import logging
+    import time
+    from aurasprout.contracts.paths import SproutPaths
+    from aurasprout.logging_setup import configure_logging
+    from aurasprout.ui.server import ManagementServerState, dispatch_api_json
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    log_path_1 = configure_logging(paths)
+    log_path_2 = configure_logging(paths)
+    assert log_path_1 == paths.app_log_file.resolve()
+    assert log_path_2 == log_path_1
+
+    matching_handlers = [
+        h for h in logging.getLogger().handlers if getattr(h, "_aurasprout_log_path", None)
+    ]
+    assert len(matching_handlers) == 1
+
+    state = ManagementServerState(paths=paths)
+    st_code, health = dispatch_api_json(state, "GET", "/api/v1/health")
+    assert st_code == 200
+    assert health["logFile"] == str(paths.app_log_file)
+
+    monkeypatch.setattr(
+        state,
+        "_perform_install",
+        lambda body, progress_cb=None: (_ for _ in ()).throw(RuntimeError("disk-logged install boom")),
+    )
+    st_err, err_job = dispatch_api_json(
+        state,
+        "POST",
+        "/api/v1/apps/install",
+        body={"appId": "broken-app", "async": True},
+    )
+    assert st_err == 202
+    assert err_job["logFile"] == str(paths.app_log_file)
+
+    for _ in range(50):
+        _, payload = dispatch_api_json(state, "GET", f"/api/v1/apps/install-jobs/{err_job['jobId']}")
+        if payload["status"] == "failed":
+            break
+        time.sleep(0.02)
+
+    for h in logging.getLogger().handlers:
+        h.flush()
+    log_text = paths.app_log_file.read_text(encoding="utf-8")
+    assert "Install job" in log_text
+    assert "disk-logged install boom" in log_text
+    assert "Traceback" in log_text

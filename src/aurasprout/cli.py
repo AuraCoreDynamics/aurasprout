@@ -16,6 +16,7 @@ from aurasprout.cli_catalog import (
 )
 from aurasprout.cli_volunteer import handle_volunteer_command, register_volunteer_commands
 from aurasprout.contracts.paths import SproutPaths
+from aurasprout.logging_setup import configure_logging
 from aurasprout.demo.sandbox.cli import handle_demo_command, register_demo_commands
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.self_install import (
@@ -207,6 +208,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     paths = SproutPaths(cell_root=args.cell_root, user_root=args.user_root)
+    configure_logging(paths)
 
     res = handle_catalog_and_install_command(args, paths)
     if res is not None:
