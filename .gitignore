@@ -15,4 +15,5 @@ dist/
 .env
 .python*/
 .bootstrapped_python/
+pip/
 
