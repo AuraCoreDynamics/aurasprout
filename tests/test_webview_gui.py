@@ -115,3 +115,70 @@ def test_cli_desktop_and_tk_routing(tmp_path: Path, monkeypatch) -> None:
     assert calls[1][0] == "pywebview" and calls[1][1]["force_browser"] is True
     assert calls[2][0] == "tk"
     assert calls[3][0] == "tk"
+
+
+def test_async_install_job_api_lifecycle(tmp_path: Path, monkeypatch) -> None:
+    import time
+    from aurasprout.contracts.paths import SproutPaths
+    from aurasprout.ui.server import ManagementServerState, dispatch_api_json
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    state = ManagementServerState(paths=paths)
+
+    monkeypatch.setattr(
+        state,
+        "_perform_install",
+        lambda body: {"appId": str(body.get("appId") or "demo"), "version": "1.2.3"},
+    )
+
+    status, job = dispatch_api_json(
+        state,
+        "POST",
+        "/api/v1/apps/install",
+        body={"appId": "auracode", "async": True},
+    )
+    assert status == 202
+    job_id = job["jobId"]
+
+    final_job = None
+    for _ in range(50):
+        st_code, payload = dispatch_api_json(
+            state, "GET", f"/api/v1/apps/install-jobs/{job_id}"
+        )
+        assert st_code == 200
+        if payload["status"] in ("succeeded", "failed"):
+            final_job = payload
+            break
+        time.sleep(0.02)
+
+    assert final_job is not None
+    assert final_job["status"] == "succeeded"
+    assert final_job["result"]["appId"] == "auracode"
+    assert final_job["result"]["version"] == "1.2.3"
+
+    # Failure path records error cleanly
+    monkeypatch.setattr(
+        state,
+        "_perform_install",
+        lambda body: (_ for _ in ()).throw(RuntimeError("boom install")),
+    )
+    status_err, job_err = dispatch_api_json(
+        state,
+        "POST",
+        "/api/v1/apps/install",
+        body={"appId": "bad-app", "async": True},
+    )
+    assert status_err == 202
+    err_id = job_err["jobId"]
+    failed_job = None
+    for _ in range(50):
+        st_code, payload = dispatch_api_json(
+            state, "GET", f"/api/v1/apps/install-jobs/{err_id}"
+        )
+        assert st_code == 200
+        if payload["status"] == "failed":
+            failed_job = payload
+            break
+        time.sleep(0.02)
+    assert failed_job is not None
+    assert "boom install" in failed_job["error"]

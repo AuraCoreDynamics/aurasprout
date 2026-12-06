@@ -75,11 +75,62 @@
     }, isError ? 6000 : 3500);
   }
 
-  async function runAction(fn) {
+  function setBusy(active, label) {
+    var banner = document.getElementById("busy-banner");
+    var textEl = document.getElementById("busy-banner-text");
+    if (textEl && label) textEl.textContent = label;
+    if (banner) banner.classList.toggle("active", Boolean(active));
+  }
+
+  async function runAction(fn, opts) {
+    var btn = opts && opts.button ? opts.button : null;
+    var label = opts && opts.label ? opts.label : "";
+    var prevDisabled = btn ? btn.disabled : false;
+    var prevText = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      if (opts && opts.buttonText) btn.textContent = opts.buttonText;
+    }
+    if (label) setBusy(true, label);
     try {
       await fn();
     } catch (err) {
       showToast(err && err.message ? err.message : String(err), true);
+    } finally {
+      if (label) setBusy(false, "");
+      if (btn) {
+        btn.disabled = prevDisabled;
+        if (opts && opts.buttonText) btn.textContent = prevText;
+      }
+    }
+  }
+
+  async function installAppAsync(payload, label) {
+    var started = Date.now();
+    var reqBody = Object.assign({}, payload || {}, { async: true });
+    var job = await apiFetch("/api/v1/apps/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(reqBody)
+    });
+    if (job && job.appId && !job.jobId) {
+      return job;
+    }
+    var jobId = job && job.jobId ? job.jobId : "";
+    if (!jobId) {
+      throw new Error("Install job failed to start");
+    }
+    while (true) {
+      var elapsed = Math.max(0, Math.round((Date.now() - started) / 1000));
+      setBusy(true, (label || "Installing...") + " (" + elapsed + "s)");
+      await new Promise(function (resolve) { window.setTimeout(resolve, 600); });
+      var cur = await apiFetch("/api/v1/apps/install-jobs/" + encodeURIComponent(jobId));
+      if (cur.status === "succeeded") {
+        return cur.result || {};
+      }
+      if (cur.status === "failed") {
+        throw new Error(cur.error || cur.message || "Installation failed");
+      }
     }
   }
 
@@ -729,19 +780,16 @@
       var updateBtn = document.getElementById("btn-app-update");
       if (updateBtn && catEntry) {
         updateBtn.addEventListener("click", function () {
+          var lbl = "Updating " + d.appId + "...";
           runAction(async function () {
-            var rec = await apiFetch("/api/v1/apps/install", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                appId: d.appId,
-                version: catEntry.latestVersion,
-                source: catEntry.source
-              })
-            });
+            var rec = await installAppAsync({
+              appId: d.appId,
+              version: catEntry.latestVersion,
+              source: catEntry.source
+            }, lbl);
             showToast("Updated " + rec.appId + " to v" + rec.version, false);
             await refreshAll();
-          });
+          }, { label: lbl, button: updateBtn, buttonText: "Updating..." });
         });
       }
       var rollbackBtn = document.getElementById("btn-app-rollback");
@@ -1013,43 +1061,37 @@
     var latestBtn = document.getElementById("btn-cat-install-latest");
     if (latestBtn) {
       latestBtn.addEventListener("click", function () {
+        var lbl = "Installing " + app.appId + "...";
         runAction(async function () {
-          var rec = await apiFetch("/api/v1/apps/install", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              appId: app.appId,
-              source: app.source,
-              editable: Boolean(edChk && edChk.checked)
-            })
-          });
+          var rec = await installAppAsync({
+            appId: app.appId,
+            source: app.source,
+            editable: Boolean(edChk && edChk.checked)
+          }, lbl);
           selectedAppId = rec.appId;
           showToast("Installed " + rec.appId + " v" + rec.version, false);
           await refreshAll();
-        });
+        }, { label: lbl, button: latestBtn, buttonText: "Installing..." });
       });
     }
     var folderBtn = document.getElementById("btn-cat-install-folder");
     if (folderBtn) {
       folderBtn.addEventListener("click", function () {
+        var lbl = "Installing " + app.appId + "...";
         runAction(async function () {
           if (!hasPywebview()) return;
           var dest = await window.pywebview.api.pick_directory("Select target install folder");
           if (!dest) return;
-          var rec = await apiFetch("/api/v1/apps/install", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              appId: app.appId,
-              source: app.source,
-              destDir: dest,
-              editable: Boolean(edChk && edChk.checked)
-            })
-          });
+          var rec = await installAppAsync({
+            appId: app.appId,
+            source: app.source,
+            destDir: dest,
+            editable: Boolean(edChk && edChk.checked)
+          }, lbl);
           selectedAppId = rec.appId;
           showToast("Installed " + rec.appId + " v" + rec.version + " into " + dest, false);
           await refreshAll();
-        });
+        }, { label: lbl, button: folderBtn, buttonText: "Installing..." });
       });
     }
     var removeBtn = document.getElementById("btn-cat-remove-app");
@@ -1067,22 +1109,20 @@
     }
     box.querySelectorAll("[data-cat-install-ver]").forEach(function (btn) {
       btn.addEventListener("click", function () {
+        var ver = btn.dataset.catInstallVer;
+        var lbl = "Installing " + app.appId + " v" + ver + "...";
         runAction(async function () {
-          var rec = await apiFetch("/api/v1/apps/install", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              appId: app.appId,
-              version: btn.dataset.catInstallVer,
-              channel: btn.dataset.catInstallCh,
-              source: app.source,
-              editable: Boolean(edChk && edChk.checked)
-            })
-          });
+          var rec = await installAppAsync({
+            appId: app.appId,
+            version: ver,
+            channel: btn.dataset.catInstallCh,
+            source: app.source,
+            editable: Boolean(edChk && edChk.checked)
+          }, lbl);
           selectedAppId = rec.appId;
           showToast("Installed " + rec.appId + " v" + rec.version, false);
           await refreshAll();
-        });
+        }, { label: lbl, button: btn, buttonText: "Installing..." });
       });
     });
   }
@@ -1345,21 +1385,18 @@
     var installLocalBtn = document.getElementById("btn-install-local");
     if (installLocalBtn) {
       installLocalBtn.addEventListener("click", function () {
+        var inp = document.getElementById("install-pkg-path");
+        var pkgPath = inp ? inp.value.trim() : "";
+        if (!pkgPath) return;
+        var lbl = "Installing package...";
         runAction(async function () {
-          var inp = document.getElementById("install-pkg-path");
-          var pkgPath = inp ? inp.value.trim() : "";
-          if (!pkgPath) return;
-          var rec = await apiFetch("/api/v1/apps/install", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ packagePath: pkgPath })
-          });
+          var rec = await installAppAsync({ packagePath: pkgPath }, lbl);
           if (inp) inp.value = "";
           if (installCard) installCard.style.display = "none";
           selectedAppId = rec.appId;
           showToast("Installed " + rec.appId + " v" + rec.version, false);
           await refreshAll();
-        });
+        }, { label: lbl, button: installLocalBtn, buttonText: "Installing..." });
       });
     }
 

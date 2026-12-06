@@ -248,16 +248,19 @@ class SproutInstallerEngine:
             )
             + "sys.exit(0 if ok else 1)"
         )
-        res = subprocess.run(
-            [str(Path(python_exe).resolve()), "-c", probe],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            shell=False,
-            timeout=20,
-            creationflags=windowless_creationflags(),
-        )
-        return res.returncode == 0
+        try:
+            res = subprocess.run(
+                [str(Path(python_exe).resolve()), "-c", probe],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                shell=False,
+                timeout=60,
+                creationflags=windowless_creationflags(),
+            )
+            return res.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            return False
 
     @staticmethod
     def _run_pip(

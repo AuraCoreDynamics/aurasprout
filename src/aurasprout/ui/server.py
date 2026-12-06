@@ -11,6 +11,7 @@ import os
 import secrets
 import tempfile
 import threading
+import time
 import urllib.parse
 from email.parser import BytesParser
 from email.policy import default as email_policy
@@ -80,6 +81,119 @@ class ManagementServerState:
         self.bootstrap_token = bootstrap_token or secrets.token_urlsafe(32)
         self._lock = threading.Lock()
         self._sessions: Dict[str, str] = {}
+        self._install_jobs_lock = threading.Lock()
+        self._install_jobs: Dict[str, Dict[str, Any]] = {}
+
+    def _perform_install(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        pkg_path = body.get("packagePath")
+        app_id = body.get("appId")
+        version = body.get("version")
+        channel = str(body.get("channel") or "stable")
+        source_hint = body.get("source")
+        editable = bool(body.get("editable", False))
+        dest_dir = Path(body["destDir"]) if body.get("destDir") else None
+
+        if pkg_path:
+            src = Path(str(pkg_path)).resolve()
+            if src.is_dir():
+                rec = self.installer.install_from_directory(
+                    src, dest_dir=dest_dir, channel=channel, editable=editable
+                )
+            else:
+                rec = self.installer.install_from_package(src, dest_dir=dest_dir, channel=channel)
+        elif app_id:
+            installed_rec = None
+            if source_hint and str(source_hint) != "local":
+                installed_rec = self.installer.install_from_catalog(
+                    source=str(source_hint),
+                    app_id=str(app_id),
+                    version=version,
+                    channel=channel,
+                    dest_dir=dest_dir,
+                    editable=editable,
+                )
+            else:
+                local_app = self.catalog_manager.reload() and self.catalog_manager.get_app(
+                    str(app_id)
+                )
+                local_ver = (
+                    local_app.get_version(version, channel=channel)
+                    if local_app is not None
+                    else None
+                )
+                if local_app is not None and local_ver is not None:
+                    installed_rec = self.installer.install_from_catalog(
+                        source=str(self.catalog_manager.catalog_dir),
+                        app_id=str(app_id),
+                        version=version,
+                        channel=channel,
+                        dest_dir=dest_dir,
+                        editable=editable,
+                    )
+                elif str(source_hint or "") != "local":
+                    for src_item in self.sources_registry.list_sources():
+                        try:
+                            installed_rec = self.installer.install_from_catalog(
+                                source=src_item["url"],
+                                app_id=str(app_id),
+                                version=version,
+                                channel=channel,
+                                dest_dir=dest_dir,
+                                editable=editable,
+                            )
+                            break
+                        except KeyError:
+                            continue
+            if installed_rec is None:
+                raise KeyError(
+                    f"Application {app_id!r} not found in local or attached catalogs"
+                )
+            rec = installed_rec
+        else:
+            raise ValueError("Provide either 'packagePath' or 'appId' to install")
+        return rec.to_summary_dict()
+
+    def start_install_job(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        job_id = secrets.token_hex(6)
+        label_target = str(body.get("appId") or body.get("packagePath") or "application")
+        job: Dict[str, Any] = {
+            "jobId": job_id,
+            "status": "running",
+            "appId": str(body.get("appId") or ""),
+            "message": f"Installing {label_target}...",
+            "startedAt": time.time(),
+            "finishedAt": None,
+            "result": None,
+            "error": None,
+        }
+        with self._install_jobs_lock:
+            self._install_jobs[job_id] = job
+
+        def _worker() -> None:
+            try:
+                summary = self._perform_install(body)
+                with self._install_jobs_lock:
+                    cur = self._install_jobs[job_id]
+                    cur["status"] = "succeeded"
+                    cur["result"] = summary
+                    cur["appId"] = str(summary.get("appId") or cur["appId"])
+                    cur["message"] = f"Installed {cur['appId']} v{summary.get('version', '')}"
+                    cur["finishedAt"] = time.time()
+            except Exception as exc:
+                with self._install_jobs_lock:
+                    cur = self._install_jobs[job_id]
+                    cur["status"] = "failed"
+                    cur["error"] = str(exc)
+                    cur["message"] = f"Install failed: {exc}"
+                    cur["finishedAt"] = time.time()
+
+        threading.Thread(target=_worker, daemon=True, name=f"install-job-{job_id}").start()
+        return dict(job)
+
+    def get_install_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._install_jobs_lock:
+            job = self._install_jobs.get(job_id)
+            return dict(job) if job is not None else None
 
     def issue_session(self, candidate_token: str) -> Optional[tuple[str, str]]:
         if not candidate_token or not hmac.compare_digest(candidate_token, self.bootstrap_token):
@@ -434,73 +548,21 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
 
         if method == "POST" and path == "/api/v1/apps/install":
             body = self._read_json()
-            pkg_path = body.get("packagePath")
-            app_id = body.get("appId")
-            version = body.get("version")
-            channel = str(body.get("channel") or "stable")
-            source_hint = body.get("source")
-            editable = bool(body.get("editable", False))
-            dest_dir = Path(body["destDir"]) if body.get("destDir") else None
+            is_async = bool(body.get("async")) or (query.get("async") == ["1"])
+            if is_async:
+                job = st.start_install_job(body)
+                self._send_json(202, job)
+                return
+            summary = st._perform_install(body)
+            self._send_json(200, summary)
+            return
 
-            if pkg_path:
-                src = Path(str(pkg_path)).resolve()
-                if src.is_dir():
-                    rec = st.installer.install_from_directory(
-                        src, dest_dir=dest_dir, channel=channel, editable=editable
-                    )
-                else:
-                    rec = st.installer.install_from_package(src, dest_dir=dest_dir, channel=channel)
-            elif app_id:
-                installed_rec = None
-                if source_hint and str(source_hint) != "local":
-                    installed_rec = st.installer.install_from_catalog(
-                        source=str(source_hint),
-                        app_id=str(app_id),
-                        version=version,
-                        channel=channel,
-                        dest_dir=dest_dir,
-                        editable=editable,
-                    )
-                else:
-                    local_app = st.catalog_manager.reload() and st.catalog_manager.get_app(
-                        str(app_id)
-                    )
-                    local_ver = (
-                        local_app.get_version(version, channel=channel)
-                        if local_app is not None
-                        else None
-                    )
-                    if local_app is not None and local_ver is not None:
-                        installed_rec = st.installer.install_from_catalog(
-                            source=str(st.catalog_manager.catalog_dir),
-                            app_id=str(app_id),
-                            version=version,
-                            channel=channel,
-                            dest_dir=dest_dir,
-                            editable=editable,
-                        )
-                    elif str(source_hint or "") != "local":
-                        for src_item in st.sources_registry.list_sources():
-                            try:
-                                installed_rec = st.installer.install_from_catalog(
-                                    source=src_item["url"],
-                                    app_id=str(app_id),
-                                    version=version,
-                                    channel=channel,
-                                    dest_dir=dest_dir,
-                                    editable=editable,
-                                )
-                                break
-                            except KeyError:
-                                continue
-                if installed_rec is None:
-                    raise KeyError(
-                        f"Application {app_id!r} not found in local or attached catalogs"
-                    )
-                rec = installed_rec
-            else:
-                raise ValueError("Provide either 'packagePath' or 'appId' to install")
-            self._send_json(200, rec.to_summary_dict())
+        if method == "GET" and path.startswith("/api/v1/apps/install-jobs/"):
+            job_id = path[len("/api/v1/apps/install-jobs/") :].strip("/")
+            job = st.get_install_job(job_id)
+            if job is None:
+                raise KeyError(f"Install job {job_id!r} not found")
+            self._send_json(200, job)
             return
 
         if path.startswith("/api/v1/apps/"):

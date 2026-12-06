@@ -388,22 +388,25 @@ def install_standalone(
 
     if wheelhouse_dir is not None:
         wh = Path(wheelhouse_dir).resolve()
-        has_backend = (
-            subprocess.run(
-                [
-                    str(venv_py),
-                    "-c",
-                    "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('setuptools') is not None and (importlib.util.find_spec('wheel') is not None or importlib.util.find_spec('setuptools.command.bdist_wheel') is not None) else 1)",
-                ],
-                env=venv_env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                shell=False,
-                timeout=15,
-                creationflags=windowless_creationflags(),
-            ).returncode
-            == 0
-        )
+        try:
+            has_backend = (
+                subprocess.run(
+                    [
+                        str(venv_py),
+                        "-c",
+                        "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('setuptools') is not None and (importlib.util.find_spec('wheel') is not None or importlib.util.find_spec('setuptools.command.bdist_wheel') is not None) else 1)",
+                    ],
+                    env=venv_env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    shell=False,
+                    timeout=60,
+                    creationflags=windowless_creationflags(),
+                ).returncode
+                == 0
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            has_backend = False
         if not has_backend and resolved_src and resolved_src.exists():
             backend_pkgs = []
             if any(wh.glob("setuptools*")):

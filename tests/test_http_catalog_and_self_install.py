@@ -806,3 +806,21 @@ def test_native_installer_zip_clean_unpacked_install_e2e(tmp_path: Path) -> None
             timeout=30,
         )
         assert chk.returncode == 0, f"{mod} --help failed:\n{chk.stderr}"
+
+
+def test_can_skip_build_isolation_returns_false_on_timeout(tmp_path: Path, monkeypatch) -> None:
+    """Build-isolation probe must fall back cleanly instead of crashing on TimeoutExpired."""
+    from aurasprout.installer.engine import SproutInstallerEngine
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools", "wheel"]\n',
+        encoding="utf-8",
+    )
+
+    def _raise_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=60)
+
+    monkeypatch.setattr(subprocess, "run", _raise_timeout)
+    assert SproutInstallerEngine._can_skip_build_isolation(Path(sys.executable), proj) is False
