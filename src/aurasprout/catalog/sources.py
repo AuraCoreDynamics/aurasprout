@@ -14,6 +14,9 @@ from aurasprout.contracts.paths import SproutPaths
 _SCP_GIT_RE = re.compile(r"^[a-zA-Z0-9._-]+@[^:/\\]+:.+")
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
 
+DEFAULT_PUBLIC_CATALOG_URL = "https://auracoredynamics.com/aurasprout/catalog"
+DEFAULT_PUBLIC_CATALOG_LABEL = "AuraCore Public Catalog"
+
 
 class CatalogSourcesRegistry:
     """Manages client-attached HTTP/REST, Git, and local/shared-FS application catalogs."""
@@ -29,21 +32,42 @@ class CatalogSourcesRegistry:
             Path(config_path).resolve() if config_path else resolved_paths.sources_file
         )
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        self._default_source = (
-            default_source_url
-            or os.environ.get("AURASPROUT_DEFAULT_CATALOG")
-            or str(resolved_paths.catalog_dir)
-        )
+        explicit_default = default_source_url or os.environ.get("AURASPROUT_DEFAULT_CATALOG")
+        self._default_source = explicit_default or DEFAULT_PUBLIC_CATALOG_URL
         if not self.config_path.exists():
-            self._save_sources(
-                [
-                    {
-                        "url": self._normalize_source(self._default_source),
-                        "label": "Local User Catalog",
-                        "isDefault": True,
-                    }
-                ]
-            )
+            if explicit_default:
+                norm = self._normalize_source(explicit_default)
+                self._save_sources(
+                    [
+                        {
+                            "url": norm,
+                            "label": "Default Catalog"
+                            if norm != str(resolved_paths.catalog_dir)
+                            else "Local User Catalog",
+                            "isDefault": True,
+                            "kind": self._infer_kind(norm),
+                        }
+                    ]
+                )
+            else:
+                local_norm = self._normalize_source(str(resolved_paths.catalog_dir))
+                public_norm = self._normalize_source(DEFAULT_PUBLIC_CATALOG_URL)
+                self._save_sources(
+                    [
+                        {
+                            "url": public_norm,
+                            "label": DEFAULT_PUBLIC_CATALOG_LABEL,
+                            "isDefault": True,
+                            "kind": "http",
+                        },
+                        {
+                            "url": local_norm,
+                            "label": "Local User Catalog",
+                            "isDefault": False,
+                            "kind": "local",
+                        },
+                    ]
+                )
 
     @staticmethod
     def _normalize_source(source: str) -> str:

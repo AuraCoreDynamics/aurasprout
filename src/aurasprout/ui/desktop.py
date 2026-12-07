@@ -102,6 +102,21 @@ class CatalogManagerPanel(_FrameBase):
         self._build_ui()
         self.bind("<Destroy>", self._on_destroy, add="+")
         self.refresh_sources()
+        self._schedule_auto_sync()
+
+    AUTO_SYNC_INTERVAL_MS = 600_000
+
+    def _schedule_auto_sync(self) -> None:
+        self._safe_after(self.AUTO_SYNC_INTERVAL_MS, self._auto_sync_tick)
+
+    def _auto_sync_tick(self) -> None:
+        if self._destroyed:
+            return
+        try:
+            self.refresh_catalog()
+        except Exception as exc:
+            _LOG.debug("CatalogManagerPanel auto-sync error: %s", exc)
+        self._schedule_auto_sync()
 
     def _on_destroy(self, event: Any) -> None:
         if getattr(event, "widget", None) is self:
@@ -1023,6 +1038,15 @@ class SproutDesktopHub:
         self.root.title("AuraSprout - User-Space Cell & Application Hub")
         self.root.geometry("1180x800")
         self.root.minsize(920, 620)
+        try:
+            if os.name == "nt":
+                import ctypes
+
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                    "AuraCoreDynamics.AuraSprout"
+                )
+        except Exception:
+            pass
         try:
             ico_path = Path(__file__).resolve().parent / "static" / "aurasprout.ico"
             if ico_path.exists():

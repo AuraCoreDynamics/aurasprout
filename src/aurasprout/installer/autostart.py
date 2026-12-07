@@ -364,8 +364,9 @@ def create_user_desktop_shortcut(
     launcher_path: Path,
     desktop_dir: Optional[Path] = None,
     pythonw_path: Optional[Path] = None,
+    icon_path: Optional[Path] = None,
 ) -> Optional[Path]:
-    """Create a user-space desktop shortcut without COM/`_winapi`/`ctypes`."""
+    """Create a user-space desktop shortcut (with .lnk icon on Windows when icon_path is given)."""
     safe_id = validate_identifier(app_id, "appId")
     desktop = resolve_user_desktop_dir(desktop_dir)
     if not desktop.exists():
@@ -373,9 +374,41 @@ def create_user_desktop_shortcut(
 
     sys_name = platform.system().lower()
     if sys_name == "windows":
-        cmd_shortcut = desktop / f"{safe_id}.cmd"
         resolved_launcher = Path(launcher_path).resolve()
-        if resolved_launcher.suffix.lower() == ".pyw" and pythonw_path is not None:
+        is_pyw = resolved_launcher.suffix.lower() == ".pyw" and pythonw_path is not None
+        if icon_path is not None and Path(icon_path).is_file():
+            lnk_name = (display_name or safe_id).strip() or safe_id
+            lnk_path = desktop / f"{lnk_name}.lnk"
+            target_exe = str(Path(pythonw_path).resolve()) if is_pyw else str(resolved_launcher)
+            args_str = f'"{resolved_launcher}"' if is_pyw else ""
+            ps_escape = lambda s: str(s).replace("'", "''")
+            ps_script = (
+                "$ws = New-Object -ComObject WScript.Shell; "
+                f"$sc = $ws.CreateShortcut('{ps_escape(lnk_path)}'); "
+                f"$sc.TargetPath = '{ps_escape(target_exe)}'; "
+                f"$sc.Arguments = '{ps_escape(args_str)}'; "
+                f"$sc.WorkingDirectory = '{ps_escape(resolved_launcher.parent)}'; "
+                f"$sc.IconLocation = '{ps_escape(Path(icon_path).resolve())},0'; "
+                f"$sc.Description = '{ps_escape(display_name or safe_id)}'; "
+                "$sc.Save()"
+            )
+            try:
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    shell=False,
+                    timeout=15,
+                    creationflags=windowless_creationflags(),
+                )
+                if res.returncode == 0 and lnk_path.is_file():
+                    return lnk_path
+            except Exception:
+                pass
+
+        cmd_shortcut = desktop / f"{safe_id}.cmd"
+        if is_pyw and pythonw_path is not None:
             cmd_shortcut.write_text(
                 f'@echo off\r\nstart "" /B "{Path(pythonw_path).resolve()}" "{resolved_launcher}" %*\r\n',
                 encoding="utf-8",

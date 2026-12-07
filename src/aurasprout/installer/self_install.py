@@ -566,6 +566,43 @@ def install_standalone(
             encoding="utf-8",
         )
         launchers["ps1"] = str(ps1_path)
+
+        uninstall_bat_content = (
+            "@echo off\r\n"
+            "setlocal\r\n"
+            f'set "AURASPROUT_HOME={resolved_user_root}"\r\n'
+            f'set "AURASPROUT_CELL_ROOT={resolved_cell_root}"\r\n'
+            f'set "AURASPROUT_STANDALONE_DIR={target_dir}"\r\n'
+            'if /I "%~1"=="--yes" goto :RunUninstall\r\n'
+            'if /I "%~1"=="-y" goto :RunUninstall\r\n'
+            'echo This will uninstall AuraSprout and clean up its user-space installation.\r\n'
+            'set /p "CONFIRM=Continue? [y/N]: "\r\n'
+            'if /I not "%CONFIRM%"=="y" if /I not "%CONFIRM%"=="yes" (\r\n'
+            "    echo Cancelled.\r\n"
+            "    exit /b 0\r\n"
+            ")\r\n"
+            ":RunUninstall\r\n"
+            f'"{venv_py}" -m aurasprout self-uninstall --yes %*\r\n'
+        )
+        uninstall_ps1_content = (
+            "param([switch]$Yes, [switch]$KeepApps)\n"
+            "$ErrorActionPreference = 'Stop'\n"
+            f'$env:AURASPROUT_HOME = "{resolved_user_root}"\n'
+            f'$env:AURASPROUT_CELL_ROOT = "{resolved_cell_root}"\n'
+            f'$env:AURASPROUT_STANDALONE_DIR = "{target_dir}"\n'
+            "if (-not $Yes) {\n"
+            "    $resp = Read-Host 'Uninstall AuraSprout and clean up user-space state? [y/N]'\n"
+            "    if ($resp -notmatch '^(y|yes)$') { Write-Host 'Cancelled.'; exit 0 }\n"
+            "}\n"
+            "$uargs = @('-m', 'aurasprout', 'self-uninstall', '--yes')\n"
+            "if ($KeepApps) { $uargs += '--keep-apps' }\n"
+            f'& "{venv_py}" @uargs\n'
+        )
+        for udir in (target_dir, bin_dir):
+            (udir / "uninstall-aurasprout.bat").write_text(uninstall_bat_content, encoding="utf-8")
+            (udir / "uninstall-aurasprout.ps1").write_text(uninstall_ps1_content, encoding="utf-8")
+        launchers["uninstall_bat"] = str(target_dir / "uninstall-aurasprout.bat")
+        launchers["uninstall_ps1"] = str(target_dir / "uninstall-aurasprout.ps1")
     else:
         sh_path = bin_dir / "aurasprout"
         sh_path.write_text(
@@ -577,6 +614,19 @@ def install_standalone(
         )
         os.chmod(sh_path, 0o755)
         launchers["sh"] = str(sh_path)
+
+        uninstall_sh_content = (
+            "#!/bin/sh\n"
+            f'export AURASPROUT_HOME="{resolved_user_root}"\n'
+            f'export AURASPROUT_CELL_ROOT="{resolved_cell_root}"\n'
+            f'export AURASPROUT_STANDALONE_DIR="{target_dir}"\n'
+            f'exec "{venv_py}" -m aurasprout self-uninstall --yes "$@"\n'
+        )
+        for udir in (target_dir, bin_dir):
+            ush = udir / "uninstall-aurasprout.sh"
+            ush.write_text(uninstall_sh_content, encoding="utf-8")
+            os.chmod(ush, 0o755)
+        launchers["uninstall_sh"] = str(target_dir / "uninstall-aurasprout.sh")
 
     primary_launcher = launchers.get("bat") or launchers.get("ps1") or launchers.get("sh")
     pythonw_exe = resolve_windowless_python(venv_py) if is_win else None
@@ -605,16 +655,6 @@ def install_standalone(
         )
         launchers["pyw"] = str(sprout_pyw)
 
-    shortcut_path: Optional[Path] = None
-    if create_shortcut and primary_launcher:
-        shortcut_path = create_user_desktop_shortcut(
-            app_id="aurasprout",
-            display_name="AuraSprout",
-            launcher_path=sprout_pyw if (pythonw_exe and sprout_pyw) else Path(primary_launcher),
-            desktop_dir=desktop_dir,
-            pythonw_path=pythonw_exe,
-        )
-
     import sysconfig
 
     purelib_rel = Path(sysconfig.get_path("purelib"))
@@ -626,6 +666,17 @@ def install_standalone(
         (resolved_src / "assets" / "aurasprout.ico") if resolved_src else None,
     ]
     sprout_icon = _stage_icon_asset(sprout_ico_candidates, assets_dir / "aurasprout.ico")
+
+    shortcut_path: Optional[Path] = None
+    if create_shortcut and primary_launcher:
+        shortcut_path = create_user_desktop_shortcut(
+            app_id="aurasprout",
+            display_name="AuraSprout",
+            launcher_path=sprout_pyw if (pythonw_exe and sprout_pyw) else Path(primary_launcher),
+            desktop_dir=desktop_dir,
+            pythonw_path=pythonw_exe,
+            icon_path=sprout_icon,
+        )
 
     try:
         import auraseed as _auraseed_pkg
@@ -676,6 +727,22 @@ def install_standalone(
         if sprout_sm.get("shortcut_path"):
             start_menu_shortcuts.append(str(sprout_sm["shortcut_path"]))
 
+        if is_win and launchers.get("uninstall_bat"):
+            uninstall_sm = register_start_menu_launcher(
+                app_name="uninstall-aurasprout",
+                target_path=Path(launchers["uninstall_bat"]),
+                display_name="Uninstall AuraSprout",
+                arguments="",
+                working_dir=target_dir,
+                description="Uninstall AuraSprout Application Catalog & Desktop Hub",
+                icon_path=sprout_icon,
+                subfolder="AuraSprout",
+                start_menu_dir=start_menu_dir,
+                refresh_cache=False,
+            )
+            if uninstall_sm.get("shortcut_path"):
+                start_menu_shortcuts.append(str(uninstall_sm["shortcut_path"]))
+
         seed_target = pythonw_exe if (pythonw_exe and seed_pyw) else venv_py
         seed_args = f'"{seed_pyw}"' if (pythonw_exe and seed_pyw) else "-m auraseed gui"
         seed_sm = register_start_menu_launcher(
@@ -714,6 +781,8 @@ def install_standalone(
                 winreg.SetValueEx(uk, "DisplayVersion", 0, winreg.REG_SZ, _aurasprout_version)
                 winreg.SetValueEx(uk, "Publisher", 0, winreg.REG_SZ, "AuraCore Dynamics")
                 winreg.SetValueEx(uk, "InstallLocation", 0, winreg.REG_SZ, str(target_dir))
+                if sprout_icon is not None and Path(sprout_icon).is_file():
+                    winreg.SetValueEx(uk, "DisplayIcon", 0, winreg.REG_SZ, str(sprout_icon))
                 winreg.SetValueEx(
                     uk,
                     "UninstallString",
@@ -1295,7 +1364,11 @@ def uninstall_self(
         ]
     )
     for d_dir in desktop_candidates:
-        for cand in (d_dir / "aurasprout.cmd", d_dir / "aurasprout-aurasprout.desktop"):
+        for cand in (
+            d_dir / "AuraSprout.lnk",
+            d_dir / "aurasprout.cmd",
+            d_dir / "aurasprout-aurasprout.desktop",
+        ):
             try:
                 if cand.exists():
                     cand.unlink()
@@ -1315,7 +1388,7 @@ def uninstall_self(
         for sub in (sm_dir / "AuraSprout", sm_dir / "AuraSeed", sm_dir):
             if not sub.exists():
                 continue
-            for name in ("AuraSprout", "aurasprout"):
+            for name in ("AuraSprout", "aurasprout", "Uninstall AuraSprout", "uninstall-aurasprout"):
                 for ext in (".lnk", ".cmd", ".desktop", ".command"):
                     cand = sub / f"{name}{ext}"
                     if cand.exists():

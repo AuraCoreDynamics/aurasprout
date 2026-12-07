@@ -247,6 +247,25 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     )
     p_csync.add_argument("--json", action="store_true", help="Emit JSON output")
 
+    # catalog serve
+    p_cserve = cat_sub.add_parser(
+        "serve", help="Serve a web catalog via Python HTTP/WSGI with unique-check telemetry"
+    )
+    p_cserve.add_argument("--catalog-dir", required=True, help="Directory containing catalog.json")
+    p_cserve.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
+    p_cserve.add_argument("--port", type=int, default=8080, help="Bind port (default 8080)")
+    p_cserve.add_argument("--db", default=None, help="Path to SQLite telemetry database")
+    p_cserve.add_argument("--prefix", default="", help="Optional URL path prefix (e.g. /aurasprout/catalog)")
+    p_cserve.add_argument("--enable-stats-endpoint", action="store_true", help="Expose /_telemetry/stats")
+
+    # catalog stats
+    p_cstats = cat_sub.add_parser(
+        "stats", help="Display unique-check telemetry statistics from a catalog telemetry DB"
+    )
+    p_cstats.add_argument("--db", required=True, help="Path to SQLite telemetry database")
+    p_cstats.add_argument("--limit", type=int, default=50, help="Recent checks limit")
+    p_cstats.add_argument("--json", action="store_true", help="Emit JSON output")
+
 
 def handle_catalog_and_install_command(
     args: argparse.Namespace, paths: SproutPaths
@@ -581,6 +600,44 @@ def handle_catalog_and_install_command(
             else:
                 print(f"Deleted {args.app_id} from catalog: {deleted}")
             return 0 if deleted else 1
+
+        if args.catalog_cmd == "serve":
+            import time as _time
+            from aurasprout.catalog.web_server import CatalogWebServer
+
+            db_p = Path(args.db) if args.db else None
+            with CatalogWebServer(
+                catalog_dir=Path(args.catalog_dir),
+                host=args.host,
+                port=args.port,
+                db_path=db_p,
+                url_prefix=args.prefix,
+                enable_stats_endpoint=args.enable_stats_endpoint,
+            ) as srv:
+                print(
+                    f"[AuraSprout Catalog Server] Serving {srv.catalog_dir} on {srv.base_url} "
+                    f"(telemetry DB: {srv.db_path})",
+                    flush=True,
+                )
+                try:
+                    while True:
+                        _time.sleep(1.0)
+                except KeyboardInterrupt:
+                    pass
+            return 0
+
+        if args.catalog_cmd == "stats":
+            from aurasprout.catalog.web_server import CatalogTelemetryStore
+
+            store = CatalogTelemetryStore(Path(args.db))
+            stats = store.get_stats(limit=args.limit)
+            if getattr(args, "json", False):
+                print(json.dumps(stats, indent=2))
+            else:
+                print(f"Unique computers: {stats['uniqueClients']} | Total checks: {stats['totalChecks']}")
+                print(f"OS breakdown: {stats['byOs']}")
+                print(f"Python versions: {stats['byPythonVersion']}")
+            return 0
 
         if args.catalog_cmd == "sync":
             from aurasprout.catalog.remote_sync import SftpCatalogDeployer

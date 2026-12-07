@@ -4,16 +4,21 @@ delta upgrades, and HTTP/shared-FS distribution for AuraSprout.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import platform
 import shutil
 import tempfile
 import urllib.parse
+import uuid
 import zipfile
 import tarfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
+from aurasprout import __version__
 
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
 from aurasprout.catalog.git_catalog import (
@@ -48,6 +53,45 @@ from aurasprout.contracts.paths import (
 )
 
 _LOG = logging.getLogger(__name__)
+
+
+def get_or_create_anonymous_client_id(paths: Optional[SproutPaths] = None) -> str:
+    """Return a persistent, privacy-preserving anonymous client ID (no hostname/MAC/username)."""
+    resolved = paths or SproutPaths()
+    id_file = resolved.user_root / "client_id"
+    try:
+        if id_file.is_file():
+            existing = id_file.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+    except OSError:
+        pass
+    client_id = hashlib.sha256(uuid.uuid4().bytes).hexdigest()[:32]
+    try:
+        id_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = id_file.with_name(f"{id_file.name}.tmp")
+        tmp.write_text(client_id, encoding="utf-8")
+        os.replace(tmp, id_file)
+    except OSError:
+        pass
+    return client_id
+
+
+def build_catalog_client_headers(paths: Optional[SproutPaths] = None) -> Dict[str, str]:
+    """Build minimal non-invasive HTTP headers for catalog compatibility & unique-check tracking."""
+    sys_name = platform.system() or "Unknown"
+    sys_rel = platform.release() or ""
+    machine = platform.machine() or "unknown"
+    os_str = f"{sys_name} {sys_rel} ({machine})".strip()
+    py_ver = platform.python_version()
+    client_id = get_or_create_anonymous_client_id(paths)
+    return {
+        "User-Agent": f"AuraSprout/{__version__} ({sys_name} {sys_rel}; {machine}; Python/{py_ver})",
+        "X-AuraSprout-Client-Id": client_id,
+        "X-AuraSprout-OS": os_str,
+        "X-AuraSprout-Python": py_ver,
+        "X-AuraSprout-Version": __version__,
+    }
 
 
 class ReleaseIdCollisionError(ValueError):
@@ -692,7 +736,10 @@ class SproutCatalogManager:
             import httpx
 
             url = raw if raw.endswith(".json") else f"{raw.rstrip('/')}/catalog.json"
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(
+                timeout=self.timeout,
+                headers=build_catalog_client_headers(self.paths),
+            ) as client:
                 resp = client.get(url)
                 resp.raise_for_status()
                 manifest = CatalogManifest.from_dict(resp.json())
@@ -970,7 +1017,10 @@ class SproutCatalogManager:
                     (manifest.base_url or source).rstrip("/") + "/", bundle_loc
                 )
             )
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(
+                timeout=self.timeout,
+                headers=build_catalog_client_headers(self.paths),
+            ) as client:
                 with client.stream("GET", dl_url) as resp:
                     resp.raise_for_status()
                     with open(out_file, "wb") as handle:

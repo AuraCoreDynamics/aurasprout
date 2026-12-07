@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,7 @@ from auraseed.mvenv.models import MvenvCreateRequest
 
 from aurasprout import __version__
 
+from aurasprout.catalog.git_catalog import is_git_source
 from aurasprout.catalog.html_generator import generate_catalog_html
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
@@ -42,6 +44,7 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _LOOPBACK_HOST_RE = re.compile(
     r"^(?:\[::1\]|localhost|127\.0\.0\.1|::1)(?::\d{1,5})?$", re.IGNORECASE
 )
+DEFAULT_CATALOG_SYNC_INTERVAL_SEC = 600.0
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -62,6 +65,7 @@ class ManagementServerState:
         installer: Optional[SproutInstallerEngine] = None,
         supervisor: Optional[SproutSupervisor] = None,
         bootstrap_token: Optional[str] = None,
+        auto_sync_interval: Optional[float] = None,
     ) -> None:
         self.paths = paths or SproutPaths()
         configure_logging(self.paths)
@@ -82,10 +86,141 @@ class ManagementServerState:
         self.lease_manager: VolunteerLeaseManager = self.supervisor.ipc_server.state.lease_manager
         self.node_id = self.supervisor.ipc_server.state.node_id
         self.bootstrap_token = bootstrap_token or secrets.token_urlsafe(32)
+        if auto_sync_interval is not None:
+            self.auto_sync_interval = max(0.0, float(auto_sync_interval))
+        else:
+            env_interval = os.environ.get("AURASPROUT_CATALOG_SYNC_INTERVAL_SEC")
+            self.auto_sync_interval = (
+                max(0.0, float(env_interval))
+                if env_interval is not None and env_interval.strip() != ""
+                else DEFAULT_CATALOG_SYNC_INTERVAL_SEC
+            )
         self._lock = threading.Lock()
         self._sessions: Dict[str, str] = {}
         self._install_jobs_lock = threading.Lock()
         self._install_jobs: Dict[str, Dict[str, Any]] = {}
+        self._sync_lock = threading.Lock()
+        self._sync_stop_event = threading.Event()
+        self._sync_thread: Optional[threading.Thread] = None
+        self._sync_status: Dict[str, Any] = {
+            "intervalSec": self.auto_sync_interval,
+            "lastSyncAt": None,
+            "nextSyncAt": None,
+            "inProgress": False,
+            "syncCount": 0,
+            "sources": [],
+        }
+
+    def get_sync_status(self) -> Dict[str, Any]:
+        with self._sync_lock:
+            return dict(self._sync_status)
+
+    def sync_all_catalogs(
+        self,
+        *,
+        source: Optional[str] = None,
+        branch: Optional[str] = None,
+        refresh: bool = True,
+    ) -> Dict[str, Any]:
+        """Synchronize local and all attached catalog sources (HTTP, Git, and local)."""
+        with self._sync_lock:
+            self._sync_status["inProgress"] = True
+        try:
+            pulled_local: Optional[Dict[str, Any]] = None
+            if (source and is_git_source(source)) or (
+                not source and (self.catalog_manager.catalog_dir / ".git").is_dir()
+            ):
+                try:
+                    pulled_local = self.catalog_manager.pull_git(source=source, branch=branch)
+                except Exception as exc:
+                    _LOG.debug("Local git catalog pull skipped/failed: %s", exc)
+                    if source:
+                        raise
+
+            synced_sources: List[Dict[str, Any]] = []
+            for src_item in self.sources_registry.list_sources():
+                if source and src_item.get("url") != source:
+                    continue
+                try:
+                    man = self.catalog_manager.fetch_remote_manifest(
+                        src_item["url"],
+                        branch=branch or src_item.get("branch"),
+                        refresh=refresh,
+                    )
+                    synced_sources.append(
+                        {
+                            "url": src_item["url"],
+                            "kind": src_item.get("kind"),
+                            "appCount": len(man.apps),
+                            "apps": sorted(man.apps.keys()),
+                        }
+                    )
+                except Exception as exc:
+                    _LOG.debug("Catalog sync failed for %s: %s", src_item.get("url"), exc)
+                    synced_sources.append(
+                        {
+                            "url": src_item["url"],
+                            "kind": src_item.get("kind"),
+                            "error": str(exc),
+                        }
+                    )
+
+            now = datetime.now(timezone.utc)
+            next_at = (
+                (now + timedelta(seconds=self.auto_sync_interval)).isoformat()
+                if self.auto_sync_interval > 0
+                else None
+            )
+            with self._sync_lock:
+                self._sync_status = {
+                    "intervalSec": self.auto_sync_interval,
+                    "lastSyncAt": now.isoformat(),
+                    "nextSyncAt": next_at,
+                    "inProgress": False,
+                    "syncCount": int(self._sync_status.get("syncCount", 0)) + 1,
+                    "sources": synced_sources,
+                }
+            return {
+                "pulledLocal": pulled_local,
+                "syncedSources": synced_sources,
+                "syncStatus": self.get_sync_status(),
+            }
+        finally:
+            with self._sync_lock:
+                self._sync_status["inProgress"] = False
+
+    def start_auto_sync(self) -> None:
+        """Start background 10-minute catalog sync loop if interval > 0."""
+        if self.auto_sync_interval <= 0:
+            return
+        with self._sync_lock:
+            if self._sync_thread is not None and self._sync_thread.is_alive():
+                return
+            self._sync_stop_event.clear()
+            now = datetime.now(timezone.utc)
+            self._sync_status["nextSyncAt"] = (
+                now + timedelta(seconds=self.auto_sync_interval)
+            ).isoformat()
+
+            def _loop() -> None:
+                while not self._sync_stop_event.wait(self.auto_sync_interval):
+                    try:
+                        self.sync_all_catalogs(refresh=True)
+                    except Exception as exc:
+                        _LOG.debug("Periodic catalog sync error: %s", exc)
+
+            self._sync_thread = threading.Thread(
+                target=_loop,
+                name="aurasprout-catalog-sync",
+                daemon=True,
+            )
+            self._sync_thread.start()
+
+    def stop_auto_sync(self) -> None:
+        """Stop the background catalog sync loop."""
+        self._sync_stop_event.set()
+        if self._sync_thread is not None and self._sync_thread.is_alive():
+            self._sync_thread.join(timeout=2.0)
 
     def _perform_install(
         self,
@@ -939,6 +1074,20 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"url": str(target_url), "removed": removed})
                 return
 
+        if method == "GET" and path == "/api/v1/catalog/sync-status":
+            self._send_json(200, st.get_sync_status())
+            return
+
+        if method == "POST" and path == "/api/v1/catalog/sync":
+            body = self._read_json()
+            res = st.sync_all_catalogs(
+                source=body.get("source"),
+                branch=body.get("branch"),
+                refresh=bool(body.get("refresh", True)),
+            )
+            self._send_json(200, res)
+            return
+
         if method == "POST" and path == "/api/v1/catalog/pull":
             body = self._read_json()
             source = body.get("source")
@@ -1477,9 +1626,11 @@ class SproutManagementServer:
                 daemon=True,
             )
             self._thread.start()
+        self.state.start_auto_sync()
         return self
 
     def stop(self) -> None:
+        self.state.stop_auto_sync()
         self._httpd.shutdown()
         self._httpd.server_close()
         if self._thread is not None and self._thread.is_alive():

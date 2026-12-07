@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import subprocess
@@ -115,6 +116,19 @@ def _launch_browser_fallback(ui_state: ManagementServerState) -> int:
     return 0
 
 
+def _set_windows_app_user_model_id() -> None:
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "AuraCoreDynamics.AuraSprout"
+        )
+    except Exception:
+        pass
+
+
 def launch_pywebview_hub(
     paths: Optional[SproutPaths] = None,
     *,
@@ -122,6 +136,7 @@ def launch_pywebview_hub(
     force_browser: bool = False,
 ) -> int:
     """Launch AuraSprout Desktop Hub via pywebview (no TCP), falling back to browser on error."""
+    _set_windows_app_user_model_id()
     ui_state = ManagementServerState(paths=paths)
 
     if force_browser:
@@ -132,6 +147,7 @@ def launch_pywebview_hub(
         print(f"[AuraSprout GUI] Missing Web UI asset: {index_path}", file=sys.stderr)
         return 1
 
+    ico_path = (_STATIC_DIR / "aurasprout.ico").resolve()
     try:
         import webview
 
@@ -145,7 +161,18 @@ def launch_pywebview_hub(
             min_size=(900, 620),
         )
         api.attach_window(window)
-        webview.start()
+        start_kwargs: Dict[str, Any] = {}
+        if ico_path.is_file():
+            try:
+                if "icon" in inspect.signature(webview.start).parameters:
+                    start_kwargs["icon"] = str(ico_path)
+            except Exception:
+                pass
+        ui_state.start_auto_sync()
+        try:
+            webview.start(**start_kwargs)
+        finally:
+            ui_state.stop_auto_sync()
         return 0
     except Exception as exc:
         if not fallback_to_browser:

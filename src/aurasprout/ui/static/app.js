@@ -1812,6 +1812,16 @@
       if (selectedAppId && activePage === "apps") loadAppDetails(selectedAppId).catch(function () {});
       if (activeLogProcessId && activePage === "processes") loadProcessLogs(activeLogProcessId).catch(function () {});
     }, 2500);
+    window.setInterval(function () {
+      if (!csrfToken && !bridgeReady) return;
+      apiFetch("/api/v1/catalog/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      }).then(function () {
+        return loadCatalog();
+      }).catch(function () {});
+    }, 600000);
     if (await exchangeTokenIfPresent()) {
       await refreshAll();
     }

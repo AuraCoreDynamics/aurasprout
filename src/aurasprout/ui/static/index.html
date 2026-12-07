@@ -1,9 +1,12 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AuraSprout</title>
+  <link rel="icon" type="image/x-icon" href="aurasprout.ico" />
+  <link rel="icon" type="image/png" href="aurasprout.png" />
   <style>
     :root {
       --bg-base: #0b0f17;
@@ -36,8 +39,16 @@
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
-    * { box-sizing: border-box; }
-    html, body { height: 100%; margin: 0; }
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+    }
+
     body {
       font-family: var(--font-sans);
       font-size: 13px;
@@ -51,10 +62,23 @@
     }
 
     /* Scrollbars */
-    ::-webkit-scrollbar { width: 7px; height: 7px; }
-    ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.2); border-radius: 999px; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.35); }
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.2);
+      border-radius: 999px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.35);
+    }
 
     /* Top bar */
     header.topbar {
@@ -68,12 +92,14 @@
       flex-shrink: 0;
       user-select: none;
     }
+
     .brand-group {
       display: flex;
       align-items: center;
       gap: 10px;
       min-width: 0;
     }
+
     .brand-mark {
       width: 22px;
       height: 22px;
@@ -87,9 +113,25 @@
       font-size: 12px;
       flex-shrink: 0;
     }
-    .brand-name { font-size: 14px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.01em; }
-    .brand-sep { color: var(--border-strong); }
-    .brand-sub { color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .brand-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sep {
+      color: var(--border-strong);
+    }
+
+    .brand-sub {
+      color: var(--text-muted);
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     .topbar-right {
       display: flex;
@@ -97,6 +139,7 @@
       gap: 8px;
       flex-shrink: 0;
     }
+
     .conn-pill {
       display: inline-flex;
       align-items: center;
@@ -110,6 +153,7 @@
       color: var(--text-secondary);
       white-space: nowrap;
     }
+
     .conn-dot {
       width: 7px;
       height: 7px;
@@ -117,8 +161,14 @@
       background: var(--warn);
       flex-shrink: 0;
     }
-    .conn-pill.ok .conn-dot { background: var(--ok); }
-    .conn-pill.ok { color: var(--text-primary); }
+
+    .conn-pill.ok .conn-dot {
+      background: var(--ok);
+    }
+
+    .conn-pill.ok {
+      color: var(--text-primary);
+    }
 
     /* Shell layout */
     .shell {
@@ -127,6 +177,7 @@
       min-height: 0;
       overflow: hidden;
     }
+
     aside.sidebar {
       width: 212px;
       background: var(--bg-sidebar);
@@ -138,6 +189,7 @@
       flex-shrink: 0;
       user-select: none;
     }
+
     .nav-section-label {
       font-size: 10.5px;
       font-weight: 600;
@@ -146,6 +198,7 @@
       color: var(--text-muted);
       padding: 6px 10px 4px;
     }
+
     .nav-btn {
       width: 100%;
       height: 34px;
@@ -163,21 +216,37 @@
       margin: 0;
       transition: background 0.12s, color 0.12s, border-color 0.12s;
     }
+
     .nav-btn-left {
       display: inline-flex;
       align-items: center;
       gap: 9px;
       min-width: 0;
     }
-    .nav-btn svg { width: 15px; height: 15px; flex-shrink: 0; opacity: 0.8; }
-    .nav-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    .nav-btn svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      opacity: 0.8;
+    }
+
+    .nav-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
     .nav-btn.active {
       background: var(--accent-soft);
       color: var(--accent-text);
       border-color: rgba(59, 130, 246, 0.25);
       font-weight: 600;
     }
-    .nav-btn.active svg { opacity: 1; }
+
+    .nav-btn.active svg {
+      opacity: 1;
+    }
+
     .nav-count {
       font-variant-numeric: tabular-nums;
       font-size: 11px;
@@ -187,10 +256,12 @@
       background: rgba(148, 163, 184, 0.1);
       color: var(--text-secondary);
     }
+
     .nav-btn.active .nav-count {
       background: rgba(59, 130, 246, 0.22);
       color: var(--accent-text);
     }
+
     .sidebar-footer {
       margin-top: auto;
       padding: 10px 10px 4px;
@@ -208,8 +279,16 @@
       padding: 20px 24px 36px;
       background: var(--bg-base);
     }
-    .page { display: none; max-width: 1280px; margin: 0 auto; }
-    .page.active { display: block; }
+
+    .page {
+      display: none;
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+
+    .page.active {
+      display: block;
+    }
 
     .page-header {
       display: flex;
@@ -219,6 +298,7 @@
       gap: 12px;
       margin-bottom: 16px;
     }
+
     .page-title {
       margin: 0;
       font-size: 18px;
@@ -226,6 +306,7 @@
       letter-spacing: -0.015em;
       color: var(--text-primary);
     }
+
     .page-desc {
       margin: 2px 0 0;
       font-size: 12.5px;
@@ -241,6 +322,7 @@
       margin-bottom: 14px;
       min-width: 0;
     }
+
     .card-header {
       display: flex;
       justify-content: space-between;
@@ -248,6 +330,7 @@
       gap: 10px;
       margin-bottom: 10px;
     }
+
     .card-title {
       margin: 0;
       font-size: 13px;
@@ -256,7 +339,8 @@
     }
 
     /* Form Controls & Buttons */
-    input, select {
+    input,
+    select {
       height: 32px;
       background: var(--bg-base);
       border: 1px solid var(--border-strong);
@@ -268,8 +352,16 @@
       outline: none;
       transition: border-color 0.12s;
     }
-    input:focus, select:focus { border-color: var(--accent); }
-    input::placeholder { color: var(--text-muted); }
+
+    input:focus,
+    select:focus {
+      border-color: var(--accent);
+    }
+
+    input::placeholder {
+      color: var(--text-muted);
+    }
+
     input[type="checkbox"] {
       width: 14px;
       height: 14px;
@@ -279,7 +371,8 @@
       cursor: pointer;
     }
 
-    button, .btn {
+    button,
+    .btn {
       height: 32px;
       padding: 0 12px;
       border-radius: var(--radius-sm);
@@ -297,47 +390,71 @@
       white-space: nowrap;
       transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
-    button:hover { background: var(--accent-hover); }
+
+    button:hover {
+      background: var(--accent-hover);
+    }
+
     button.secondary {
       background: var(--bg-elevated);
       border-color: var(--border-strong);
       color: var(--text-primary);
     }
-    button.secondary:hover { background: #23304a; }
+
+    button.secondary:hover {
+      background: #23304a;
+    }
+
     button.ghost {
       background: transparent;
       border-color: var(--border);
       color: var(--text-secondary);
     }
-    button.ghost:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    button.ghost:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
     button.ok {
       background: var(--ok-soft);
       border-color: rgba(16, 185, 129, 0.3);
       color: var(--ok-text);
     }
-    button.ok:hover { background: rgba(16, 185, 129, 0.22); }
+
+    button.ok:hover {
+      background: rgba(16, 185, 129, 0.22);
+    }
+
     button.warn {
       background: var(--warn-soft);
       border-color: rgba(245, 158, 11, 0.3);
       color: var(--warn-text);
     }
-    button.warn:hover { background: rgba(245, 158, 11, 0.22); }
+
+    button.warn:hover {
+      background: rgba(245, 158, 11, 0.22);
+    }
+
     button.danger {
       background: var(--danger-soft);
       border-color: rgba(239, 68, 68, 0.28);
       color: var(--danger-text);
     }
+
     button.danger:hover {
       background: #dc2626;
       border-color: #dc2626;
       color: #fff;
     }
+
     button.btn-xs {
       height: 26px;
       padding: 0 9px;
       font-size: 11.5px;
       border-radius: 5px;
     }
+
     .btn-row {
       display: inline-flex;
       align-items: center;
@@ -351,7 +468,12 @@
       gap: 8px;
       flex-wrap: wrap;
     }
-    .toolbar .grow { flex: 1; min-width: 200px; }
+
+    .toolbar .grow {
+      flex: 1;
+      min-width: 200px;
+    }
+
     .toolbar label.check-label {
       display: inline-flex;
       align-items: center;
@@ -369,14 +491,19 @@
       gap: 16px;
       align-items: start;
     }
+
     @media (max-width: 900px) {
-      .master-detail { grid-template-columns: minmax(0, 1fr); }
+      .master-detail {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
+
     .app-list-items {
       display: flex;
       flex-direction: column;
       gap: 4px;
     }
+
     .app-list-item {
       width: 100%;
       height: auto;
@@ -391,11 +518,17 @@
       gap: 3px;
       cursor: pointer;
     }
-    .app-list-item:hover { background: var(--bg-hover); border-color: var(--border); }
+
+    .app-list-item:hover {
+      background: var(--bg-hover);
+      border-color: var(--border);
+    }
+
     .app-list-item.selected {
       background: var(--accent-soft);
       border-color: rgba(59, 130, 246, 0.35);
     }
+
     .app-item-top {
       display: flex;
       justify-content: space-between;
@@ -403,6 +536,7 @@
       gap: 8px;
       min-width: 0;
     }
+
     .app-item-name {
       font-size: 13px;
       font-weight: 600;
@@ -411,12 +545,14 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+
     .app-item-ver {
       font-size: 11px;
       font-family: var(--font-mono);
       color: var(--text-secondary);
       flex-shrink: 0;
     }
+
     .app-item-sub {
       font-size: 11.5px;
       color: var(--text-muted);
@@ -436,14 +572,26 @@
       border-bottom: 1px solid var(--border);
       margin-bottom: 12px;
     }
+
     .inspector-title-row {
       display: flex;
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
     }
-    .inspector-name { font-size: 16px; font-weight: 600; color: var(--text-primary); }
-    .inspector-desc { margin: 4px 0 0; font-size: 12.5px; color: var(--text-secondary); }
+
+    .inspector-name {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .inspector-desc {
+      margin: 4px 0 0;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
     .meta-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -454,7 +602,14 @@
       border-radius: var(--radius-md);
       margin-bottom: 14px;
     }
-    .meta-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+
+    .meta-label {
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
     .meta-val {
       margin-top: 2px;
       font-size: 12px;
@@ -475,6 +630,7 @@
       border-radius: var(--radius-md);
       margin-bottom: 12px;
     }
+
     .seg-btn {
       height: 26px;
       padding: 0 11px;
@@ -486,7 +642,12 @@
       color: var(--text-secondary);
       cursor: pointer;
     }
-    .seg-btn:hover { color: var(--text-primary); background: transparent; }
+
+    .seg-btn:hover {
+      color: var(--text-primary);
+      background: transparent;
+    }
+
     .seg-btn.active {
       background: var(--bg-elevated);
       color: var(--text-primary);
@@ -498,17 +659,21 @@
       width: 100%;
       overflow-x: auto;
     }
+
     table {
       width: 100%;
       border-collapse: collapse;
       font-size: 12.5px;
     }
-    th, td {
+
+    th,
+    td {
       text-align: left;
       padding: 9px 10px;
       border-bottom: 1px solid var(--border);
       vertical-align: middle;
     }
+
     th {
       color: var(--text-muted);
       font-weight: 600;
@@ -518,11 +683,29 @@
       white-space: nowrap;
       padding-top: 4px;
     }
-    tbody tr:last-child td { border-bottom: none; }
-    tbody tr:hover { background: rgba(148, 163, 184, 0.035); }
-    td.num, th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    td.actions-cell { white-space: nowrap; text-align: right; }
-    th.actions-head { text-align: right; }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: rgba(148, 163, 184, 0.035);
+    }
+
+    td.num,
+    th.num {
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    td.actions-cell {
+      white-space: nowrap;
+      text-align: right;
+    }
+
+    th.actions-head {
+      text-align: right;
+    }
 
     code.inline {
       font-family: var(--font-mono);
@@ -533,6 +716,7 @@
       border-radius: 4px;
       color: #cbd5e1;
     }
+
     .mono-trunc {
       display: inline-block;
       max-width: 280px;
@@ -544,7 +728,10 @@
       font-size: 11.5px;
       color: var(--text-secondary);
     }
-    .mono-trunc-wide { max-width: 380px; }
+
+    .mono-trunc-wide {
+      max-width: 380px;
+    }
 
     /* Pills & State Dots */
     .tag {
@@ -558,11 +745,13 @@
       border: 1px solid var(--border);
       white-space: nowrap;
     }
+
     .tag-accent {
       background: var(--accent-soft);
       color: var(--accent-text);
       border-color: rgba(59, 130, 246, 0.25);
     }
+
     .state-pill {
       display: inline-flex;
       align-items: center;
@@ -571,13 +760,37 @@
       font-weight: 500;
       white-space: nowrap;
     }
-    .state-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-    .state-running .state-dot { background: var(--ok); }
-    .state-running { color: var(--ok-text); }
-    .state-stopped .state-dot { background: var(--text-muted); }
-    .state-stopped { color: var(--text-secondary); }
-    .state-crashed .state-dot { background: var(--danger); }
-    .state-crashed { color: var(--danger-text); }
+
+    .state-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .state-running .state-dot {
+      background: var(--ok);
+    }
+
+    .state-running {
+      color: var(--ok-text);
+    }
+
+    .state-stopped .state-dot {
+      background: var(--text-muted);
+    }
+
+    .state-stopped {
+      color: var(--text-secondary);
+    }
+
+    .state-crashed .state-dot {
+      background: var(--danger);
+    }
+
+    .state-crashed {
+      color: var(--danger-text);
+    }
 
     /* Compact Metric Strip */
     .stat-strip {
@@ -590,9 +803,24 @@
       margin-bottom: 14px;
       flex-wrap: wrap;
     }
-    .stat-item { display: flex; align-items: baseline; gap: 7px; }
-    .stat-k { font-size: 11.5px; color: var(--text-muted); }
-    .stat-v { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+
+    .stat-item {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+    }
+
+    .stat-k {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .stat-v {
+      font-size: 14px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+    }
 
     /* Logs */
     .log-grid {
@@ -600,10 +828,22 @@
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 12px;
     }
+
     @media (max-width: 900px) {
-      .log-grid { grid-template-columns: minmax(0, 1fr); }
+      .log-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
-    .log-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 4px; }
+
+    .log-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
     .log-box {
       background: #070a10;
       border: 1px solid var(--border);
@@ -626,7 +866,11 @@
       color: var(--text-muted);
       font-size: 12.5px;
     }
-    .muted { color: var(--text-secondary); font-size: 12.5px; }
+
+    .muted {
+      color: var(--text-secondary);
+      font-size: 12.5px;
+    }
 
     /* Toast */
     #toast-container {
@@ -640,6 +884,7 @@
       max-width: 420px;
       pointer-events: none;
     }
+
     .toast {
       pointer-events: auto;
       background: #172033;
@@ -655,7 +900,10 @@
       justify-content: space-between;
       gap: 10px;
     }
-    .toast.err { border-left-color: var(--danger); }
+
+    .toast.err {
+      border-left-color: var(--danger);
+    }
 
     /* Busy Progress Banner */
     #busy-banner {
@@ -670,20 +918,27 @@
       font-size: 12px;
       font-weight: 500;
     }
-    #busy-banner.active { display: inline-flex; }
+
+    #busy-banner.active {
+      display: inline-flex;
+    }
+
     #busy-banner.clickable {
       cursor: pointer;
       transition: background 0.15s ease, border-color 0.15s ease;
     }
+
     #busy-banner.clickable:hover {
       background: rgba(56, 189, 248, 0.24);
       border-color: rgba(56, 189, 248, 0.6);
     }
+
     .busy-details-hint {
       font-size: 11px;
       color: var(--accent-text);
       margin-left: 2px;
     }
+
     .busy-spinner {
       width: 12px;
       height: 12px;
@@ -692,8 +947,11 @@
       border-radius: 50%;
       animation: busy-spin 0.8s linear infinite;
     }
+
     @keyframes busy-spin {
-      to { transform: rotate(360deg); }
+      to {
+        transform: rotate(360deg);
+      }
     }
 
     /* Install Progress Modal */
@@ -708,7 +966,11 @@
       justify-content: center;
       padding: 20px;
     }
-    .modal-backdrop.open { display: flex; }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
     .modal-card {
       width: 100%;
       max-width: 520px;
@@ -721,6 +983,7 @@
       flex-direction: column;
       max-height: 82vh;
     }
+
     .modal-header {
       padding: 14px 16px;
       border-bottom: 1px solid var(--border);
@@ -729,12 +992,14 @@
       justify-content: space-between;
       gap: 12px;
     }
+
     .modal-title-group {
       display: flex;
       align-items: center;
       gap: 8px;
       min-width: 0;
     }
+
     .modal-title {
       font-size: 14px;
       font-weight: 600;
@@ -744,6 +1009,7 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+
     .modal-body {
       padding: 14px 16px;
       overflow-y: auto;
@@ -751,6 +1017,7 @@
       flex-direction: column;
       gap: 12px;
     }
+
     .progress-summary {
       display: flex;
       justify-content: space-between;
@@ -758,6 +1025,7 @@
       font-size: 12px;
       color: var(--text-secondary);
     }
+
     .progress-track {
       height: 6px;
       background: var(--bg-elevated);
@@ -765,14 +1033,22 @@
       overflow: hidden;
       border: 1px solid var(--border);
     }
+
     .progress-fill {
       height: 100%;
       width: 0%;
       background: var(--accent);
       transition: width 0.25s ease;
     }
-    .progress-fill.succeeded { background: var(--ok); }
-    .progress-fill.failed { background: var(--danger); }
+
+    .progress-fill.succeeded {
+      background: var(--ok);
+    }
+
+    .progress-fill.failed {
+      background: var(--danger);
+    }
+
     .step-list {
       list-style: none;
       margin: 0;
@@ -781,6 +1057,7 @@
       flex-direction: column;
       gap: 6px;
     }
+
     .step-item {
       display: flex;
       align-items: flex-start;
@@ -790,18 +1067,25 @@
       background: var(--bg-base);
       border: 1px solid var(--border);
     }
+
     .step-item.in_progress {
       background: var(--accent-soft);
       border-color: rgba(59, 130, 246, 0.35);
     }
+
     .step-item.completed {
       border-color: rgba(16, 185, 129, 0.22);
     }
+
     .step-item.failed {
       background: var(--danger-soft);
       border-color: rgba(239, 68, 68, 0.4);
     }
-    .step-item.pending { opacity: 0.65; }
+
+    .step-item.pending {
+      opacity: 0.65;
+    }
+
     .step-icon {
       width: 18px;
       height: 18px;
@@ -813,31 +1097,48 @@
       font-size: 12px;
       font-weight: 700;
     }
-    .step-item.completed .step-icon { color: var(--ok-text); }
-    .step-item.failed .step-icon { color: var(--danger-text); }
-    .step-item.pending .step-icon { color: var(--text-muted); }
+
+    .step-item.completed .step-icon {
+      color: var(--ok-text);
+    }
+
+    .step-item.failed .step-icon {
+      color: var(--danger-text);
+    }
+
+    .step-item.pending .step-icon {
+      color: var(--text-muted);
+    }
+
     .step-content {
       flex: 1;
       min-width: 0;
     }
+
     .step-label {
       font-size: 12.5px;
       font-weight: 500;
       color: var(--text-primary);
     }
+
     .step-detail {
       font-size: 11.5px;
       color: var(--text-secondary);
       margin-top: 2px;
       word-break: break-word;
     }
-    .step-item.failed .step-detail { color: var(--danger-text); }
+
+    .step-item.failed .step-detail {
+      color: var(--danger-text);
+    }
+
     .step-meta {
       font-size: 11px;
       color: var(--text-muted);
       flex-shrink: 0;
       font-family: var(--font-mono);
     }
+
     .modal-footer {
       padding: 10px 16px;
       border-top: 1px solid var(--border);
@@ -847,6 +1148,7 @@
     }
   </style>
 </head>
+
 <body>
   <header class="topbar">
     <div class="brand-group">
@@ -874,21 +1176,36 @@
       <div class="nav-section-label">Workspace</div>
       <button class="nav-btn active" data-page="apps" type="button">
         <span class="nav-btn-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+          </svg>
           <span>Installed Apps</span>
         </span>
         <span id="nav-count-apps" class="nav-count">0</span>
       </button>
       <button class="nav-btn" data-page="mas" type="button">
         <span class="nav-btn-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="8" rx="2" />
+            <rect x="2" y="13" width="20" height="8" rx="2" />
+            <line x1="6" y1="7" x2="6.01" y2="7" />
+            <line x1="6" y1="17" x2="6.01" y2="17" />
+          </svg>
           <span>MAS Services</span>
         </span>
         <span id="nav-count-mas" class="nav-count">0</span>
       </button>
       <button class="nav-btn" data-page="processes" type="button">
         <span class="nav-btn-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+          </svg>
           <span>Processes</span>
         </span>
         <span id="nav-count-procs" class="nav-count">0</span>
@@ -897,21 +1214,31 @@
       <div class="nav-section-label" style="margin-top:8px;">Distribution</div>
       <button class="nav-btn" data-page="catalog" type="button">
         <span class="nav-btn-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <path d="M16 10a4 4 0 0 1-8 0" />
+          </svg>
           <span>Catalogs &amp; Store</span>
         </span>
         <span id="nav-count-catalog" class="nav-count">0</span>
       </button>
       <button class="nav-btn" data-page="runtimes" type="button">
         <span class="nav-btn-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z" />
+            <path d="M2 17l10 5 10-5" />
+            <path d="M2 12l10 5 10-5" />
+          </svg>
           <span>Runtimes &amp; MVenvs</span>
         </span>
         <span id="nav-count-runtimes" class="nav-count">0</span>
       </button>
 
       <div class="sidebar-footer">
-        Single-machine runtime<br/>User-space &amp; AuraSeed
+        Single-machine runtime<br />User-space &amp; AuraSeed
       </div>
     </aside>
 
@@ -921,7 +1248,8 @@
         <div class="page-header">
           <div>
             <h1 class="page-title">Installed Applications</h1>
-            <p class="page-desc">Manage local installs, launch GUI entry points, rollback versions, or inspect declared services.</p>
+            <p class="page-desc">Manage local installs, launch GUI entry points, rollback versions, or inspect declared
+              services.</p>
           </div>
           <button id="btn-toggle-install-drawer" class="secondary" type="button">+ Install Local Package</button>
         </div>
@@ -932,7 +1260,8 @@
             <button id="btn-close-install-drawer" class="ghost btn-xs" type="button">Dismiss</button>
           </div>
           <div class="toolbar">
-            <input id="install-pkg-path" class="grow" type="text" placeholder="Path to .apkg file or directory containing app.manifest.json..." />
+            <input id="install-pkg-path" class="grow" type="text"
+              placeholder="Path to .apkg file or directory containing app.manifest.json..." />
             <button id="btn-browse-file" class="secondary" type="button" style="display:none;">Browse File...</button>
             <button id="btn-browse-dir" class="secondary" type="button" style="display:none;">Browse Folder...</button>
             <button id="btn-install-local" type="button">Install</button>
@@ -945,12 +1274,14 @@
               <h2 class="card-title">Applications</h2>
             </div>
             <div class="toolbar" style="margin-bottom:10px;">
-              <input id="apps-filter" class="grow" type="search" placeholder="Filter installed apps..." style="min-width:0;" />
+              <input id="apps-filter" class="grow" type="search" placeholder="Filter installed apps..."
+                style="min-width:0;" />
             </div>
             <div id="apps-list" class="muted">Loading...</div>
           </div>
           <div class="card">
-            <div id="app-details" class="empty-state">Select an application on the left to inspect its details, entry points, and services.</div>
+            <div id="app-details" class="empty-state">Select an application on the left to inspect its details, entry
+              points, and services.</div>
           </div>
         </div>
       </section>
@@ -960,7 +1291,8 @@
         <div class="page-header">
           <div>
             <h1 class="page-title">MAS Services</h1>
-            <p class="page-desc">Manually launch, monitor, restart, or terminate declared MAS services across installed apps.</p>
+            <p class="page-desc">Manually launch, monitor, restart, or terminate declared MAS services across installed
+              apps.</p>
           </div>
           <button id="btn-refresh-mas" class="secondary" type="button">Refresh Services</button>
         </div>
@@ -973,10 +1305,12 @@
             <select id="mas-launch-app" style="min-width:210px;">
               <option value="">Select application...</option>
             </select>
-            <input id="mas-launch-id" list="mas-launch-id-list" type="text" placeholder="Select or type MAS ID..." style="width:220px;" />
+            <input id="mas-launch-id" list="mas-launch-id-list" type="text" placeholder="Select or type MAS ID..."
+              style="width:220px;" />
             <datalist id="mas-launch-id-list"></datalist>
             <input id="mas-launch-port" type="number" placeholder="Port (auto)" style="width:120px;" />
-            <label class="check-label"><input id="mas-launch-local-override" type="checkbox" checked /> Local Override</label>
+            <label class="check-label"><input id="mas-launch-local-override" type="checkbox" checked /> Local
+              Override</label>
             <button id="btn-mas-manual-start" type="button">Start Service</button>
           </div>
         </div>
@@ -1011,9 +1345,12 @@
         </div>
 
         <div class="stat-strip">
-          <div class="stat-item"><span class="stat-k">Running</span><span id="stat-procs-running" class="stat-v">0</span></div>
-          <div class="stat-item"><span class="stat-k">Exited</span><span id="stat-procs-stopped" class="stat-v">0</span></div>
-          <div class="stat-item"><span class="stat-k">Total RSS</span><span id="stat-procs-rss" class="stat-v">0.0 MB</span></div>
+          <div class="stat-item"><span class="stat-k">Running</span><span id="stat-procs-running"
+              class="stat-v">0</span></div>
+          <div class="stat-item"><span class="stat-k">Exited</span><span id="stat-procs-stopped" class="stat-v">0</span>
+          </div>
+          <div class="stat-item"><span class="stat-k">Total RSS</span><span id="stat-procs-rss" class="stat-v">0.0
+              MB</span></div>
         </div>
 
         <div class="card">
@@ -1063,7 +1400,8 @@
         <div class="page-header">
           <div>
             <h1 class="page-title">Catalogs &amp; App Store</h1>
-            <p class="page-desc">Browse connected catalogs, inspect versions, or publish and push packages to local/remote catalogs.</p>
+            <p class="page-desc">Browse connected catalogs, inspect versions, or publish and push packages to
+              local/remote catalogs.</p>
           </div>
           <div class="btn-row">
             <div class="segmented" style="margin-bottom:0;">
@@ -1102,7 +1440,8 @@
               <div id="catalog-list" class="muted">Loading...</div>
             </div>
             <div class="card">
-              <div id="catalog-details" class="empty-state">Select a catalog package on the left to view all versions, SHA-256/commits, and install options.</div>
+              <div id="catalog-details" class="empty-state">Select a catalog package on the left to view all versions,
+                SHA-256/commits, and install options.</div>
             </div>
           </div>
         </div>
@@ -1113,7 +1452,8 @@
               <h2 class="card-title">Connected Catalog Sources</h2>
             </div>
             <div class="toolbar" style="margin-bottom:12px;">
-              <input id="catalog-source-url" class="grow" type="text" placeholder="Catalog URL, Git repository, or local directory..." />
+              <input id="catalog-source-url" class="grow" type="text"
+                placeholder="Catalog URL, Git repository, or local directory..." />
               <input id="catalog-source-label" type="text" placeholder="Label (optional)" style="width:150px;" />
               <input id="catalog-source-branch" type="text" placeholder="Branch (optional)" style="width:125px;" />
               <label class="check-label"><input id="catalog-source-default" type="checkbox" /> Default</label>
@@ -1127,7 +1467,8 @@
               <h2 class="card-title">Publish to Local Catalog</h2>
             </div>
             <div class="toolbar" style="margin-bottom:10px;">
-              <input id="pub-pkg-path" class="grow" type="text" placeholder="Local .apkg file or source folder containing app.manifest.json..." />
+              <input id="pub-pkg-path" class="grow" type="text"
+                placeholder="Local .apkg file or source folder containing app.manifest.json..." />
               <button id="btn-pub-browse-file" class="secondary" type="button" style="display:none;">File...</button>
               <button id="btn-pub-browse-dir" class="secondary" type="button" style="display:none;">Folder...</button>
               <select id="pub-pkg-channel" style="width:110px;">
@@ -1139,7 +1480,8 @@
               <button id="btn-pub-pkg" type="button">Publish .apkg / Dir</button>
             </div>
             <div class="toolbar">
-              <input id="pub-git-url" class="grow" type="text" placeholder="Git repository URL to register in catalog..." />
+              <input id="pub-git-url" class="grow" type="text"
+                placeholder="Git repository URL to register in catalog..." />
               <input id="pub-git-branch" type="text" placeholder="Branch (main)" style="width:120px;" />
               <input id="pub-git-changelog" type="text" placeholder="Changelog note..." style="width:200px;" />
               <button id="btn-pub-git" class="secondary" type="button">Add Git App</button>
@@ -1164,7 +1506,8 @@
         <div class="page-header">
           <div>
             <h1 class="page-title">Runtimes &amp; Sovereign MVenvs</h1>
-            <p class="page-desc">Discovered host Python interpreters and isolated AuraSeed Managed Virtual Environments.</p>
+            <p class="page-desc">Discovered host Python interpreters and isolated AuraSeed Managed Virtual Environments.
+            </p>
           </div>
           <div class="btn-row">
             <button id="btn-prune-mvenvs" class="ghost" type="button">Prune Stale</button>
@@ -1178,7 +1521,8 @@
           </div>
           <div class="toolbar">
             <input id="mvenv-name" type="text" placeholder="MVenv name..." style="width:170px;" />
-            <input id="mvenv-pkgs" class="grow" type="text" placeholder="Packages (comma or space separated, optional)..." />
+            <input id="mvenv-pkgs" class="grow" type="text"
+              placeholder="Packages (comma or space separated, optional)..." />
             <input id="mvenv-spec" type="text" placeholder="Python spec (>=3.11)" style="width:155px;" />
             <button id="btn-create-mvenv" type="button">Create MVenv</button>
           </div>
@@ -1188,8 +1532,10 @@
           <div class="card-header">
             <h2 class="card-title">Environments</h2>
             <div class="segmented" style="margin-bottom:0;">
-              <button class="seg-btn active" type="button" data-runtime-tab="mvenvs">Sovereign MVenvs (<span id="count-mvenvs">0</span>)</button>
-              <button class="seg-btn" type="button" data-runtime-tab="host">Host Pythons (<span id="count-hostpy">0</span>)</button>
+              <button class="seg-btn active" type="button" data-runtime-tab="mvenvs">Sovereign MVenvs (<span
+                  id="count-mvenvs">0</span>)</button>
+              <button class="seg-btn" type="button" data-runtime-tab="host">Host Pythons (<span
+                  id="count-hostpy">0</span>)</button>
             </div>
           </div>
           <div id="runtimes-list" class="muted">Loading...</div>
@@ -1206,7 +1552,8 @@
     </main>
   </div>
 
-  <div id="install-progress-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
+  <div id="install-progress-modal" class="modal-backdrop" role="dialog" aria-modal="true"
+    aria-labelledby="install-modal-title">
     <div class="modal-card">
       <div class="modal-header">
         <div class="modal-title-group">
@@ -1233,4 +1580,5 @@
   <div id="toast-container"></div>
   <script src="app.js"></script>
 </body>
+
 </html>
