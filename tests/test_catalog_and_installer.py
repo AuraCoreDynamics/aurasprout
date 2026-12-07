@@ -476,3 +476,62 @@ def test_run_hook_passes_legacy_install_dir_cli_flags(tmp_path: Path) -> None:
     assert data["port"] == 8777
     assert data["hook"] == "postInstall"
     assert data["env_install_dir"] == str(install_dir)
+
+
+def test_shared_mvenv_sidecar_profile_publish_resolve_and_install(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from aurasprout.catalog.models import MvenvProfileSpec
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    mvenv_mgr = MvenvManager(tmp_path / "mvenvs")
+    cat_dir = tmp_path / "catalog"
+    cat_mgr = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+
+    spec = MvenvProfileSpec(
+        name="auracore-shared",
+        description="Shared AuraCore Python environment",
+        python_version=">=3.10",
+        sovereign=False,
+        constraints=["pydantic>=2.0,<3.0"],
+        packages=[],
+        compatible_apps=["app-one", "app-two"],
+    )
+    entry = cat_mgr.publish_mvenv_profile(spec)
+    assert entry["specUri"] == "mvenvs/auracore-shared.yaml"
+    assert (cat_dir / "mvenvs" / "auracore-shared.yaml").is_file()
+
+    resolved = cat_mgr.resolve_mvenv_profile(str(cat_dir), "auracore-shared")
+    assert resolved is not None
+    assert resolved.name == "auracore-shared"
+    assert resolved.constraints == ["pydantic>=2.0,<3.0"]
+
+    # Tamper detection on SHA-256 mismatch
+    (cat_dir / "mvenvs" / "auracore-shared.yaml").write_text('name: "tampered"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        cat_mgr.resolve_mvenv_profile(str(cat_dir), "auracore-shared")
+
+    # Restore valid sidecar and verify two apps share the same MVenv
+    cat_mgr.publish_mvenv_profile(spec)
+    app1_src = _make_sample_app(tmp_path / "app1", app_id="app-one", version="1.0.0")
+    app2_src = _make_sample_app(tmp_path / "app2", app_id="app-two", version="1.0.0")
+    v1 = cat_mgr.publish_source_directory(app1_src, channel="stable")
+    v2 = cat_mgr.publish_source_directory(app2_src, channel="stable")
+    v1.custom["mvenv"] = "auracore-shared"
+    v2.custom["mvenv"] = "auracore-shared"
+    cat_mgr.save()
+
+    engine = SproutInstallerEngine(paths=paths, mvenv_manager=mvenv_mgr, catalog_manager=cat_mgr)
+    seen_pip_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        engine,
+        "_run_pip",
+        lambda py_exe, args, cwd=None: seen_pip_calls.append(list(args)),
+    )
+
+    rec1 = engine.install_from_catalog(source=str(cat_dir), app_id="app-one")
+    rec2 = engine.install_from_catalog(source=str(cat_dir), app_id="app-two")
+    assert rec1.mvenv_name == "auracore-shared"
+    assert rec2.mvenv_name == "auracore-shared"
+    assert rec1.mvenv_path == rec2.mvenv_path
+    assert any("--constraint" in call for call in seen_pip_calls)

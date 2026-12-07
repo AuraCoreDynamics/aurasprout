@@ -34,6 +34,7 @@ from aurasprout.catalog.models import (
     AppVersionEntry,
     CatalogAppEntry,
     CatalogManifest,
+    MvenvProfileSpec,
     SnapshotProvenance,
     now_utc_iso,
 )
@@ -822,6 +823,96 @@ class SproutCatalogManager:
         if not v_entry:
             raise KeyError(f"No matching version/channel for {app_id!r} in catalog")
         return manifest, app, v_entry
+
+    def publish_mvenv_profile(self, spec: MvenvProfileSpec) -> Dict[str, Any]:
+        """Write ``mvenvs/<name>.yaml`` into this catalog and register it under ``custom.mvenvs``."""
+        safe_name = validate_identifier(spec.name, "mvenv name")
+        rel_uri = f"mvenvs/{safe_name}.yaml"
+        target_path = validate_within_root(self.catalog_dir, rel_uri)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(spec.to_yaml(), encoding="utf-8")
+        sha256 = compute_sha256(target_path)
+
+        mvenvs_map = self.manifest.custom.setdefault("mvenvs", {})
+        if not isinstance(mvenvs_map, dict):
+            mvenvs_map = {}
+            self.manifest.custom["mvenvs"] = mvenvs_map
+        entry = {"specUri": rel_uri, "sha256": sha256}
+        mvenvs_map[safe_name] = entry
+        self.manifest.updated_at = now_utc_iso()
+        self.save()
+        return entry
+
+    def resolve_mvenv_profile(
+        self,
+        source: str,
+        mvenv_name: str,
+        *,
+        manifest: Optional[CatalogManifest] = None,
+        branch: Optional[str] = None,
+        refresh: bool = True,
+    ) -> Optional[MvenvProfileSpec]:
+        """Fetch and verify ``mvenvs/<name>.yaml`` from a Git, HTTP, or local FS catalog."""
+        import hashlib
+
+        safe_name = validate_identifier(mvenv_name, "mvenv name")
+        resolved_manifest = manifest or self.fetch_remote_manifest(
+            source, branch=branch, refresh=refresh
+        )
+        mvenvs_map = resolved_manifest.custom.get("mvenvs") if isinstance(resolved_manifest.custom, dict) else None
+        declared = mvenvs_map.get(safe_name) if isinstance(mvenvs_map, dict) else None
+        rel_uri = (
+            str(declared.get("specUri") or f"mvenvs/{safe_name}.yaml")
+            if isinstance(declared, dict)
+            else f"mvenvs/{safe_name}.yaml"
+        )
+        expected_sha = (
+            str(declared.get("sha256") or "").strip().lower()
+            if isinstance(declared, dict)
+            else ""
+        )
+
+        raw = (source or "").strip()
+        raw_bytes: Optional[bytes] = None
+
+        if is_git_source(raw):
+            checkout_dir = self.resolve_git_source(raw, branch=branch, refresh=False)
+            cand = validate_within_root(checkout_dir, rel_uri)
+            if cand.is_file():
+                raw_bytes = cand.read_bytes()
+        elif raw.startswith(("http://", "https://")):
+            import httpx
+
+            base = (resolved_manifest.base_url or raw.rsplit("/", 1)[0]).rstrip("/")
+            if rel_uri.startswith(("http://", "https://")):
+                spec_url = rel_uri
+            else:
+                spec_url = f"{base}/{rel_uri.lstrip('/')}"
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.get(spec_url)
+                if resp.status_code == 200:
+                    raw_bytes = resp.content
+                elif resp.status_code != 404:
+                    resp.raise_for_status()
+        else:
+            local = Path(raw).resolve()
+            root_dir = local.parent if local.is_file() else local
+            cand = validate_within_root(root_dir, rel_uri)
+            if cand.is_file():
+                raw_bytes = cand.read_bytes()
+
+        if raw_bytes is None:
+            return None
+
+        actual_sha = hashlib.sha256(raw_bytes).hexdigest().lower()
+        if expected_sha and actual_sha != expected_sha:
+            raise ValueError(
+                f"SHA-256 mismatch for MVenv sidecar {rel_uri!r}: expected {expected_sha}, got {actual_sha}"
+            )
+        spec = MvenvProfileSpec.from_yaml(raw_bytes.decode("utf-8"), default_name=safe_name)
+        spec.spec_uri = rel_uri
+        spec.sha256 = actual_sha
+        return spec
 
     def download_verified_package(
         self,

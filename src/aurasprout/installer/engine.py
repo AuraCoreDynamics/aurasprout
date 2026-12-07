@@ -23,7 +23,7 @@ from auraseed.mvenv.models import MvenvCreateRequest, MvenvRecord
 from aurasprout.catalog.crypto import extract_archive_safely, verify_sha256
 from aurasprout.catalog.git_catalog import clone_or_update_git_app
 from aurasprout.catalog.manager import SproutCatalogManager
-from aurasprout.catalog.models import AppManifest
+from aurasprout.catalog.models import AppManifest, MvenvProfileSpec
 from aurasprout.contracts.paths import (
     SproutPaths,
     is_junction_or_reparse,
@@ -391,13 +391,22 @@ class SproutInstallerEngine:
         mvenv_name: Optional[str],
         base_python: Optional[str],
         sovereign: bool,
+        mvenv_profile: Optional[MvenvProfileSpec] = None,
     ) -> MvenvRecord:
         target_name = mvenv_name
+        if not target_name and manifest.distribution.managed_venv_name:
+            target_name = manifest.distribution.managed_venv_name
+        if not target_name and isinstance(manifest.distribution.custom, dict):
+            custom_mv = manifest.distribution.custom.get("mvenv")
+            if isinstance(custom_mv, str) and custom_mv.strip():
+                target_name = custom_mv.strip()
         if not target_name:
             for svc in manifest.services:
                 if svc.python_config and svc.python_config.managed_venv:
                     target_name = svc.python_config.managed_venv
                     break
+        if not target_name and mvenv_profile is not None:
+            target_name = mvenv_profile.name
         if not target_name:
             target_name = f"sprout-{manifest.app_id}"
         target_name = validate_identifier(target_name, "mvenv name")
@@ -416,11 +425,26 @@ class SproutInstallerEngine:
             if env_base and Path(env_base).exists():
                 resolved_base = env_base
 
+        effective_sovereign = mvenv_profile.sovereign if mvenv_profile is not None else sovereign
         req = MvenvCreateRequest(
             name=target_name,
             base_python=resolved_base,
-            sovereign=sovereign,
+            packages=list(mvenv_profile.packages) if (mvenv_profile and mvenv_profile.packages) else None,
+            sovereign=effective_sovereign,
             force=existing is not None,
+            python_spec=(
+                (mvenv_profile.preferred_python or mvenv_profile.python_version)
+                if mvenv_profile is not None
+                else None
+            ),
+            tags=(
+                {
+                    "catalogMvenvSpec": mvenv_profile.spec_uri,
+                    "catalogMvenvSha256": mvenv_profile.sha256,
+                }
+                if mvenv_profile is not None
+                else None
+            ),
         )
         return self.mvenv_manager.create_venv(req)
 
@@ -452,6 +476,44 @@ class SproutInstallerEngine:
         src_root: Path,
         wheelhouse_dir: Optional[Path],
         editable: bool,
+        mvenv_profile: Optional[MvenvProfileSpec] = None,
+    ) -> None:
+        constraints_tmp: Optional[Path] = None
+        constraint_args: List[str] = []
+        if mvenv_profile is not None and mvenv_profile.constraints:
+            fd, tmp_name = tempfile.mkstemp(prefix="aurasprout_constraints_", suffix=".txt")
+            os.close(fd)
+            constraints_tmp = Path(tmp_name)
+            constraints_tmp.write_text(
+                "\n".join(mvenv_profile.constraints) + "\n", encoding="utf-8"
+            )
+            constraint_args = ["--constraint", str(constraints_tmp)]
+        try:
+            self._install_dependencies_and_source_inner(
+                manifest=manifest,
+                python_exe=python_exe,
+                payload_root=payload_root,
+                src_root=src_root,
+                wheelhouse_dir=wheelhouse_dir,
+                editable=editable,
+                constraint_args=constraint_args,
+            )
+        finally:
+            if constraints_tmp is not None:
+                try:
+                    constraints_tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _install_dependencies_and_source_inner(
+        self,
+        manifest: AppManifest,
+        python_exe: Path,
+        payload_root: Path,
+        src_root: Path,
+        wheelhouse_dir: Optional[Path],
+        editable: bool,
+        constraint_args: List[str],
     ) -> None:
         resolved_wh = Path(wheelhouse_dir).resolve() if wheelhouse_dir else None
         if resolved_wh is None and manifest.distribution.wheelhouse_path:
@@ -484,7 +546,15 @@ class SproutInstallerEngine:
             if req_txt.exists():
                 self._run_pip(
                     python_exe,
-                    ["install", "--no-index", "--find-links", str(resolved_wh), "-r", str(req_txt)],
+                    [
+                        "install",
+                        "--no-index",
+                        "--find-links",
+                        str(resolved_wh),
+                        *constraint_args,
+                        "-r",
+                        str(req_txt),
+                    ],
                     cwd=src_root,
                 )
             elif wh_files and not self._has_python_project(src_root):
@@ -537,6 +607,8 @@ class SproutInstallerEngine:
                     pip_args.extend(["-e", target_spec])
                 else:
                     pip_args.append(target_spec)
+                if constraint_args:
+                    pip_args.extend(constraint_args)
             elif pip_args[0] != "install":
                 pip_args = ["install", *pip_args]
             self._run_pip(python_exe, pip_args, cwd=src_root)
@@ -598,6 +670,7 @@ class SproutInstallerEngine:
         source_fingerprint: Optional[str] = None,
         git_branch: Optional[str] = None,
         git_commit_sha: Optional[str] = None,
+        mvenv_profile: Optional[MvenvProfileSpec] = None,
         progress_cb: Optional[ProgressCallback] = None,
         _emit_plan: bool = True,
     ) -> InstalledAppRecord:
@@ -697,7 +770,9 @@ class SproutInstallerEngine:
             detail=f"Preparing MVenv for {app_id}",
             completePrevious=False,
         )
-        mvenv_rec = self._ensure_mvenv(manifest, mvenv_name, base_python, sovereign=sovereign)
+        mvenv_rec = self._ensure_mvenv(
+            manifest, mvenv_name, base_python, sovereign=sovereign, mvenv_profile=mvenv_profile
+        )
         python_exe = Path(mvenv_rec.python_path).resolve()
         assigned_port = int(port or manifest.distribution.default_port or 8000)
 
@@ -737,6 +812,7 @@ class SproutInstallerEngine:
             src_root=install_target_src,
             wheelhouse_dir=None,
             editable=editable,
+            mvenv_profile=mvenv_profile,
         )
         _emit_progress(progress_cb, "step", stepId="install", status="completed", detail="Dependencies & package installed")
         _emit_progress(
@@ -1012,6 +1088,7 @@ class SproutInstallerEngine:
         source_fingerprint: Optional[str] = None,
         git_branch: Optional[str] = None,
         git_commit_sha: Optional[str] = None,
+        mvenv_profile: Optional[MvenvProfileSpec] = None,
         progress_cb: Optional[ProgressCallback] = None,
         _emit_plan: bool = True,
     ) -> InstalledAppRecord:
@@ -1058,6 +1135,7 @@ class SproutInstallerEngine:
                 source_fingerprint=source_fingerprint,
                 git_branch=git_branch,
                 git_commit_sha=git_commit_sha,
+                mvenv_profile=mvenv_profile,
                 progress_cb=progress_cb,
                 _emit_plan=False,
             )
@@ -1092,13 +1170,30 @@ class SproutInstallerEngine:
             ],
         )
         _emit_progress(progress_cb, "step", stepId="resolve", status="in_progress", detail=f"Fetching manifest for {app_id}")
-        _, app_entry, ver_entry = self.catalog_manager.resolve_catalog_entry(
+        cat_manifest, app_entry, ver_entry = self.catalog_manager.resolve_catalog_entry(
             source=source,
             app_id=app_id,
             version=version,
             channel=channel,
             track=track,
         )
+        effective_mvenv_name = mvenv_name
+        if not effective_mvenv_name and isinstance(ver_entry.custom, dict):
+            cv = ver_entry.custom.get("mvenv")
+            if isinstance(cv, str) and cv.strip():
+                effective_mvenv_name = cv.strip()
+        if not effective_mvenv_name and isinstance(app_entry.custom, dict):
+            ca = app_entry.custom.get("mvenv")
+            if isinstance(ca, str) and ca.strip():
+                effective_mvenv_name = ca.strip()
+        mvenv_profile: Optional[MvenvProfileSpec] = None
+        if effective_mvenv_name:
+            mvenv_profile = self.catalog_manager.resolve_mvenv_profile(
+                source=source,
+                mvenv_name=effective_mvenv_name,
+                manifest=cat_manifest,
+                refresh=False,
+            )
         if ver_entry.is_git:
             if not ver_entry.git_url:
                 raise ValueError(
@@ -1188,20 +1283,21 @@ class SproutInstallerEngine:
                 return self.attach_workspace(
                     workspace_dir=app_workspace,
                     app_id=safe_id,
-                    mvenv_name=mvenv_name,
+                    mvenv_name=effective_mvenv_name,
                     base_python=base_python,
                     create_shortcut=create_shortcut,
                     port=port or ver_entry.default_port,
                     dest_dir=install_root,
                     channel=ver_entry.channel,
                     repository_url=ver_entry.git_url,
+                    mvenv_profile=mvenv_profile,
                     progress_cb=progress_cb,
                     _emit_plan=False,
                 )
             return self.install_from_directory(
                 source_dir=app_workspace,
                 dest_dir=install_root,
-                mvenv_name=mvenv_name,
+                mvenv_name=effective_mvenv_name,
                 base_python=base_python,
                 editable=False,
                 create_shortcut=create_shortcut,
@@ -1211,6 +1307,7 @@ class SproutInstallerEngine:
                 source_fingerprint=ver_entry.computed_fingerprint or None,
                 git_branch=ver_entry.git_branch or ver_entry.git_ref,
                 git_commit_sha=ver_entry.git_commit_sha or sync_res.commit_sha or None,
+                mvenv_profile=mvenv_profile,
                 progress_cb=progress_cb,
                 _emit_plan=False,
             )
@@ -1263,7 +1360,7 @@ class SproutInstallerEngine:
                 package_path=bundle_path,
                 dest_dir=dest_dir,
                 expected_sha256=dl_ver.bundle_sha256 or None,
-                mvenv_name=mvenv_name,
+                mvenv_name=effective_mvenv_name,
                 base_python=base_python,
                 create_shortcut=create_shortcut,
                 port=port or dl_ver.default_port,
@@ -1272,6 +1369,7 @@ class SproutInstallerEngine:
                 source_fingerprint=dl_ver.computed_fingerprint or None,
                 git_branch=dl_ver.git_branch or (dl_ver.provenance.git_branch if dl_ver.provenance else None),
                 git_commit_sha=dl_ver.git_commit_sha or (dl_ver.provenance.git_commit_sha if dl_ver.provenance else None),
+                mvenv_profile=mvenv_profile,
                 progress_cb=progress_cb,
                 _emit_plan=False,
             )
@@ -1509,6 +1607,7 @@ class SproutInstallerEngine:
         dest_dir: Optional[Path] = None,
         channel: str = "dev",
         repository_url: Optional[str] = None,
+        mvenv_profile: Optional[MvenvProfileSpec] = None,
         progress_cb: Optional[ProgressCallback] = None,
         _emit_plan: bool = True,
     ) -> InstalledAppRecord:
@@ -1570,7 +1669,9 @@ class SproutInstallerEngine:
         self._ensure_git_tracking(ws_root, resolved_repo_url)
 
         # 3. Ensure mvenv
-        mvenv_rec = self._ensure_mvenv(manifest, mvenv_name, base_python, sovereign=True)
+        mvenv_rec = self._ensure_mvenv(
+            manifest, mvenv_name, base_python, sovereign=True, mvenv_profile=mvenv_profile
+        )
         python_exe = Path(mvenv_rec.python_path).resolve()
         assigned_port = int(
             port
@@ -1595,6 +1696,7 @@ class SproutInstallerEngine:
             src_root=ws_root,
             wheelhouse_dir=None,
             editable=True,
+            mvenv_profile=mvenv_profile,
         )
         _emit_progress(progress_cb, "step", stepId="install", status="completed", detail="Editable package installed")
         _emit_progress(

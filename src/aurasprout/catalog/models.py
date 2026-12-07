@@ -403,6 +403,8 @@ class DistributionConfig:
     create_desktop_shortcut: bool = True
     create_launchers: bool = True
     tags: List[str] = field(default_factory=list)
+    managed_venv_name: Optional[str] = None
+    custom: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "DistributionConfig":
@@ -432,6 +434,12 @@ class DistributionConfig:
             ),
             create_launchers=bool(data.get("createLaunchers", data.get("create_launchers", True))),
             tags=list(data.get("tags") or []),
+            managed_venv_name=(
+                data.get("managedVenvName")
+                or data.get("managed_venv_name")
+                or data.get("managedVenv")
+            ),
+            custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -462,6 +470,10 @@ class DistributionConfig:
             payload["defaultDest"] = self.default_dest
         if self.tags:
             payload["tags"] = list(self.tags)
+        if self.managed_venv_name is not None:
+            payload["managedVenvName"] = self.managed_venv_name
+        if self.custom:
+            payload["custom"] = dict(self.custom)
         return payload
 
 
@@ -594,6 +606,7 @@ class AppManifest:
     website_url: Optional[str] = None
     repository_url: Optional[str] = None
     schema_uri: Optional[str] = None
+    custom: Dict[str, Any] = field(default_factory=dict)
     manifest_dir: Optional[Path] = None
 
     @classmethod
@@ -648,6 +661,7 @@ class AppManifest:
             website_url=data.get("websiteUrl") or data.get("website_url"),
             repository_url=data.get("repositoryUrl") or data.get("repository_url"),
             schema_uri=data.get("$schema"),
+            custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
         )
 
     @classmethod
@@ -696,6 +710,8 @@ class AppManifest:
         payload["distribution"] = self.distribution.to_dict()
         if self.observability is not None:
             payload["observability"] = self.observability.to_dict()
+        if self.custom:
+            payload["custom"] = dict(self.custom)
         return payload
 
     def to_file(self, path: Path) -> None:
@@ -789,6 +805,7 @@ class AppVersionEntry:
     artifacts: List[str] = field(default_factory=list)
     changelog: str = ""
     metadata: Dict[str, str] = field(default_factory=dict)
+    custom: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def is_git(self) -> bool:
@@ -873,6 +890,7 @@ class AppVersionEntry:
             artifacts=list(data.get("artifacts") or []),
             changelog=str(data.get("changelog") or ""),
             metadata={str(k): str(v) for k, v in (data.get("metadata") or {}).items()},
+            custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -928,6 +946,8 @@ class AppVersionEntry:
             payload["changelog"] = self.changelog
         if self.metadata:
             payload["metadata"] = dict(self.metadata)
+        if self.custom:
+            payload["custom"] = dict(self.custom)
         return payload
 
 
@@ -951,6 +971,7 @@ class CatalogAppEntry:
     created_at: str = field(default_factory=now_utc_iso)
     updated_at: str = field(default_factory=now_utc_iso)
     metadata: Dict[str, str] = field(default_factory=dict)
+    custom: Dict[str, Any] = field(default_factory=dict)
 
     def get_version(
         self,
@@ -1034,6 +1055,7 @@ class CatalogAppEntry:
             created_at=str(data.get("createdAt") or data.get("created_at") or now_utc_iso()),
             updated_at=str(data.get("updatedAt") or data.get("updated_at") or now_utc_iso()),
             metadata={str(k): str(v) for k, v in (data.get("metadata") or {}).items()},
+            custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1062,6 +1084,8 @@ class CatalogAppEntry:
             payload["tracks"] = dict(self.tracks)
         if self.metadata:
             payload["metadata"] = dict(self.metadata)
+        if self.custom:
+            payload["custom"] = dict(self.custom)
         return payload
 
 
@@ -1077,6 +1101,7 @@ class CatalogManifest:
     apps: Dict[str, CatalogAppEntry] = field(default_factory=dict)
     attached_sources: List[Dict[str, Any]] = field(default_factory=list)
     metadata: Dict[str, str] = field(default_factory=dict)
+    custom: Dict[str, Any] = field(default_factory=dict)
 
     def get_app(self, app_id: str) -> Optional[CatalogAppEntry]:
         return self.apps.get(app_id)
@@ -1141,6 +1166,7 @@ class CatalogManifest:
             apps=apps,
             attached_sources=list(data.get("attachedSources") or []),
             metadata={str(k): str(v) for k, v in (data.get("metadata") or {}).items()},
+            custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
         )
 
     @classmethod
@@ -1164,6 +1190,8 @@ class CatalogManifest:
             payload["attachedSources"] = list(self.attached_sources)
         if self.metadata:
             payload["metadata"] = dict(self.metadata)
+        if self.custom:
+            payload["custom"] = dict(self.custom)
         return _drop_none(payload) if self.base_url is not None else payload
 
     def to_file(self, path: Path) -> None:
@@ -1172,3 +1200,142 @@ class CatalogManifest:
         tmp = target.with_name(f"{target.name}.tmp")
         tmp.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
         os.replace(tmp, target)
+
+
+def _parse_simple_yaml(raw_yaml: str) -> Dict[str, Any]:
+    """Parse a Python MVenv sidecar YAML document (uses PyYAML if installed, else stdlib fallback)."""
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        loaded = yaml.safe_load(raw_yaml)
+        return loaded if isinstance(loaded, dict) else {}
+    except ImportError:
+        pass
+
+    result: Dict[str, Any] = {}
+    current_list_key: Optional[str] = None
+    for raw_line in raw_yaml.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("- ") and current_list_key is not None:
+            item = stripped[2:].strip()
+            if (item.startswith('"') and item.endswith('"')) or (
+                item.startswith("'") and item.endswith("'")
+            ):
+                item = item[1:-1]
+            result[current_list_key].append(item)
+            continue
+        current_list_key = None
+        if ":" not in stripped:
+            continue
+        key, val = stripped.split(":", 1)
+        key = key.strip()
+        val = val.strip()
+        if val == "" or val == "[]":
+            result[key] = []
+            if val == "":
+                current_list_key = key
+            continue
+        if (val.startswith('"') and val.endswith('"')) or (
+            val.startswith("'") and val.endswith("'")
+        ):
+            val = val[1:-1]
+        elif val.lower() in ("true", "false"):
+            result[key] = val.lower() == "true"
+            continue
+        result[key] = val
+    return result
+
+
+def _dump_simple_yaml(data: Dict[str, Any]) -> str:
+    """Serialize a Python MVenv sidecar spec to clean deterministic YAML."""
+    lines: List[str] = []
+    for key, val in data.items():
+        if val is None:
+            continue
+        if isinstance(val, bool):
+            lines.append(f"{key}: {'true' if val else 'false'}")
+        elif isinstance(val, list):
+            if not val:
+                lines.append(f"{key}: []")
+            else:
+                lines.append(f"{key}:")
+                for item in val:
+                    s = str(item).replace('"', '\\"')
+                    lines.append(f'  - "{s}"')
+        else:
+            s = str(val).replace('"', '\\"')
+            lines.append(f'{key}: "{s}"')
+    return "\n".join(lines) + "\n"
+
+
+@dataclass
+class MvenvProfileSpec:
+    """Python-specific shared MVenv sidecar specification (`mvenvs/<name>.yaml`)."""
+
+    name: str
+    description: str = ""
+    python_version: Optional[str] = None
+    preferred_python: Optional[str] = None
+    sovereign: bool = True
+    constraints: List[str] = field(default_factory=list)
+    packages: List[str] = field(default_factory=list)
+    compatible_apps: List[str] = field(default_factory=list)
+    spec_uri: str = ""
+    sha256: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "MvenvProfileSpec":
+        name = validate_identifier(str(data.get("name") or ""), "mvenv name")
+        return cls(
+            name=name,
+            description=str(data.get("description") or ""),
+            python_version=(
+                str(data.get("pythonVersion") or data.get("python_version")).strip()
+                if (data.get("pythonVersion") or data.get("python_version"))
+                else None
+            ),
+            preferred_python=(
+                str(data.get("preferredPython") or data.get("preferred_python")).strip()
+                if (data.get("preferredPython") or data.get("preferred_python"))
+                else None
+            ),
+            sovereign=bool(data.get("sovereign", True)),
+            constraints=[str(c) for c in (data.get("constraints") or [])],
+            packages=[str(p) for p in (data.get("packages") or [])],
+            compatible_apps=[
+                str(a) for a in (data.get("compatibleApps") or data.get("compatible_apps") or [])
+            ],
+            spec_uri=str(data.get("specUri") or data.get("spec_uri") or f"mvenvs/{name}.yaml"),
+            sha256=str(data.get("sha256") or ""),
+        )
+
+    @classmethod
+    def from_yaml(cls, raw_yaml: str, *, default_name: Optional[str] = None) -> "MvenvProfileSpec":
+        data = _parse_simple_yaml(raw_yaml)
+        if default_name and not data.get("name"):
+            data["name"] = default_name
+        return cls.from_dict(data)
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "name": self.name,
+            "sovereign": self.sovereign,
+        }
+        if self.description:
+            payload["description"] = self.description
+        if self.python_version:
+            payload["pythonVersion"] = self.python_version
+        if self.preferred_python:
+            payload["preferredPython"] = self.preferred_python
+        if self.constraints:
+            payload["constraints"] = list(self.constraints)
+        if self.packages:
+            payload["packages"] = list(self.packages)
+        if self.compatible_apps:
+            payload["compatibleApps"] = list(self.compatible_apps)
+        return payload
+
+    def to_yaml(self) -> str:
+        return _dump_simple_yaml(self.to_dict())
