@@ -738,6 +738,7 @@ class SproutSupervisor:
                 text=True,
                 shell=False,
                 timeout=5,
+                creationflags=windowless_creationflags(),
             )
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()

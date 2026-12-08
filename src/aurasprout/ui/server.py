@@ -1096,6 +1096,64 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"url": str(target_url), "removed": removed})
                 return
 
+        if method == "GET" and path == "/api/v1/tray/settings":
+            from aurasprout.ui.tray import TraySettingsStore, is_tray_running
+
+            store = TraySettingsStore(st.paths)
+            pid = is_tray_running(st.paths)
+            self._send_json(
+                200,
+                {
+                    "running": pid is not None,
+                    "pid": pid,
+                    "settings": store.load_settings(),
+                    "state": store.load_state(),
+                },
+            )
+            return
+
+        if method == "POST" and path == "/api/v1/tray/settings":
+            from aurasprout.ui.tray import (
+                TraySettingsStore,
+                apply_login_autostart,
+                ensure_tray_running,
+                is_tray_running,
+                stop_running_tray,
+            )
+
+            body = self._read_json()
+            store = TraySettingsStore(st.paths)
+            if "autoStartOnLogin" in body and body["autoStartOnLogin"] is not None:
+                apply_login_autostart(bool(body["autoStartOnLogin"]))
+            saved = store.save_settings(body)
+            if body.get("stopTray"):
+                stop_running_tray(st.paths)
+            elif body.get("startTray") or saved.get("autoStartOnDesktop"):
+                ensure_tray_running(st.paths)
+            pid = is_tray_running(st.paths)
+            self._send_json(
+                200,
+                {
+                    "running": pid is not None,
+                    "pid": pid,
+                    "settings": saved,
+                    "state": store.load_state(),
+                },
+            )
+            return
+
+        if method == "POST" and path == "/api/v1/tray/sync":
+            from aurasprout.ui.tray import SproutTrayAgent
+
+            tray_state = SproutTrayAgent(
+                paths=st.paths,
+                catalog_manager=st.catalog_manager,
+                sources_registry=st.sources_registry,
+                apps_registry=st.registry,
+            ).sync_and_notify()
+            self._send_json(200, {"state": tray_state})
+            return
+
         if method == "GET" and path == "/api/v1/catalog/sync-status":
             self._send_json(200, st.get_sync_status())
             return

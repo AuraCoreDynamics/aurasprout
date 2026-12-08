@@ -1071,6 +1071,12 @@ class SproutDesktopHub:
         self.refresh_sources()
         self._refresh_process_tree()
         self._schedule_process_poll()
+        try:
+            from aurasprout.ui.tray import ensure_tray_running
+
+            ensure_tray_running(self.paths)
+        except Exception as exc:
+            _LOG.debug("Tray auto-start skipped: %s", exc)
 
     def close(self) -> None:
         self._closed = True

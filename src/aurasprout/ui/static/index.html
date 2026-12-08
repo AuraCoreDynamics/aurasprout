@@ -1464,6 +1464,23 @@
 
           <div class="card">
             <div class="card-header">
+              <h2 class="card-title">Background Sync &amp; OS Tray Agent</h2>
+              <span id="tray-status-badge" class="badge">Checking...</span>
+            </div>
+            <div class="inline-row" style="gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem;">
+              <label class="check-label"><input id="tray-opt-desktop" type="checkbox" checked /> Start Tray with Desktop (opt-out)</label>
+              <label class="check-label"><input id="tray-opt-login" type="checkbox" /> Start Tray at OS Login (opt-in)</label>
+              <label class="check-label"><input id="tray-opt-notify" type="checkbox" checked /> OS Update Toast Notifications</label>
+            </div>
+            <div class="inline-row" style="gap: 0.6rem;">
+              <button id="btn-tray-save" type="button">Save Tray Settings</button>
+              <button id="btn-tray-sync-now" type="button">Sync &amp; Check Updates</button>
+              <span id="tray-sync-summary" class="muted"></span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
               <h2 class="card-title">Publish to Local Catalog</h2>
             </div>
             <div class="toolbar" style="margin-bottom:10px;">

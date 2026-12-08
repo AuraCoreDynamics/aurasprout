@@ -137,6 +137,12 @@ def launch_pywebview_hub(
 ) -> int:
     """Launch AuraSprout Desktop Hub via pywebview (no TCP), falling back to browser on error."""
     _set_windows_app_user_model_id()
+    try:
+        from aurasprout.ui.tray import ensure_tray_running
+
+        ensure_tray_running(paths)
+    except Exception as exc:
+        _LOG.debug("Tray auto-start skipped: %s", exc)
     ui_state = ManagementServerState(paths=paths)
 
     if force_browser:

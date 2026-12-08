@@ -421,13 +421,59 @@
     });
   }
 
+  async function loadTraySettings() {
+    var badge = document.getElementById("tray-status-badge");
+    var desktopChk = document.getElementById("tray-opt-desktop");
+    var loginChk = document.getElementById("tray-opt-login");
+    var notifyChk = document.getElementById("tray-opt-notify");
+    var summary = document.getElementById("tray-sync-summary");
+    if (!badge) return;
+    try {
+      var data = await apiJson("/api/v1/tray/settings");
+      var s = data.settings || {};
+      var st = data.state || {};
+      if (desktopChk) desktopChk.checked = s.autoStartOnDesktop !== false;
+      if (loginChk) loginChk.checked = !!s.autoStartOnLogin;
+      if (notifyChk) notifyChk.checked = s.notificationsEnabled !== false;
+      badge.textContent = data.running ? ("Running (PID " + data.pid + ")") : "Stopped";
+      badge.className = "badge " + (data.running ? "ok" : "");
+      if (summary) {
+        var updCount = Array.isArray(st.availableUpdates) ? st.availableUpdates.length : 0;
+        summary.textContent = st.lastSyncAt
+          ? ("Last sync: " + st.lastSyncAt.slice(0, 19).replace("T", " ") + " UTC • " + updCount + " update(s)")
+          : "Not synced yet";
+      }
+    } catch (_e) {
+      badge.textContent = "Unavailable";
+    }
+  }
+
+  async function saveTraySettings() {
+    var desktopChk = document.getElementById("tray-opt-desktop");
+    var loginChk = document.getElementById("tray-opt-login");
+    var notifyChk = document.getElementById("tray-opt-notify");
+    var payload = {
+      autoStartOnDesktop: desktopChk ? !!desktopChk.checked : true,
+      autoStartOnLogin: loginChk ? !!loginChk.checked : false,
+      notificationsEnabled: notifyChk ? !!notifyChk.checked : true
+    };
+    await apiJson("/api/v1/tray/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    await loadTraySettings();
+    showToast("Saved tray & background sync settings", false);
+  }
+
   async function refreshAll() {
     await Promise.all([
       loadApps(),
       loadSources(),
       loadCatalog(),
       loadRuntimes(),
-      loadProcesses()
+      loadProcesses(),
+      loadTraySettings()
     ]);
     await loadAllMasServices();
     renderAppsList();
@@ -1835,6 +1881,16 @@
         return loadCatalog();
       }).catch(function () {});
     }, 600000);
+    var saveTrayBtn = document.getElementById("btn-tray-save");
+    var syncTrayBtn = document.getElementById("btn-tray-sync-now");
+    if (saveTrayBtn) saveTrayBtn.addEventListener("click", function () { runAction(saveTraySettings); });
+    if (syncTrayBtn) syncTrayBtn.addEventListener("click", function () {
+      runAction(async function () {
+        await apiJson("/api/v1/tray/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+        await loadTraySettings();
+        showToast("Background catalog sync & update check completed", false);
+      });
+    });
     if (await exchangeTokenIfPresent()) {
       await refreshAll();
     }

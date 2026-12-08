@@ -142,6 +142,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_supd.add_argument("--json", action="store_true", help="Emit JSON output")
 
+    p_tray = subparsers.add_parser(
+        "tray",
+        help="Run or manage the AuraSprout OS Tray & background catalog sync agent",
+    )
+    p_tray.add_argument("--status", action="store_true", help="Print tray status and exit")
+    p_tray.add_argument("--stop", action="store_true", help="Stop running tray agent and exit")
+    p_tray.add_argument("--sync-now", action="store_true", help="Run one sync/update check and exit")
+    p_tray.add_argument("--json", action="store_true", help="Emit JSON output")
+
     p_su = subparsers.add_parser(
         "self-uninstall", help="Full cleanup/uninstall of AuraSprout user & OS state"
     )
@@ -321,6 +330,45 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"({report['install_dir']})"
             )
         return 0
+
+    if args.command == "tray":
+        from aurasprout.ui.tray import (
+            SproutTrayAgent,
+            TraySettingsStore,
+            is_tray_running,
+            launch_tray_agent,
+            stop_running_tray,
+        )
+
+        if args.stop:
+            stopped = stop_running_tray(paths)
+            if args.json:
+                print(json.dumps({"stopped": stopped}, indent=2))
+            else:
+                print(f"Stopped tray agent: {stopped}")
+            return 0
+        if args.status:
+            store = TraySettingsStore(paths)
+            pid = is_tray_running(paths)
+            payload = {
+                "running": pid is not None,
+                "pid": pid,
+                "settings": store.load_settings(),
+                "state": store.load_state(),
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"Tray running: {payload['running']} (PID: {pid})")
+            return 0
+        if args.sync_now:
+            st = SproutTrayAgent(paths=paths).sync_and_notify()
+            if args.json:
+                print(json.dumps(st, indent=2))
+            else:
+                print(f"Synced: {len(st.get('availableUpdates', []))} update(s) available")
+            return 0
+        return launch_tray_agent(paths=paths)
 
     if args.command == "self-uninstall" or (
         args.command == "cleanup" and args.cleanup_cmd == "self"

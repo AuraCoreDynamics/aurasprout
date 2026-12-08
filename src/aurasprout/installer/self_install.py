@@ -490,6 +490,12 @@ def install_standalone(
                 )
 
         if reuse_existing_venv:
+            try:
+                from aurasprout.ui.tray import stop_running_tray
+
+                stop_running_tray(paths)
+            except Exception:
+                pass
             subprocess.run(
                 [str(venv_py), "-m", "pip", "uninstall", "-y", "aurasprout"],
                 env=venv_env,
@@ -507,7 +513,11 @@ def install_standalone(
             if not install_deps:
                 has_seed = (
                     subprocess.run(
-                        [str(venv_py), "-c", "import auraseed, pydantic, httpx, setuptools"],
+                        [
+                            str(venv_py),
+                            "-c",
+                            "import auraseed, pydantic, httpx, setuptools, webview, pystray, PIL",
+                        ],
                         env=venv_env,
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
@@ -1341,7 +1351,14 @@ def uninstall_self(
         if reg_bin:
             path_dirs_to_strip.append(Path(reg_bin).resolve())
 
-    # 1. Unregister AuraSprout itself and uninstall every registered application cleanly
+    # 1. Stop any running Tray MAS, remove login autostart, and uninstall apps
+    try:
+        from aurasprout.ui.tray import apply_login_autostart, stop_running_tray
+
+        stop_running_tray(paths)
+        apply_login_autostart(False)
+    except Exception:
+        pass
     if paths.installed_registry_file.exists():
         apps_registry = InstalledAppsRegistry(paths=paths)
         apps_registry.unregister("aurasprout")
