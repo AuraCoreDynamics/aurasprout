@@ -403,6 +403,7 @@ class DistributionConfig:
     create_desktop_shortcut: bool = True
     create_launchers: bool = True
     tags: List[str] = field(default_factory=list)
+    artifact_targets: List[str] = field(default_factory=list)
     managed_venv_name: Optional[str] = None
     custom: Dict[str, Any] = field(default_factory=dict)
 
@@ -434,6 +435,9 @@ class DistributionConfig:
             ),
             create_launchers=bool(data.get("createLaunchers", data.get("create_launchers", True))),
             tags=list(data.get("tags") or []),
+            artifact_targets=list(
+                data.get("artifactTargets") or data.get("artifact_targets") or []
+            ),
             managed_venv_name=(
                 data.get("managedVenvName")
                 or data.get("managed_venv_name")
@@ -470,6 +474,8 @@ class DistributionConfig:
             payload["defaultDest"] = self.default_dest
         if self.tags:
             payload["tags"] = list(self.tags)
+        if self.artifact_targets:
+            payload["artifactTargets"] = list(self.artifact_targets)
         if self.managed_venv_name is not None:
             payload["managedVenvName"] = self.managed_venv_name
         if self.custom:
@@ -776,6 +782,57 @@ class SnapshotProvenance:
 
 
 @dataclass
+class DistributionArtifact:
+    """Typed distribution artifact (e.g. apkg, zip, exe, msi) for a catalog release."""
+
+    kind: str
+    filename: str
+    sha256: str
+    size_bytes: int
+    url: str = ""
+    platform: Optional[str] = None
+    arch: Optional[str] = None
+    label: Optional[str] = None
+    primary: bool = False
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "DistributionArtifact":
+        return cls(
+            kind=str(data.get("kind") or "apkg"),
+            filename=str(data.get("filename") or ""),
+            sha256=str(data.get("sha256") or ""),
+            size_bytes=int(
+                data.get("sizeBytes")
+                if data.get("sizeBytes") is not None
+                else data.get("size_bytes", 0)
+            ),
+            url=str(data.get("url") or ""),
+            platform=data.get("platform"),
+            arch=data.get("arch"),
+            label=data.get("label"),
+            primary=bool(data.get("primary", False)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "kind": self.kind,
+            "filename": self.filename,
+            "sha256": self.sha256,
+            "sizeBytes": int(self.size_bytes),
+            "primary": self.primary,
+        }
+        if self.url:
+            payload["url"] = self.url
+        if self.platform:
+            payload["platform"] = self.platform
+        if self.arch:
+            payload["arch"] = self.arch
+        if self.label:
+            payload["label"] = self.label
+        return payload
+
+
+@dataclass
 class AppVersionEntry:
     """Catalog version entry matching `catalog.schema.json#/definitions/appVersionEntry`."""
 
@@ -803,6 +860,7 @@ class AppVersionEntry:
     delta_from_version: Optional[str] = None
     subprojects: List[str] = field(default_factory=list)
     artifacts: List[str] = field(default_factory=list)
+    distribution_artifacts: List[DistributionArtifact] = field(default_factory=list)
     changelog: str = ""
     metadata: Dict[str, str] = field(default_factory=dict)
     custom: Dict[str, Any] = field(default_factory=dict)
@@ -888,6 +946,11 @@ class AppVersionEntry:
             delta_from_version=data.get("deltaFromVersion") or data.get("delta_from_version"),
             subprojects=list(data.get("subprojects") or []),
             artifacts=list(data.get("artifacts") or []),
+            distribution_artifacts=[
+                DistributionArtifact.from_dict(d)
+                for d in (data.get("distributionArtifacts") or data.get("distribution_artifacts") or [])
+                if isinstance(d, dict)
+            ],
             changelog=str(data.get("changelog") or ""),
             metadata={str(k): str(v) for k, v in (data.get("metadata") or {}).items()},
             custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
@@ -942,6 +1005,8 @@ class AppVersionEntry:
             payload["subprojects"] = list(self.subprojects)
         if self.artifacts:
             payload["artifacts"] = list(self.artifacts)
+        if self.distribution_artifacts:
+            payload["distributionArtifacts"] = [d.to_dict() for d in self.distribution_artifacts]
         if self.changelog:
             payload["changelog"] = self.changelog
         if self.metadata:

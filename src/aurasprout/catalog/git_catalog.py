@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,17 +126,23 @@ def _run_git_raw(
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd) if cwd is not None else None,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        shell=False,
-        timeout=timeout,
-        env=env,
-        creationflags=windowless_creationflags(),
-    )
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd) if cwd is not None else None,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=timeout,
+            env=env,
+            creationflags=windowless_creationflags(),
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "Git executable ('git') was not found in PATH. "
+            "Install Git or use an HTTP/HTTPS catalog URL."
+        ) from exc
 
 
 def _run_git(
@@ -150,7 +158,239 @@ def _run_git(
     return proc
 
 
+def _has_git_cli() -> bool:
+    return shutil.which("git") is not None
+
+
+def _dulwich_head_sha(repo_dir: Path) -> str:
+    from dulwich.repo import Repo
+
+    with Repo(str(repo_dir)) as r:
+        try:
+            return r.head().decode("ascii")
+        except KeyError:
+            return ""
+
+
+def _dulwich_current_branch(repo_dir: Path) -> str:
+    from dulwich.repo import Repo
+
+    with Repo(str(repo_dir)) as r:
+        try:
+            chain, _ = r.refs.follow(b"HEAD")
+        except KeyError:
+            return ""
+        for ref_name in chain:
+            if ref_name.startswith(b"refs/heads/"):
+                return ref_name[len(b"refs/heads/") :].decode("utf-8", errors="replace")
+        return ""
+
+
+def _dulwich_origin_url(repo_dir: Path) -> str:
+    from dulwich.repo import Repo
+
+    with Repo(str(repo_dir)) as r:
+        cfg = r.get_config()
+        try:
+            raw = cfg.get((b"remote", b"origin"), b"url")
+            return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+        except KeyError:
+            return ""
+
+
+def _dulwich_repo_status(repo_dir: Path) -> Dict[str, Any]:
+    from dulwich import porcelain
+
+    branch = _dulwich_current_branch(repo_dir)
+    head = _dulwich_head_sha(repo_dir)
+    remote_url = _dulwich_origin_url(repo_dir)
+    st = porcelain.status(str(repo_dir))
+    dirty = bool(
+        st.staged.get("add")
+        or st.staged.get("delete")
+        or st.staged.get("modify")
+        or st.unstaged
+        or st.untracked
+    )
+    return {
+        "isGit": True,
+        "dirty": dirty,
+        "ahead": 0,
+        "branch": branch,
+        "commitSha": head,
+        "remoteUrl": remote_url,
+    }
+
+
+def _dulwich_ls_remote_refs(remote_url: str) -> Dict[str, str]:
+    from dulwich import porcelain
+
+    res = porcelain.ls_remote(remote_url, quiet=True)
+    refs: Dict[str, str] = {}
+    for ref_b, sha_b in res.refs.items():
+        ref_str = ref_b.decode("utf-8", errors="replace")
+        if ref_str.startswith(("refs/heads/", "refs/tags/")):
+            refs[ref_str] = sha_b.decode("ascii")
+    return refs
+
+
+def _dulwich_checkout_commit(
+    repo_dir: Path, commit_sha: bytes, *, branch: Optional[str] = None
+) -> str:
+    from dulwich import porcelain
+    from dulwich.repo import Repo
+
+    with Repo(str(repo_dir)) as r:
+        if branch:
+            branch_ref = f"refs/heads/{branch}".encode("utf-8")
+            r.refs[branch_ref] = commit_sha
+            r.refs.set_symbolic_ref(b"HEAD", branch_ref)
+        else:
+            r.refs[b"HEAD"] = commit_sha
+        porcelain.reset(r, mode="hard", treeish=commit_sha)
+    return commit_sha.decode("ascii")
+
+
+def _dulwich_sync_checkout(
+    remote_url: str,
+    dest_dir: Path,
+    *,
+    branch: Optional[str] = None,
+    commit_sha: Optional[str] = None,
+    pin_commit: bool = False,
+    refresh: bool = True,
+    action_on_update: str = "fetch",
+) -> GitSyncResult:
+    from dulwich import porcelain
+    from dulwich.repo import Repo
+
+    target = Path(dest_dir).resolve()
+    if not (target / ".git").is_dir():
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        clone_branch = branch.encode("utf-8") if (branch and not (pin_commit and commit_sha)) else None
+        try:
+            with porcelain.clone(
+                remote_url,
+                str(target),
+                checkout=True,
+                branch=clone_branch,
+                errstream=io.BytesIO(),
+            ):
+                pass
+        except Exception:
+            if not clone_branch:
+                raise
+            shutil.rmtree(target, ignore_errors=True)
+            with porcelain.clone(
+                remote_url,
+                str(target),
+                checkout=True,
+                errstream=io.BytesIO(),
+            ):
+                pass
+            if not (pin_commit and commit_sha):
+                with Repo(str(target)) as r:
+                    cand = f"refs/remotes/origin/{branch}".encode("utf-8")
+                    if cand in r.refs:
+                        _dulwich_checkout_commit(target, r.refs[cand], branch=branch)
+
+        if pin_commit and commit_sha:
+            sha_bytes = commit_sha.encode("ascii")
+            with Repo(str(target)) as r:
+                if sha_bytes not in r.object_store:
+                    raise RuntimeError(
+                        f"Pinned commit {commit_sha} is unreachable on remote {remote_url!r}."
+                    )
+            sha_out = _dulwich_checkout_commit(target, sha_bytes, branch=None)
+            return GitSyncResult(
+                repo_dir=target,
+                remote_url=remote_url,
+                branch=branch or "",
+                commit_sha=sha_out,
+                action="clone",
+                changed=True,
+            )
+
+        active_branch = branch or _dulwich_current_branch(target)
+        return GitSyncResult(
+            repo_dir=target,
+            remote_url=remote_url,
+            branch=active_branch,
+            commit_sha=_dulwich_head_sha(target),
+            action="clone",
+            changed=True,
+        )
+
+    before_sha = _dulwich_head_sha(target)
+    if not refresh:
+        return GitSyncResult(
+            repo_dir=target,
+            remote_url=remote_url,
+            branch=branch or _dulwich_current_branch(target),
+            commit_sha=before_sha,
+            action="cached",
+            changed=False,
+        )
+
+    fetch_res = porcelain.fetch(
+        str(target),
+        remote_location=remote_url,
+        prune=True,
+        quiet=True,
+        errstream=io.BytesIO(),
+    )
+    if pin_commit and commit_sha:
+        sha_bytes = commit_sha.encode("ascii")
+        with Repo(str(target)) as r:
+            if sha_bytes not in r.object_store:
+                raise RuntimeError(
+                    f"Pinned commit {commit_sha} is unreachable on remote {remote_url!r}."
+                )
+        after_sha = _dulwich_checkout_commit(target, sha_bytes, branch=None)
+        return GitSyncResult(
+            repo_dir=target,
+            remote_url=remote_url,
+            branch=branch or "",
+            commit_sha=after_sha,
+            action=action_on_update,
+            changed=before_sha != after_sha,
+        )
+
+    resolved_branch = branch or _dulwich_current_branch(target)
+    target_sha: Optional[bytes] = None
+    with Repo(str(target)) as r:
+        if resolved_branch:
+            for ref_cand in (
+                f"refs/remotes/origin/{resolved_branch}".encode("utf-8"),
+                f"refs/heads/{resolved_branch}".encode("utf-8"),
+            ):
+                if ref_cand in fetch_res.refs:
+                    target_sha = fetch_res.refs[ref_cand]
+                    break
+                if ref_cand in r.refs:
+                    target_sha = r.refs[ref_cand]
+                    break
+        if target_sha is None and b"HEAD" in fetch_res.refs:
+            target_sha = fetch_res.refs[b"HEAD"]
+    if target_sha is not None:
+        after_sha = _dulwich_checkout_commit(target, target_sha, branch=resolved_branch or None)
+    else:
+        after_sha = _dulwich_head_sha(target)
+    return GitSyncResult(
+        repo_dir=target,
+        remote_url=remote_url,
+        branch=resolved_branch or _dulwich_current_branch(target),
+        commit_sha=after_sha,
+        action=action_on_update,
+        changed=before_sha != after_sha,
+    )
+
+
 def _head_sha(repo_dir: Path, timeout: float = 15.0) -> str:
+    if not _has_git_cli():
+        return _dulwich_head_sha(repo_dir)
     try:
         res = _run_git(["rev-parse", "HEAD"], cwd=repo_dir, timeout=timeout)
         return res.stdout.strip()
@@ -159,6 +399,8 @@ def _head_sha(repo_dir: Path, timeout: float = 15.0) -> str:
 
 
 def _current_branch(repo_dir: Path, timeout: float = 15.0) -> str:
+    if not _has_git_cli():
+        return _dulwich_current_branch(repo_dir)
     try:
         res = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, timeout=timeout)
         name = res.stdout.strip()
@@ -211,6 +453,8 @@ def git_repo_status(repo_dir: Path, timeout: float = 15.0) -> Dict[str, Any]:
             "commitSha": "",
             "remoteUrl": "",
         }
+    if not _has_git_cli():
+        return _dulwich_repo_status(target)
     branch = _current_branch(target, timeout=timeout)
     head = _head_sha(target, timeout=timeout)
     dirty_proc = _run_git_raw(["status", "--porcelain"], cwd=target, timeout=timeout)
@@ -247,8 +491,10 @@ def git_checkout_dir_for(source: str, cache_root: Path, *, branch: Optional[str]
 
 
 def ls_remote_refs(git_url: str, timeout: float = 30.0) -> Dict[str, str]:
-    """Query remote heads and tags via `git ls-remote` without mutating any catalog/checkout."""
+    """Query remote heads and tags via `git ls-remote` (or Dulwich fallback) without mutating any catalog/checkout."""
     remote_url, _ = parse_git_source(git_url)
+    if not _has_git_cli():
+        return _dulwich_ls_remote_refs(remote_url)
     proc = _run_git(["ls-remote", "--heads", "--tags", remote_url], timeout=timeout)
     refs: Dict[str, str] = {}
     for line in proc.stdout.splitlines():
@@ -266,10 +512,18 @@ def read_git_head_info(repo_dir: Path, timeout: float = 15.0) -> Dict[str, str]:
     """Return local branch and HEAD SHA for a directory inside a Git repo (empty values if none)."""
     target = Path(repo_dir).resolve()
     if not is_local_git_repo(target) and not (target / ".git").exists():
+        if not _has_git_cli():
+            return {"remoteUrl": "", "branch": "", "commitSha": ""}
         # Walk up to check parent repo when subdir inside monorepo
         probe = _run_git_raw(["rev-parse", "--is-inside-work-tree"], cwd=target, timeout=timeout)
         if probe.returncode != 0 or probe.stdout.strip().lower() != "true":
             return {"remoteUrl": "", "branch": "", "commitSha": ""}
+    if not _has_git_cli():
+        return {
+            "remoteUrl": _dulwich_origin_url(target),
+            "branch": _dulwich_current_branch(target),
+            "commitSha": _dulwich_head_sha(target),
+        }
     sha = _head_sha(target, timeout=timeout)
     branch = _current_branch(target, timeout=timeout)
     remote = _run_git_raw(["remote", "get-url", "origin"], cwd=target, timeout=timeout)
@@ -293,6 +547,21 @@ def clone_or_update_git_app(
     remote_url, target_ref = parse_git_source(git_url, branch=ref)
     pinned_sha = _validate_git_arg(commit_sha, "commitSha") if commit_sha else None
     target = Path(dest_dir).resolve()
+    if not _has_git_cli():
+        if (target / ".git").is_dir() and _dulwich_repo_status(target)["dirty"]:
+            raise RuntimeError(
+                f"Editable checkout at {target} has uncommitted local changes; "
+                "commit or stash them before updating."
+            )
+        return _dulwich_sync_checkout(
+            remote_url,
+            target,
+            branch=target_ref,
+            commit_sha=pinned_sha,
+            pin_commit=pin_commit,
+            refresh=True,
+            action_on_update="pull",
+        )
 
     def _checkout_pinned(repo_dir: Path, sha: str) -> str:
         chk_obj = _run_git_raw(["cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo_dir, timeout=15.0)
@@ -441,6 +710,14 @@ def sync_git_checkout(
     key_material = f"{remote_url}#{target_branch or ''}".encode("utf-8")
     digest = hashlib.sha256(key_material).hexdigest()[:16]
     checkout_dir = validate_within_root(root, digest)
+    if not _has_git_cli():
+        return _dulwich_sync_checkout(
+            remote_url,
+            checkout_dir,
+            branch=target_branch,
+            refresh=refresh,
+            action_on_update="fetch",
+        )
 
     if not (checkout_dir / ".git").is_dir():
         if checkout_dir.exists():
@@ -540,6 +817,20 @@ def pull_git_repo(
         parsed_url, frag_branch = parse_git_source(remote_url, branch=parsed_branch)
         parsed_branch = frag_branch or parsed_branch
 
+    if not _has_git_cli():
+        eff_url = parsed_url or (_dulwich_origin_url(target) if (target / ".git").is_dir() else "")
+        if not eff_url:
+            raise ValueError(
+                f"Directory {target} is not a Git repository and no remote URL was provided"
+            )
+        return _dulwich_sync_checkout(
+            eff_url,
+            target,
+            branch=parsed_branch,
+            refresh=True,
+            action_on_update="pull",
+        )
+
     had_git = (target / ".git").is_dir()
     if not had_git:
         if not parsed_url:
@@ -627,6 +918,20 @@ def push_git_repo(
     if remote_url:
         parsed_url, frag_branch = parse_git_source(remote_url, branch=parsed_branch)
         parsed_branch = frag_branch or parsed_branch
+
+    if not _has_git_cli():
+        eff_url = parsed_url or (_dulwich_origin_url(target) if (target / ".git").is_dir() else "")
+        if not eff_url:
+            raise ValueError(
+                f"Directory {target} is not a Git repository and no remote URL was provided"
+            )
+        return _dulwich_sync_checkout(
+            eff_url,
+            target,
+            branch=parsed_branch,
+            refresh=True,
+            action_on_update="pull",
+        )
 
     if not (target / ".git").is_dir():
         if not parsed_url:

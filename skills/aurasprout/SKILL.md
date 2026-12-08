@@ -51,6 +51,7 @@ aurasprout cleanup app <appId> --json
 | Task | Command |
 | :--- | :--- |
 | **Standalone self-install** | `aurasprout self-install --add-to-path --shortcut --json` |
+| **Standalone self-update** | `aurasprout self-update --channel stable --json` |
 | **Standalone self-uninstall** | `aurasprout self-uninstall --yes --json` |
 | **Install from local repo or `.apkg`** | `aurasprout install <path_or_apkg> --shortcut --json` |
 | **Attach live workspace** | `aurasprout attach <workspace_dir> --json` |
@@ -62,17 +63,20 @@ aurasprout cleanup app <appId> --json
 | **Cleanup single app (`cleanup app`)** | `aurasprout cleanup app <appId> --json` |
 | **Cleanup AuraSprout (`cleanup self`)** | `aurasprout cleanup self --yes --json` |
 | **Start Management Web UI (`ui`)** | `aurasprout ui --port 8765 --json` |
-| **Launch Tkinter Desktop Hub (`desktop`)** | `aurasprout desktop` |
+| **Launch Desktop Hub (`desktop`)** | `aurasprout desktop` |
+| **Launch Legacy Tkinter Hub (`tk`)** | `aurasprout tk` |
 | **Start Tier 2 IPC Bridge (`ipc`)** | `aurasprout ipc --port 0` |
 
 ### CLI Subcommand Reference
 
 - `self-install`: Cleanroom standalone user-space installation of AuraSprout.
+- `self-update`: Update an existing standalone AuraSprout installation from an attached or specified catalog (`--check` supported).
 - `self-uninstall`: Full cleanup/uninstall of AuraSprout user & OS state.
 - `cleanup` (`app`, `self`): Clean up an installed `app` (`aurasprout cleanup app <appId>`) or AuraSprout `self` (`aurasprout cleanup self --yes`).
 - `app`: Subcommand under `cleanup` (`aurasprout cleanup app <appId> --json`).
 - `ui`: Start Tier 3 loopback Management Web UI server (app/catalog management, manual MAS launch, process monitor, log tailing, and OS tree-kill).
-- `desktop`: Launch AuraSprout Tkinter Desktop Hub (composing AuraSeed, plus Processes & Monitor and MAS Services tabs).
+- `desktop`: Launch AuraSprout Desktop Hub (`pywebview` with browser fallback; `--tk` for legacy Tkinter).
+- `tk`: Launch legacy AuraSprout Tkinter Desktop Hub.
 - `ipc`: Start standalone Tier 2 loopback off-grid IPC bridge server and SQLite event store (`ops.logs.error`, `ops.lifecycle.crash`, `ops.perf.anomaly`).
 
 ---

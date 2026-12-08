@@ -79,6 +79,17 @@ def configure_logging(
     )
     setattr(handler, _HANDLER_ATTR, target_norm)
     root_logger.addHandler(handler)
+    handler.emit(
+        logging.LogRecord(
+            name="aurasprout",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=0,
+            msg="AuraSprout logging initialized -> %s",
+            args=(str(log_file),),
+            exc_info=None,
+        )
+    )
 
     if not _HOOKS_INSTALLED:
         _HOOKS_INSTALLED = True

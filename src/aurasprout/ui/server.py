@@ -1010,6 +1010,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     v_entry = app.get_version(channel=channel)
                     seen[app.app_id] = _serialize_catalog_app(app, v_entry, "local")
 
+            source_errors: List[Dict[str, str]] = []
             if source_filter != "local":
                 for src_item in st.sources_registry.list_sources():
                     if source_filter and src_item["url"] != source_filter:
@@ -1020,9 +1021,13 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                             branch=src_item.get("branch"),
                         )
                     except Exception as exc:
-                        _LOG.debug(
-                            "Skipping unreachable catalog source %s: %s", src_item["url"], exc
+                        _LOG.warning(
+                            "Failed to load catalog source %s: %s",
+                            src_item["url"],
+                            exc,
+                            exc_info=True,
                         )
+                        source_errors.append({"url": src_item["url"], "error": str(exc)})
                         continue
                     for app in remote_manifest.apps.values():
                         v_entry = app.get_version(channel=channel)
@@ -1040,7 +1045,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                             if q.lower() not in hay:
                                 continue
                         seen[app.app_id] = _serialize_catalog_app(app, v_entry, src_item["url"])
-            self._send_json(200, {"apps": list(seen.values())})
+            self._send_json(200, {"apps": list(seen.values()), "errors": source_errors})
             return
 
         if path == "/api/v1/catalog/sources":
@@ -1058,6 +1063,12 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     set_default=bool(body.get("isDefault", False)),
                     branch=body.get("branch"),
                     kind=body.get("kind"),
+                )
+                _LOG.info(
+                    "Attached catalog source %s (label=%s, branch=%s)",
+                    src.get("url"),
+                    src.get("label"),
+                    src.get("branch"),
                 )
                 self._send_json(200, src)
                 return

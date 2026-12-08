@@ -16,6 +16,7 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import Optional
 
 from aurasprout.catalog.crypto import compute_sha256
 
@@ -296,6 +297,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 # Add bundled packages to PYTHONPATH
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -340,6 +342,26 @@ if __name__ == "__main__":
 """
 
 
+def _stage_installer_payload(
+    stage_dir: Path,
+    aurasprout_dir: Path,
+    auraseed_dir: Path,
+) -> None:
+    """Stage setup scripts and bundled packages into *stage_dir*."""
+    (stage_dir / "setup.bat").write_text(SETUP_BAT_TEMPLATE, encoding="utf-8")
+    (stage_dir / "setup.ps1").write_text(SETUP_PS1_TEMPLATE, encoding="utf-8")
+    (stage_dir / "setup.sh").write_text(SETUP_SH_TEMPLATE, encoding="utf-8")
+    (stage_dir / "setup.py").write_text(SETUP_PY_TEMPLATE, encoding="utf-8")
+
+    pkg_dir = stage_dir / "packages"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    ignore = shutil.ignore_patterns(
+        "__pycache__", "*.pyc", ".git", ".pytest_cache", ".venv", "venv", "dist", "build", "pip"
+    )
+    shutil.copytree(aurasprout_dir, pkg_dir / "aurasprout", dirs_exist_ok=True, ignore=ignore)
+    shutil.copytree(auraseed_dir, pkg_dir / "auraseed", dirs_exist_ok=True, ignore=ignore)
+
+
 def build_native_installer_zip(
     out_dir: Path,
     aurasprout_dir: Path,
@@ -353,39 +375,8 @@ def build_native_installer_zip(
 
     stage_dir = Path(tempfile.mkdtemp(prefix="sprout_bundle_"))
     try:
-        # Write setup scripts
-        (stage_dir / "setup.bat").write_text(SETUP_BAT_TEMPLATE, encoding="utf-8")
-        (stage_dir / "setup.ps1").write_text(SETUP_PS1_TEMPLATE, encoding="utf-8")
-        (stage_dir / "setup.sh").write_text(SETUP_SH_TEMPLATE, encoding="utf-8")
-        (stage_dir / "setup.py").write_text(SETUP_PY_TEMPLATE, encoding="utf-8")
+        _stage_installer_payload(stage_dir, aurasprout_dir, auraseed_dir)
 
-        # Copy bundled packages
-        pkg_dir = stage_dir / "packages"
-        pkg_dir.mkdir(parents=True, exist_ok=True)
-
-        # aurasprout
-        dest_sprout = pkg_dir / "aurasprout"
-        shutil.copytree(
-            aurasprout_dir,
-            dest_sprout,
-            dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns(
-                "__pycache__", "*.pyc", ".git", ".pytest_cache", ".venv", "venv", "dist", "build"
-            ),
-        )
-
-        # auraseed
-        dest_seed = pkg_dir / "auraseed"
-        shutil.copytree(
-            auraseed_dir,
-            dest_seed,
-            dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns(
-                "__pycache__", "*.pyc", ".git", ".pytest_cache", ".venv", "venv", "dist", "build"
-            ),
-        )
-
-        # Create zip archive
         if zip_path.exists():
             zip_path.unlink()
 
@@ -403,3 +394,215 @@ def build_native_installer_zip(
         return zip_path
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def build_native_installer_exe(
+    out_dir: Path,
+    aurasprout_dir: Path,
+    auraseed_dir: Path,
+    version: str = "0.2.0",
+    *,
+    zip_path: Optional[Path] = None,
+    optional: bool = False,
+) -> Optional[Path]:
+    """Build a self-extracting Windows `.exe` installer via `iexpress.exe`."""
+    import subprocess
+
+    iexpress = shutil.which("iexpress")
+    if not iexpress:
+        if optional:
+            _LOG.warning("Skipping .exe installer build: iexpress.exe not found in PATH")
+            return None
+        raise RuntimeError("iexpress.exe is required to build .exe installer on Windows")
+
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    exe_path = out_dir / f"aurasprout-{version}-installer.exe"
+
+    resolved_zip = (
+        Path(zip_path).resolve()
+        if zip_path is not None and Path(zip_path).is_file()
+        else build_native_installer_zip(out_dir, aurasprout_dir, auraseed_dir, version=version)
+    )
+
+    work_dir = Path(tempfile.mkdtemp(prefix="sprout_exe_"))
+    try:
+        zip_copy = work_dir / resolved_zip.name
+        shutil.copy2(resolved_zip, zip_copy)
+        run_cmd = work_dir / "run_setup.cmd"
+        run_cmd.write_text(
+            "@echo off\r\n"
+            f'tar -xf "{resolved_zip.name}" 2>nul || powershell -NoProfile -Command "Expand-Archive -LiteralPath \'{resolved_zip.name}\' -DestinationPath . -Force"\r\n'
+            "call setup.bat\r\n",
+            encoding="utf-8",
+        )
+        sed_file = work_dir / "installer.sed"
+        sed_file.write_text(
+            "[Version]\r\n"
+            "Class=IEXPRESS\r\n"
+            "SEDVersion=3\r\n"
+            "[Options]\r\n"
+            "PackagePurpose=InstallApp\r\n"
+            "ShowInstallProgramWindow=1\r\n"
+            "HideExtractAnimation=0\r\n"
+            "UseLongFileName=1\r\n"
+            "InsideCompressed=0\r\n"
+            "CAB_FixedSize=0\r\n"
+            "CAB_ResvCodeSigning=0\r\n"
+            "RebootMode=N\r\n"
+            "InstallPrompt=%InstallPrompt%\r\n"
+            "DisplayLicense=%DisplayLicense%\r\n"
+            "FinishMessage=%FinishMessage%\r\n"
+            "TargetName=%TargetName%\r\n"
+            "FriendlyName=%FriendlyName%\r\n"
+            "AppLaunched=%AppLaunched%\r\n"
+            "PostInstallCmd=%PostInstallCmd%\r\n"
+            "AdminQuietInstCmd=%AdminQuietInstCmd%\r\n"
+            "UserQuietInstCmd=%UserQuietInstCmd%\r\n"
+            "SourceFiles=SourceFiles\r\n"
+            "[Strings]\r\n"
+            "InstallPrompt=\r\n"
+            "DisplayLicense=\r\n"
+            "FinishMessage=\r\n"
+            f"TargetName={exe_path}\r\n"
+            f"FriendlyName=AuraSprout {version} Installer\r\n"
+            "AppLaunched=cmd /c run_setup.cmd\r\n"
+            "PostInstallCmd=<None>\r\n"
+            "AdminQuietInstCmd=\r\n"
+            "UserQuietInstCmd=\r\n"
+            f"FILE0={resolved_zip.name}\r\n"
+            "FILE1=run_setup.cmd\r\n"
+            "[SourceFiles]\r\n"
+            f"SourceFiles0={work_dir}\r\n"
+            "[SourceFiles0]\r\n"
+            "%FILE0%=\r\n"
+            "%FILE1%=\r\n",
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [iexpress, "/N", str(sed_file)],
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if res.returncode != 0 or not exe_path.is_file():
+            msg = f"iexpress failed ({res.returncode}): {res.stderr or res.stdout}"
+            if optional:
+                _LOG.warning("Skipping .exe installer build: %s", msg)
+                return None
+            raise RuntimeError(msg)
+
+        sha256 = compute_sha256(exe_path)
+        Path(str(exe_path) + ".sha256").write_text(
+            f"{sha256} *{exe_path.name}\n", encoding="utf-8"
+        )
+        _LOG.info("Built native .exe installer: %s (SHA-256: %s)", exe_path, sha256)
+        return exe_path
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def build_native_installer_msi(
+    out_dir: Path,
+    aurasprout_dir: Path,
+    auraseed_dir: Path,
+    version: str = "0.2.0",
+    *,
+    zip_path: Optional[Path] = None,
+    optional: bool = True,
+) -> Optional[Path]:
+    """Build a per-user Windows `.msi` installer using WiX v4+ (`wix build`) when available."""
+    import subprocess
+    import xml.sax.saxutils as saxutils
+
+    wix_bin = shutil.which("wix")
+    if not wix_bin:
+        if optional:
+            _LOG.warning("Skipping .msi installer build: WiX Toolset ('wix') not found in PATH")
+            return None
+        raise RuntimeError("WiX Toolset ('wix') is required to build .msi installer")
+
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    msi_path = out_dir / f"aurasprout-{version}-installer.msi"
+
+    resolved_zip = (
+        Path(zip_path).resolve()
+        if zip_path is not None and Path(zip_path).is_file()
+        else build_native_installer_zip(out_dir, aurasprout_dir, auraseed_dir, version=version)
+    )
+
+    # Normalize version to Major.Minor.Patch for MSI ProductVersion
+    ver_parts = [p for p in str(version).split("+")[0].split("-")[0].split(".") if p.isdigit()]
+    msi_ver = ".".join((ver_parts + ["0", "0", "0"])[:3])
+
+    work_dir = Path(tempfile.mkdtemp(prefix="sprout_msi_"))
+    try:
+        zip_copy = work_dir / resolved_zip.name
+        shutil.copy2(resolved_zip, zip_copy)
+        run_cmd = work_dir / "run_setup.cmd"
+        run_cmd.write_text(
+            "@echo off\r\n"
+            f'tar -xf "{resolved_zip.name}" 2>nul || powershell -NoProfile -Command "Expand-Archive -LiteralPath \'{resolved_zip.name}\' -DestinationPath . -Force"\r\n'
+            "call setup.bat\r\n",
+            encoding="utf-8",
+        )
+        wxs_path = work_dir / "aurasprout.wxs"
+        zip_src_esc = saxutils.escape(str(zip_copy))
+        cmd_src_esc = saxutils.escape(str(run_cmd))
+        wxs_path.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">\n'
+            f'  <Package Name="AuraSprout" Manufacturer="AuraCore Dynamics" Version="{msi_ver}" '
+            'UpgradeCode="7B9E2A40-4E3C-4C12-9B8D-8D3A1F0E2B51" Scope="perUser">\n'
+            '    <MajorUpgrade DowngradeErrorMessage="A newer version of AuraSprout is already installed." />\n'
+            '    <MediaTemplate EmbedCab="yes" />\n'
+            '    <StandardDirectory Id="LocalAppDataFolder">\n'
+            '      <Directory Id="AuraSproutDir" Name="AuraSprout">\n'
+            '        <Directory Id="INSTALLFOLDER" Name="installer">\n'
+            '          <Component Id="InstallerZipComp" Guid="*">\n'
+            f'            <File Id="InstallerZip" Source="{zip_src_esc}" KeyPath="yes" />\n'
+            '          </Component>\n'
+            '          <Component Id="RunSetupCmdComp" Guid="*">\n'
+            f'            <File Id="RunSetupCmd" Source="{cmd_src_esc}" KeyPath="yes" />\n'
+            '          </Component>\n'
+            '        </Directory>\n'
+            '      </Directory>\n'
+            '    </StandardDirectory>\n'
+            '    <Feature Id="MainFeature" Title="AuraSprout" Level="1">\n'
+            '      <ComponentRef Id="InstallerZipComp" />\n'
+            '      <ComponentRef Id="RunSetupCmdComp" />\n'
+            '    </Feature>\n'
+            '    <CustomAction Id="RunSetup" Directory="INSTALLFOLDER" ExeCommand="cmd.exe /c run_setup.cmd" Execute="deferred" Return="check" Impersonate="yes" />\n'
+            '    <InstallExecuteSequence>\n'
+            '      <Custom Action="RunSetup" After="InstallFiles" Condition="NOT Installed" />\n'
+            '    </InstallExecuteSequence>\n'
+            '  </Package>\n'
+            '</Wix>\n',
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [wix_bin, "build", "-o", str(msi_path), str(wxs_path)],
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if res.returncode != 0 or not msi_path.is_file():
+            msg = f"wix build failed ({res.returncode}): {res.stderr or res.stdout}"
+            if optional:
+                _LOG.warning("Skipping .msi installer build: %s", msg)
+                return None
+            raise RuntimeError(msg)
+
+        sha256 = compute_sha256(msi_path)
+        Path(str(msi_path) + ".sha256").write_text(
+            f"{sha256} *{msi_path.name}\n", encoding="utf-8"
+        )
+        _LOG.info("Built native .msi installer: %s (SHA-256: %s)", msi_path, sha256)
+        return msi_path
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)

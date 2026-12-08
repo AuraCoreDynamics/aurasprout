@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aurasprout"
-version = "0.2.3"
+version = "0.2.4"
 description = "Off-grid single-machine auragrid-api runtime, zero-privilege .apkg packager, catalog, installer, and local process/MAS supervisor."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2.0.0",
     "httpx>=0.25.0",
     "pywebview>=5.0",
+    "dulwich>=0.22.0",
 ]
 
 [project.optional-dependencies]

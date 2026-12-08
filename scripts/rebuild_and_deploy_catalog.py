@@ -13,7 +13,11 @@ from typing import List, Optional
 from aurasprout import __version__
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.remote_sync import SftpCatalogDeployer
-from aurasprout.installer.bundle import build_native_installer_zip
+from aurasprout.installer.bundle import (
+    build_native_installer_exe,
+    build_native_installer_msi,
+    build_native_installer_zip,
+)
 
 
 def _default_apps(workspace_root: Path) -> List[Path]:
@@ -102,6 +106,54 @@ def main(argv: Optional[List[str]] = None) -> int:
             version=__version__,
         )
         print(f"Built installer: {zip_path.name} ({zip_path.stat().st_size} bytes)")
+        manager.publish_distribution_artifact(
+            "aurasprout",
+            zip_path,
+            kind="zip",
+            version=__version__,
+            channel="stable",
+            label="Native Installer (.zip)",
+        )
+
+        exe_path = build_native_installer_exe(
+            out_dir=dist_dir / "installers",
+            aurasprout_dir=repo_root,
+            auraseed_dir=auraseed_dir,
+            version=__version__,
+            zip_path=zip_path,
+            optional=True,
+        )
+        if exe_path is not None:
+            print(f"Built installer: {exe_path.name} ({exe_path.stat().st_size} bytes)")
+            manager.publish_distribution_artifact(
+                "aurasprout",
+                exe_path,
+                kind="exe",
+                version=__version__,
+                channel="stable",
+                platform_name="windows",
+                label="Windows Installer (.exe)",
+            )
+
+        msi_path = build_native_installer_msi(
+            out_dir=dist_dir / "installers",
+            aurasprout_dir=repo_root,
+            auraseed_dir=auraseed_dir,
+            version=__version__,
+            zip_path=zip_path,
+            optional=True,
+        )
+        if msi_path is not None:
+            print(f"Built installer: {msi_path.name} ({msi_path.stat().st_size} bytes)")
+            manager.publish_distribution_artifact(
+                "aurasprout",
+                msi_path,
+                kind="msi",
+                version=__version__,
+                channel="stable",
+                platform_name="windows",
+                label="Windows MSI (.msi)",
+            )
 
     html_path = manager.build_static_site(title="AuraCore Application Catalog")
     print(f"Generated {html_path.name}")

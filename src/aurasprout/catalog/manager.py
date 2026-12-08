@@ -39,6 +39,7 @@ from aurasprout.catalog.models import (
     AppVersionEntry,
     CatalogAppEntry,
     CatalogManifest,
+    DistributionArtifact,
     MvenvProfileSpec,
     SnapshotProvenance,
     now_utc_iso,
@@ -889,6 +890,63 @@ class SproutCatalogManager:
         self.manifest.updated_at = now_utc_iso()
         self.save()
         return entry
+
+    def publish_distribution_artifact(
+        self,
+        app_id: str,
+        artifact_path: Path,
+        *,
+        kind: str,
+        version: Optional[str] = None,
+        channel: str = "stable",
+        platform_name: Optional[str] = None,
+        arch: Optional[str] = None,
+        label: Optional[str] = None,
+        primary: bool = False,
+        rel_dir: str = "installers",
+    ) -> DistributionArtifact:
+        """Register an additional typed distribution artifact (e.g. .zip, .exe, .msi) on a catalog version."""
+        safe_id = validate_identifier(app_id, "appId")
+        app = self.manifest.get_app(safe_id)
+        if app is None:
+            raise KeyError(f"Application {safe_id!r} not found in catalog")
+        v_entry = app.get_version(version, channel=channel)
+        if v_entry is None:
+            raise KeyError(f"No matching version for {safe_id!r} in catalog")
+
+        src = Path(artifact_path).resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f"Distribution artifact not found: {src}")
+
+        dest_rel = f"{rel_dir.strip('/')}/{src.name}" if rel_dir else src.name
+        dest_path = validate_within_root(self.catalog_dir, dest_rel)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        if src != dest_path:
+            shutil.copy2(src, dest_path)
+
+        sha256 = compute_sha256(dest_path)
+        size_bytes = dest_path.stat().st_size
+        base = (self.manifest.base_url or "").rstrip("/")
+        url = f"{base}/{dest_rel}" if base else dest_rel
+
+        artifact = DistributionArtifact(
+            kind=kind,
+            filename=dest_rel,
+            sha256=sha256,
+            size_bytes=size_bytes,
+            url=url,
+            platform=platform_name,
+            arch=arch,
+            label=label,
+            primary=primary,
+        )
+        v_entry.distribution_artifacts = [
+            d for d in v_entry.distribution_artifacts if d.kind != kind or d.filename != dest_rel
+        ]
+        v_entry.distribution_artifacts.append(artifact)
+        self.manifest.updated_at = now_utc_iso()
+        self.save()
+        return artifact
 
     def resolve_mvenv_profile(
         self,

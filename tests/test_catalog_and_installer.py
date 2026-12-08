@@ -535,3 +535,86 @@ def test_shared_mvenv_sidecar_profile_publish_resolve_and_install(
     assert rec2.mvenv_name == "auracore-shared"
     assert rec1.mvenv_path == rec2.mvenv_path
     assert any("--constraint" in call for call in seen_pip_calls)
+
+
+def test_n_type_distribution_artifacts_and_exe_msi_builders(tmp_path: Path) -> None:
+    import shutil
+    import jsonschema
+    from aurasprout.catalog.html_generator import generate_catalog_html
+    from aurasprout.installer.bundle import (
+        build_native_installer_exe,
+        build_native_installer_msi,
+        build_native_installer_zip,
+    )
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    cat_dir = tmp_path / "catalog"
+    cat_mgr = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+
+    app_src = _make_sample_app(tmp_path / "app_src", app_id="aurasprout", version="0.2.3")
+    cat_mgr.publish_source_directory(app_src, channel="stable")
+
+    # Build real .zip (and .exe if iexpress is present on Windows)
+    repo_root = Path(__file__).resolve().parents[1]
+    auraseed_dir = repo_root.parent / "auraseed"
+    zip_path = build_native_installer_zip(
+        out_dir=cat_dir / "installers",
+        aurasprout_dir=repo_root,
+        auraseed_dir=auraseed_dir,
+        version="0.2.3",
+    )
+    assert zip_path.is_file()
+    da_zip = cat_mgr.publish_distribution_artifact(
+        "aurasprout",
+        zip_path,
+        kind="zip",
+        version="0.2.3",
+        label="Native Installer (.zip)",
+    )
+    assert da_zip.kind == "zip"
+    assert da_zip.sha256
+
+    if shutil.which("iexpress"):
+        exe_path = build_native_installer_exe(
+            out_dir=cat_dir / "installers",
+            aurasprout_dir=repo_root,
+            auraseed_dir=auraseed_dir,
+            version="0.2.3",
+            zip_path=zip_path,
+            optional=False,
+        )
+        assert exe_path is not None and exe_path.is_file()
+        assert Path(str(exe_path) + ".sha256").is_file()
+        cat_mgr.publish_distribution_artifact(
+            "aurasprout",
+            exe_path,
+            kind="exe",
+            version="0.2.3",
+            platform_name="windows",
+            label="Windows Installer (.exe)",
+        )
+
+    # Optional MSI skips cleanly when WiX is not installed
+    msi_path = build_native_installer_msi(
+        out_dir=cat_dir / "installers",
+        aurasprout_dir=repo_root,
+        auraseed_dir=auraseed_dir,
+        version="0.2.3",
+        zip_path=zip_path,
+        optional=True,
+    )
+    if shutil.which("wix"):
+        assert msi_path is not None and msi_path.is_file()
+    else:
+        assert msi_path is None
+
+    # Validate catalog.json against auragrid-api catalog.schema.json
+    schema_path = repo_root.parent / "auragrid-api" / "schemas" / "catalog.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    catalog_data = json.loads((cat_dir / "catalog.json").read_text(encoding="utf-8"))
+    jsonschema.Draft7Validator(schema).validate(catalog_data)
+
+    html_out = generate_catalog_html(cat_mgr.manifest)
+    assert "Native Installer (.zip)" in html_out
+    if shutil.which("iexpress"):
+        assert "Windows Installer (.exe)" in html_out

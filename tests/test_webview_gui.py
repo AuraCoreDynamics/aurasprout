@@ -337,3 +337,130 @@ def test_app_error_logging_to_disk_and_health_endpoint(tmp_path: Path, monkeypat
     assert "Install job" in log_text
     assert "disk-logged install boom" in log_text
     assert "Traceback" in log_text
+
+
+def test_catalog_source_failure_logs_to_disk_and_returns_errors(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import logging
+    from aurasprout.catalog import git_catalog
+    from aurasprout.contracts.paths import SproutPaths
+    from aurasprout.ui.server import ManagementServerState, dispatch_api_json
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    state = ManagementServerState(paths=paths)
+
+    assert paths.app_log_file.is_file()
+    assert paths.app_log_file.stat().st_size > 0
+
+    st_code, _ = dispatch_api_json(
+        state,
+        "POST",
+        "/api/v1/catalog/sources",
+        body={"url": "https://127.0.0.1:9/nonexistent-catalog.git", "label": "unreachable-git"},
+    )
+    assert st_code == 200
+
+    def _missing_git(*args, **kwargs):
+        raise FileNotFoundError("git not found")
+
+    monkeypatch.setattr(git_catalog.subprocess, "run", _missing_git)
+
+    cat_code, cat_payload = dispatch_api_json(
+        state,
+        "GET",
+        "/api/v1/catalog?source=https://127.0.0.1:9/nonexistent-catalog.git",
+    )
+    assert cat_code == 200
+    assert cat_payload["apps"] == []
+    assert len(cat_payload["errors"]) == 1
+    assert "Git executable ('git') was not found in PATH" in cat_payload["errors"][0]["error"]
+
+    for h in logging.getLogger().handlers:
+        h.flush()
+    log_text = paths.app_log_file.read_text(encoding="utf-8")
+    assert "Failed to load catalog source" in log_text
+    assert "Git executable ('git') was not found in PATH" in log_text
+
+
+def test_dulwich_fallback_when_git_cli_missing(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import subprocess
+    from aurasprout.catalog import git_catalog
+    from aurasprout.catalog.manager import SproutCatalogManager
+    from aurasprout.contracts.paths import SproutPaths
+
+    # Build a real local git repository containing catalog.json while git CLI is still available
+    upstream = tmp_path / "upstream_cat"
+    upstream.mkdir()
+    (upstream / "catalog.json").write_text(
+        json.dumps(
+            {
+                "catalogName": "Dulwich Test Catalog",
+                "version": "1.0.0",
+                "updatedAt": "2026-12-07T00:00:00Z",
+                "apps": {
+                    "demo-app": {
+                        "appId": "demo-app",
+                        "name": "Demo App",
+                        "displayName": "Demo App",
+                        "latestVersion": "1.0.0",
+                        "versions": {
+                            "1.0.0": {
+                                "version": "1.0.0",
+                                "releaseDate": "2026-12-07T00:00:00Z",
+                                "sourceType": "git",
+                                "gitUrl": str(upstream),
+                            }
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-b", "main"], cwd=upstream, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=upstream, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=upstream, capture_output=True, check=True)
+    subprocess.run(["git", "add", "."], cwd=upstream, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=upstream, capture_output=True, check=True)
+    sha1 = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=upstream, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    # Now simulate an environment with NO git CLI in PATH (e.g. fresh Windows 11 ARM)
+    monkeypatch.setattr(git_catalog.shutil, "which", lambda _cmd: None)
+
+    refs = git_catalog.ls_remote_refs(str(upstream))
+    assert refs.get("refs/heads/main") == sha1
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    mgr = SproutCatalogManager(paths=paths)
+    manifest = mgr.fetch_remote_manifest(str(upstream), branch="main")
+    assert manifest.catalog_name == "Dulwich Test Catalog"
+    assert "demo-app" in manifest.apps
+
+    # Push a second commit to upstream and verify Dulwich fetch + pinned checkout
+    (upstream / "extra.txt").write_text("v2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=upstream, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "v2"], cwd=upstream, capture_output=True, check=True)
+    sha2 = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=upstream, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    app_dest = tmp_path / "app_clone"
+    res_clone = git_catalog.clone_or_update_git_app(str(upstream), app_dest, ref="main")
+    assert res_clone.commit_sha == sha2
+    assert (app_dest / "extra.txt").is_file()
+
+    st = git_catalog.git_repo_status(app_dest)
+    assert st["isGit"] is True
+    assert st["dirty"] is False
+    assert st["commitSha"] == sha2
+
+    # Pinned checkout to sha1 removes extra.txt
+    res_pin = git_catalog.clone_or_update_git_app(
+        str(upstream), app_dest, ref="main", commit_sha=sha1, pin_commit=True
+    )
+    assert res_pin.commit_sha == sha1
+    assert not (app_dest / "extra.txt").exists()

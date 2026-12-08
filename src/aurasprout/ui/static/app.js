@@ -13,6 +13,7 @@
   var cachedApps = [];
   var cachedAppDetails = {};
   var cachedCatalogApps = [];
+  var cachedCatalogErrors = [];
   var cachedProcesses = [];
   var cachedMasRows = [];
   var cachedRuntimes = [];
@@ -1275,7 +1276,14 @@
     var box = document.getElementById("catalog-list");
     if (!box) return;
     if (!cachedCatalogApps.length) {
-      box.innerHTML = "<div class='empty-state'>No packages matched in selected catalog.</div>";
+      if (cachedCatalogErrors.length) {
+        var errMsgs = cachedCatalogErrors.map(function (e) {
+          return "<div><strong>" + escapeHtml(e.url || "Catalog") + ":</strong> " + escapeHtml(e.error || "Failed to load") + "</div>";
+        }).join("");
+        box.innerHTML = "<div class='empty-state' style='color:var(--danger-text,#f87171);'>" + errMsgs + "</div>";
+      } else {
+        box.innerHTML = "<div class='empty-state'>No packages matched in selected catalog.</div>";
+      }
       renderCatalogDetails();
       return;
     }
@@ -1317,8 +1325,13 @@
     var qs = params.length ? ("?" + params.join("&")) : "";
     var data = await apiFetch("/api/v1/catalog" + qs);
     cachedCatalogApps = data.apps || [];
+    cachedCatalogErrors = data.errors || [];
     setText("nav-count-catalog", cachedCatalogApps.length);
     renderCatalogList();
+    if (cachedCatalogErrors.length) {
+      var firstErr = cachedCatalogErrors[0];
+      showToast("Catalog error (" + (firstErr.url || "source") + "): " + (firstErr.error || "unreachable"), true);
+    }
   }
 
   async function inspectMvenvPackages(name) {

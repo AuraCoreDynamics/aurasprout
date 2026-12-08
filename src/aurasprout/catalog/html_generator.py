@@ -49,6 +49,16 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
             if is_git_entry
             else f'<a href="{bundle_url}" class="btn-download" download>Download .apkg</a>'
         )
+        if v_info and v_info.distribution_artifacts:
+            extra_links = []
+            for da in v_info.distribution_artifacts:
+                da_url = html.escape(da.url or da.filename)
+                da_lbl = html.escape(da.label or f".{da.kind}")
+                extra_links.append(
+                    f'<a href="{da_url}" class="btn-download" download>{da_lbl}</a>'
+                )
+            if extra_links:
+                download_btn_html = f"{download_btn_html} " + " ".join(extra_links)
         ver_options = "".join(
             f'<option value="{html.escape(ver_k)}">v{html.escape(ver_k)} ({html.escape(ver_obj.channel)}{" · git" if ver_obj.is_git else ""})</option>'
             for ver_k, ver_obj in sorted(app.versions.items(), reverse=True)
