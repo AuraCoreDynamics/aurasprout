@@ -98,3 +98,28 @@ def test_sftp_deployer_reuploads_sha256_even_with_identical_size(tmp_path: Path)
         )
     assert "installers/aurasprout-0.2.0-installer.zip.sha256" in res.uploaded_files
     assert "apps/foo/foo-1.0.0.apkg" not in res.uploaded_files
+
+
+def test_sftp_deployer_overwrites_apkg_by_default_even_with_identical_size(tmp_path: Path) -> None:
+    local_cat = tmp_path / "cat"
+    (local_cat / "apps" / "foo").mkdir(parents=True)
+    apkg = local_cat / "apps" / "foo" / "foo-1.0.0.apkg"
+    apkg.write_bytes(b"same_size_apkg")
+
+    mock_transport = MagicMock()
+    mock_sftp = MagicMock()
+    st = MagicMock()
+    st.st_size = apkg.stat().st_size
+    mock_sftp.stat.return_value = st
+
+    mock_paramiko = MagicMock()
+    mock_paramiko.Transport.return_value = mock_transport
+    mock_paramiko.SFTPClient.from_transport.return_value = mock_sftp
+
+    with patch.dict(sys.modules, {"paramiko": mock_paramiko}):
+        deployer = SftpCatalogDeployer(host="example.com", username="u", password="p")
+        res = deployer.sync_catalog(
+            local_catalog_dir=local_cat,
+            remote_catalog_dir="remotedir/catalog",
+        )
+    assert "apps/foo/foo-1.0.0.apkg" in res.uploaded_files

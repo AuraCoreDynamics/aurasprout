@@ -13,7 +13,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from aurasprout.contracts.paths import validate_within_root

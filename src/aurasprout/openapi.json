@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AuraSprout Local Management Portal API",
-    "version": "0.2.3",
+    "version": "0.2.5",
     "description": "OpenAPI 3.1 contract for AuraSprout's loopback user-space management server consumed by the Tray app, CLI, and Tier-3 browser Web UI."
   },
   "servers": [

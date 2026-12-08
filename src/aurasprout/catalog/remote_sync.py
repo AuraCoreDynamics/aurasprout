@@ -128,7 +128,7 @@ class SftpCatalogDeployer:
         local_catalog_dir: Union[str, Path],
         remote_catalog_dir: str,
         catalog_base_url: Optional[str] = None,
-        skip_identical_size: bool = True,
+        skip_identical_size: bool = False,
     ) -> SftpDeployResult:
         """Synchronize an entire local catalog directory tree to the remote SFTP host."""
         try:

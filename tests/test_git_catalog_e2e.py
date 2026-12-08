@@ -88,6 +88,7 @@ def test_git_source_detection_and_arg_safety(tmp_path: Path) -> None:
     (plain_dir / "catalog.json").write_text("{}", encoding="utf-8")
 
     assert is_git_source("https://git.corp.local/apps/catalog.git")
+    assert is_git_source("https://github.com/AuraCoreDynamics/aurasprout-catalog")
     assert is_git_source("git+https://git.corp.local/apps/catalog#release")
     assert is_git_source("ssh://git@gitlab.internal/team/catalog.git")
     assert is_git_source("git@gitlab.internal:team/catalog.git")
@@ -95,6 +96,17 @@ def test_git_source_detection_and_arg_safety(tmp_path: Path) -> None:
     assert is_git_source(bare.as_uri())
     assert not is_git_source(str(plain_dir))
     assert not is_git_source("https://example.com/catalog")
+    assert not is_git_source("https://github.com/AuraCoreDynamics/aurasprout-catalog/releases/download/v1/catalog.json")
+    assert not is_git_source("https://auracoredynamics.github.io/aurasprout-catalog")
+
+    from aurasprout.catalog.git_catalog import _ensure_dulwich_ssl_certs
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("SSL_CERT_FILE", raising=False)
+        ca_path = _ensure_dulwich_ssl_certs()
+        assert ca_path is not None
+        assert Path(ca_path).is_file()
+        assert os.environ.get("SSL_CERT_FILE") == ca_path
 
     url, br = parse_git_source("git+https://git.corp.local/apps/catalog.git#main")
     assert url == "https://git.corp.local/apps/catalog.git"

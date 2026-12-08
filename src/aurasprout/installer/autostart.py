@@ -381,7 +381,8 @@ def create_user_desktop_shortcut(
             lnk_path = desktop / f"{lnk_name}.lnk"
             target_exe = str(Path(pythonw_path).resolve()) if is_pyw else str(resolved_launcher)
             args_str = f'"{resolved_launcher}"' if is_pyw else ""
-            ps_escape = lambda s: str(s).replace("'", "''")
+            def ps_escape(s: object) -> str:
+                return str(s).replace("'", "''")
             ps_script = (
                 "$ws = New-Object -ComObject WScript.Shell; "
                 f"$sc = $ws.CreateShortcut('{ps_escape(lnk_path)}'); "

@@ -91,6 +91,17 @@ def is_git_source(source: str) -> bool:
         trimmed = lower.rstrip("/")
         if trimmed.endswith(".git"):
             return True
+        if lower.startswith(("http://", "https://")):
+            import urllib.parse
+
+            parsed = urllib.parse.urlsplit(trimmed)
+            host = (parsed.hostname or "").lower()
+            parts = [p for p in (parsed.path or "").split("/") if p]
+            if host in {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "gitea.com"}:
+                if len(parts) == 2 and not parts[-1].endswith(
+                    (".json", ".html", ".htm", ".apkg", ".zip", ".exe", ".msi", ".sha256")
+                ):
+                    return True
         if lower.startswith("file://"):
             local_candidate = _file_url_to_path(raw)
             if local_candidate is not None and is_local_git_repo(local_candidate):
@@ -222,9 +233,27 @@ def _dulwich_repo_status(repo_dir: Path) -> Dict[str, Any]:
     }
 
 
+def _ensure_dulwich_ssl_certs() -> Optional[str]:
+    """Ensure SSL_CERT_FILE points to certifi's CA bundle when unset (e.g. standalone Python)."""
+    existing = os.environ.get("SSL_CERT_FILE", "").strip()
+    if existing and Path(existing).is_file():
+        return existing
+    try:
+        import certifi
+
+        ca_bundle = certifi.where()
+        if ca_bundle and Path(ca_bundle).is_file():
+            os.environ["SSL_CERT_FILE"] = ca_bundle
+            return ca_bundle
+    except Exception:
+        pass
+    return None
+
+
 def _dulwich_ls_remote_refs(remote_url: str) -> Dict[str, str]:
     from dulwich import porcelain
 
+    _ensure_dulwich_ssl_certs()
     res = porcelain.ls_remote(remote_url, quiet=True)
     refs: Dict[str, str] = {}
     for ref_b, sha_b in res.refs.items():
@@ -264,6 +293,7 @@ def _dulwich_sync_checkout(
     from dulwich import porcelain
     from dulwich.repo import Repo
 
+    _ensure_dulwich_ssl_certs()
     target = Path(dest_dir).resolve()
     if not (target / ".git").is_dir():
         if target.exists():

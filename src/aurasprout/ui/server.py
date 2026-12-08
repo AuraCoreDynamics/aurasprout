@@ -1021,13 +1021,24 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                             branch=src_item.get("branch"),
                         )
                     except Exception as exc:
-                        _LOG.warning(
-                            "Failed to load catalog source %s: %s",
-                            src_item["url"],
-                            exc,
-                            exc_info=True,
+                        is_empty_local_catalog = isinstance(exc, FileNotFoundError) and (
+                            not src_item["url"].startswith(("http://", "https://", "git+"))
+                            and Path(src_item["url"]).resolve() == st.paths.catalog_dir.resolve()
                         )
-                        source_errors.append({"url": src_item["url"], "error": str(exc)})
+                        if is_empty_local_catalog:
+                            _LOG.debug(
+                                "Local catalog directory not initialized yet (%s): %s",
+                                src_item["url"],
+                                exc,
+                            )
+                        else:
+                            _LOG.warning(
+                                "Failed to load catalog source %s: %s",
+                                src_item["url"],
+                                exc,
+                                exc_info=True,
+                            )
+                            source_errors.append({"url": src_item["url"], "error": str(exc)})
                         continue
                     for app in remote_manifest.apps.values():
                         v_entry = app.get_version(channel=channel)

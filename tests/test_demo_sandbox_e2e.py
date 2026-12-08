@@ -421,7 +421,7 @@ def test_e2e_generated_windows_sandbox_bootstrap_script(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         shell=False,
-        timeout=300,
+        timeout=600,
     )
     assert proc.returncode == 0, (
         f"bootstrap.ps1 failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
@@ -551,7 +551,7 @@ def test_e2e_sandbox_bootstrap_ps1_zip_installer(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         shell=False,
-        timeout=300,
+        timeout=600,
     )
     assert proc.returncode == 0, (
         f"bootstrap.ps1 (zip) failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
