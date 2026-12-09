@@ -1468,9 +1468,12 @@
               <span id="tray-status-badge" class="badge">Checking...</span>
             </div>
             <div class="inline-row" style="gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem;">
-              <label class="check-label"><input id="tray-opt-desktop" type="checkbox" checked /> Start Tray with Desktop (opt-out)</label>
-              <label class="check-label"><input id="tray-opt-login" type="checkbox" /> Start Tray at OS Login (opt-in)</label>
-              <label class="check-label"><input id="tray-opt-notify" type="checkbox" checked /> OS Update Toast Notifications</label>
+              <label class="check-label"><input id="tray-opt-desktop" type="checkbox" checked /> Start Tray with Desktop
+                (opt-out)</label>
+              <label class="check-label"><input id="tray-opt-login" type="checkbox" /> Start Tray at OS Login
+                (opt-in)</label>
+              <label class="check-label"><input id="tray-opt-notify" type="checkbox" checked /> OS Update Toast
+                Notifications</label>
             </div>
             <div class="inline-row" style="gap: 0.6rem;">
               <button id="btn-tray-save" type="button">Save Tray Settings</button>
@@ -1527,6 +1530,7 @@
             </p>
           </div>
           <div class="btn-row">
+            <button id="btn-sync-shared-mvenv" class="secondary" type="button">Sync Shared MVenv (auracore)</button>
             <button id="btn-prune-mvenvs" class="ghost" type="button">Prune Stale</button>
             <button id="btn-refresh-runtimes" class="secondary" type="button">Refresh Runtimes</button>
           </div>
@@ -1534,23 +1538,25 @@
 
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">Create Sovereign MVenv</h2>
+            <h2 class="card-title">Create / Define Sovereign MVenv</h2>
           </div>
           <div class="toolbar">
             <input id="mvenv-name" type="text" placeholder="MVenv name..." style="width:170px;" />
             <input id="mvenv-pkgs" class="grow" type="text"
               placeholder="Packages (comma or space separated, optional)..." />
-            <input id="mvenv-spec" type="text" placeholder="Python spec (>=3.11)" style="width:155px;" />
+            <input id="mvenv-spec" type="text" placeholder="Python spec (>=3.12)" style="width:155px;" />
             <button id="btn-create-mvenv" type="button">Create MVenv</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">Environments</h2>
+            <h2 class="card-title">Environments &amp; App-MVenv Graph</h2>
             <div class="segmented" style="margin-bottom:0;">
               <button class="seg-btn active" type="button" data-runtime-tab="mvenvs">Sovereign MVenvs (<span
                   id="count-mvenvs">0</span>)</button>
+              <button class="seg-btn" type="button" data-runtime-tab="graph">App-MVenv Graph (<span
+                  id="count-graph">0</span>)</button>
               <button class="seg-btn" type="button" data-runtime-tab="host">Host Pythons (<span
                   id="count-hostpy">0</span>)</button>
             </div>

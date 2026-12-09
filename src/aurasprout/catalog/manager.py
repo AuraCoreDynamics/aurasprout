@@ -885,11 +885,28 @@ class SproutCatalogManager:
         if not isinstance(mvenvs_map, dict):
             mvenvs_map = {}
             self.manifest.custom["mvenvs"] = mvenvs_map
-        entry = {"specUri": rel_uri, "sha256": sha256}
+        entry = {"specUri": rel_uri, "sha256": sha256, "version": spec.version}
         mvenvs_map[safe_name] = entry
         self.manifest.updated_at = now_utc_iso()
         self.save()
         return entry
+
+    def list_mvenv_profiles(self) -> Dict[str, MvenvProfileSpec]:
+        """Load all ``mvenvs/*.yaml`` profiles registered or present in this catalog."""
+        profiles: Dict[str, MvenvProfileSpec] = {}
+        mvenvs_dir = self.catalog_dir / "mvenvs"
+        if mvenvs_dir.is_dir():
+            for yaml_file in sorted(mvenvs_dir.glob("*.yaml")):
+                try:
+                    spec = MvenvProfileSpec.from_yaml(
+                        yaml_file.read_text(encoding="utf-8"), default_name=yaml_file.stem
+                    )
+                    spec.spec_uri = f"mvenvs/{yaml_file.name}"
+                    spec.sha256 = compute_sha256(yaml_file)
+                    profiles[spec.name] = spec
+                except (OSError, ValueError):
+                    continue
+        return profiles
 
     def publish_distribution_artifact(
         self,

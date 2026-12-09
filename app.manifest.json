@@ -14,7 +14,9 @@
       "runtime": "Python",
       "pythonConfig": {
         "pythonExecutable": "python",
-        "arguments": "-m aurasprout ui --port 8770"
+        "arguments": "-m aurasprout ui --port 8770",
+        "managedVenv": "auracore",
+        "managedVenvName": "auracore"
       }
     },
     {
@@ -24,7 +26,9 @@
       "runtime": "Python",
       "pythonConfig": {
         "pythonExecutable": "python",
-        "arguments": "-m aurasprout tray"
+        "arguments": "-m aurasprout tray",
+        "managedVenv": "auracore",
+        "managedVenvName": "auracore"
       }
     }
   ],
@@ -52,8 +56,13 @@
     }
   ],
   "distribution": {
-    "channels": ["stable"],
-    "artifacts": ["assets/*.ico", "assets/*.png"],
+    "channels": [
+      "stable"
+    ],
+    "artifacts": [
+      "assets/*.ico",
+      "assets/*.png"
+    ],
     "skills": [
       "skills/aurasprout",
       "skills/aurasprout-catalog",
@@ -62,10 +71,25 @@
     ],
     "entrypointCommand": "-m aurasprout desktop",
     "defaultPort": 8770,
+    "managedVenvName": "auracore",
+    "compatibleMvenvs": [
+      "auracore"
+    ],
+    "mvenvVersion": "1.0.0",
     "createDesktopShortcut": true,
     "createLaunchers": true,
-    "tags": ["aurasprout", "catalog", "installer", "cell", "desktop"],
-    "artifactTargets": ["apkg", "zip", "exe", "msi"]
+    "tags": [
+      "aurasprout",
+      "catalog",
+      "installer",
+      "cell",
+      "desktop"
+    ],
+    "artifactTargets": [
+      "apkg",
+      "zip",
+      "exe",
+      "msi"
+    ]
   }
 }
-

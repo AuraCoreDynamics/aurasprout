@@ -1,0 +1,67 @@
+name: Publish AuraCore Catalog & Shared MVenv
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "mvenvs/**"
+      - "app.manifest.json"
+      - "scripts/rebuild_and_deploy_catalog.py"
+  release:
+    types: [published]
+
+jobs:
+  build-catalog:
+    name: Build Catalog & Validate Shared auracore MVenv
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout aurasprout
+        uses: actions/checkout@v4
+        with:
+          path: aurasprout
+
+      - name: Checkout auraseed
+        uses: actions/checkout@v4
+        with:
+          repository: AuraCoreDynamics/auraseed
+          path: auraseed
+
+      - name: Checkout aurarouter
+        uses: actions/checkout@v4
+        with:
+          repository: AuraCoreDynamics/aurarouter
+          path: aurarouter
+
+      - name: Checkout auracode
+        uses: actions/checkout@v4
+        with:
+          repository: AuraCoreDynamics/auracode
+          path: auracode
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ./auraseed
+          pip install -e "./aurasprout[sftp]" jsonschema
+
+      - name: Rebuild catalog with shared auracore MVenv
+        env:
+          AURASPROUT_CATALOG_URL: https://auracoredynamics.com/aurasprout/catalog
+        run: |
+          python aurasprout/scripts/rebuild_and_deploy_catalog.py \
+            --workspace-root . \
+            --out ./dist_catalog \
+            --catalog-url "$AURASPROUT_CATALOG_URL"
+
+      - name: Upload catalog artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auracore-catalog
+          path: dist_catalog/
+

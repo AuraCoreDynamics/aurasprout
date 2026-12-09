@@ -1,0 +1,220 @@
+"""App-to-MVenv dependency graph resolution and shared-runtime guardrails."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from auraseed.mvenv.manager import MvenvManager
+from auraseed.mvenv.models import MvenvRecord
+
+from aurasprout.catalog.models import AppManifest, MvenvProfileSpec
+from aurasprout.contracts.paths import validate_identifier
+from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
+
+
+def _read_manifest_mvenv_hints(app_rec: InstalledAppRecord) -> Tuple[Optional[str], List[str]]:
+    """Return ``(declared_mvenv, compatible_mvenvs)`` from an installed app's manifest."""
+    install_root = Path(app_rec.install_path)
+    candidates = [
+        install_root / "versions" / app_rec.version / "app.manifest.json",
+        install_root / "active" / "app.manifest.json",
+    ]
+    if app_rec.source_path:
+        candidates.append(Path(app_rec.source_path) / "app.manifest.json")
+
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                manifest = AppManifest.from_file(cand)
+            except (OSError, ValueError):
+                continue
+            declared = manifest.distribution.managed_venv_name
+            if not declared and isinstance(manifest.distribution.custom, dict):
+                raw_custom = manifest.distribution.custom.get("mvenv")
+                if isinstance(raw_custom, str) and raw_custom.strip():
+                    declared = raw_custom.strip()
+            if not declared:
+                for svc in manifest.services:
+                    if svc.python_config and svc.python_config.managed_venv:
+                        declared = svc.python_config.managed_venv
+                        break
+            return declared, list(manifest.distribution.compatible_mvenvs)
+    return None, []
+
+
+def resolve_target_mvenv(
+    manifest: AppManifest,
+    *,
+    explicit_mvenv: Optional[str] = None,
+    mvenv_profile: Optional[MvenvProfileSpec] = None,
+    mvenv_manager: Optional[MvenvManager] = None,
+) -> str:
+    """Resolve the target MVenv name for an app using deterministic priority."""
+    target_name = explicit_mvenv.strip() if explicit_mvenv else ""
+    if not target_name and manifest.distribution.managed_venv_name:
+        target_name = manifest.distribution.managed_venv_name.strip()
+    if not target_name and isinstance(manifest.distribution.custom, dict):
+        custom_mv = manifest.distribution.custom.get("mvenv")
+        if isinstance(custom_mv, str) and custom_mv.strip():
+            target_name = custom_mv.strip()
+    if not target_name:
+        for svc in manifest.services:
+            if svc.python_config and svc.python_config.managed_venv:
+                target_name = svc.python_config.managed_venv.strip()
+                break
+    if not target_name and mvenv_profile is not None:
+        target_name = mvenv_profile.name
+    if not target_name and manifest.distribution.compatible_mvenvs:
+        if mvenv_manager is not None:
+            for cand in manifest.distribution.compatible_mvenvs:
+                rec = mvenv_manager.get_venv(cand)
+                if rec is not None and Path(rec.python_path).exists():
+                    target_name = cand
+                    break
+        if not target_name:
+            target_name = manifest.distribution.compatible_mvenvs[0]
+    if not target_name:
+        target_name = f"sprout-{manifest.app_id}"
+    return validate_identifier(target_name, "mvenv name")
+
+
+def can_delete_mvenv(
+    registry: InstalledAppsRegistry,
+    mvenv_name: str,
+    *,
+    excluding_app_id: Optional[str] = None,
+) -> Tuple[bool, List[str]]:
+    """Return ``(safe_to_delete, dependent_app_ids)`` for a managed virtual environment."""
+    dependents = sorted(
+        rec.app_id
+        for rec in registry.list_all()
+        if rec.mvenv_name == mvenv_name and rec.app_id != excluding_app_id
+    )
+    return (len(dependents) == 0, dependents)
+
+
+def build_app_mvenv_graph(
+    registry: InstalledAppsRegistry,
+    mvenv_manager: MvenvManager,
+    catalog_profiles: Optional[Dict[str, MvenvProfileSpec]] = None,
+) -> Dict[str, Any]:
+    """Build the full App <-> MVenv dependency graph, including version/update status."""
+    profiles = dict(catalog_profiles or {})
+    local_venvs: Dict[str, MvenvRecord] = {rec.name: rec for rec in mvenv_manager.list_venvs()}
+    installed_apps = registry.list_all()
+
+    apps_by_mvenv: Dict[str, List[str]] = {}
+    for app_rec in installed_apps:
+        if app_rec.mvenv_name:
+            apps_by_mvenv.setdefault(app_rec.mvenv_name, []).append(app_rec.app_id)
+
+    mvenv_nodes: List[Dict[str, Any]] = []
+    mvenv_update_map: Dict[str, bool] = {}
+
+    for name in sorted(local_venvs.keys()):
+        rec = local_venvs[name]
+        linked_apps = sorted(apps_by_mvenv.get(name, []))
+        profile = profiles.get(name)
+        installed_sha = str(rec.metadata.get("catalogMvenvSha256") or "").strip().lower()
+        catalog_sha = str(profile.sha256 or "").strip().lower() if profile else ""
+        rec_version = getattr(rec, "version", "1.0.0") or "1.0.0"
+
+        update_available = False
+        if profile is not None:
+            if rec_version != profile.version:
+                update_available = True
+            elif catalog_sha and installed_sha and catalog_sha != installed_sha:
+                update_available = True
+
+        mvenv_update_map[name] = update_available
+        mvenv_nodes.append(
+            {
+                "name": name,
+                "path": rec.path,
+                "pythonPath": rec.python_path,
+                "pythonVersion": rec.python_version,
+                "version": rec_version,
+                "isSovereign": rec.is_sovereign,
+                "packageCount": len(rec.packages),
+                "sizeBytes": rec.size_bytes,
+                "appIds": linked_apps,
+                "shared": len(linked_apps) > 1 or profile is not None,
+                "orphaned": len(linked_apps) == 0 and profile is None,
+                "catalogVersion": profile.version if profile else None,
+                "catalogSha256": catalog_sha or None,
+                "installedProfileSha256": installed_sha or None,
+                "updateAvailable": update_available,
+                "compatibleApps": (
+                    list(profile.compatible_apps)
+                    if profile
+                    else list(rec.metadata.get("compatibleApps") or [])
+                ),
+            }
+        )
+
+    app_nodes: List[Dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
+
+    for app_rec in sorted(installed_apps, key=lambda r: r.app_id):
+        declared, compat = _read_manifest_mvenv_hints(app_rec)
+        mv_name = app_rec.mvenv_name
+        mv_rec = local_venvs.get(mv_name) if mv_name else None
+
+        if not mv_name or mv_rec is None:
+            status = "missing_mvenv"
+            drifted = True
+        elif declared and mv_name != declared and mv_name not in compat:
+            status = "drifted"
+            drifted = True
+        else:
+            status = "linked"
+            drifted = False
+
+        app_nodes.append(
+            {
+                "appId": app_rec.app_id,
+                "version": app_rec.version,
+                "mvenvName": mv_name,
+                "mvenvVersion": (getattr(mv_rec, "version", "1.0.0") if mv_rec else None),
+                "declaredMvenv": declared,
+                "compatibleMvenvs": compat,
+                "status": status,
+                "mvenvUpdateAvailable": mvenv_update_map.get(mv_name, False),
+            }
+        )
+        if mv_name:
+            edges.append(
+                {
+                    "appId": app_rec.app_id,
+                    "mvenvName": mv_name,
+                    "binding": "installed",
+                    "drifted": drifted,
+                }
+            )
+
+    available_profiles = [
+        {
+            "name": prof.name,
+            "version": prof.version,
+            "description": prof.description,
+            "pythonVersion": prof.python_version,
+            "preferredPython": prof.preferred_python,
+            "sovereign": prof.sovereign,
+            "packages": list(prof.packages),
+            "constraints": list(prof.constraints),
+            "compatibleApps": list(prof.compatible_apps),
+            "sha256": prof.sha256,
+            "installed": prof.name in local_venvs,
+            "updateAvailable": mvenv_update_map.get(prof.name, False),
+        }
+        for prof in sorted(profiles.values(), key=lambda p: p.name)
+    ]
+
+    return {
+        "mvenvs": mvenv_nodes,
+        "apps": app_nodes,
+        "edges": edges,
+        "availableProfiles": available_profiles,
+    }
+

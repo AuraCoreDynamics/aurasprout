@@ -26,6 +26,10 @@ jobs:
     - name: Run Ruff check
       run: ruff check .
 
+    - name: Validate shared auracore MVenv profile & manifest
+      run: |
+        python -c "import json, pathlib; m = json.loads(pathlib.Path('app.manifest.json').read_text()); assert m['distribution']['managedVenvName'] == 'auracore'; assert pathlib.Path('mvenvs/auracore.yaml').is_file()"
+
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}

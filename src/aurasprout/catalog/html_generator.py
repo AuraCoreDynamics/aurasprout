@@ -144,6 +144,27 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
     manifest_json_escaped = json.dumps(manifest.to_dict()).replace("</script>", "<\\/script>")
     rendered_cards = "\n".join(cards_html) or "<p class='empty'>No applications published yet.</p>"
 
+    mvenvs_map = manifest.custom.get("mvenvs") if isinstance(manifest.custom, dict) else None
+    mvenv_badges = ""
+    if isinstance(mvenvs_map, dict) and mvenvs_map:
+        mv_items = []
+        for mv_name, mv_info in sorted(mvenvs_map.items()):
+            info = mv_info if isinstance(mv_info, dict) else {}
+            mv_ver = html.escape(str(info.get("version") or "1.0.0"))
+            mv_uri = html.escape(str(info.get("specUri") or f"mvenvs/{mv_name}.yaml"))
+            mv_sha = html.escape(str(info.get("sha256") or "")[:12])
+            mv_items.append(
+                f"<span class='tag-btn' style='cursor:default;'>Shared MVenv: "
+                f"<strong>{html.escape(mv_name)}</strong> v{mv_ver} "
+                f"(<a href='{mv_uri}' style='color:inherit;'>{mv_uri}</a>"
+                f"{f' · sha256:{mv_sha}...' if mv_sha else ''})</span>"
+            )
+        mvenv_badges = (
+            "<div style='padding:0 2rem 1rem;display:flex;gap:0.5rem;flex-wrap:wrap;'>"
+            + "".join(mv_items)
+            + "</div>"
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -245,6 +266,7 @@ def generate_catalog_html(manifest: CatalogManifest, catalog_url: Optional[str] 
     <div class="tags-bar">{tag_buttons}</div>
   </div>
   <div id="app-grid" class="grid">{rendered_cards}</div>
+  {mvenv_badges}
   <div id="install-modal" class="modal">
     <div class="modal-box">
       <h2 id="modal-app-title">Deploy Application</h2>

@@ -356,7 +356,20 @@ def _stage_installer_payload(
     pkg_dir = stage_dir / "packages"
     pkg_dir.mkdir(parents=True, exist_ok=True)
     ignore = shutil.ignore_patterns(
-        "__pycache__", "*.pyc", ".git", ".pytest_cache", ".venv", "venv", "dist", "build", "pip"
+        "__pycache__",
+        "*.pyc",
+        ".git",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".venv",
+        "venv",
+        ".bootstrapped_python",
+        ".python*",
+        "*.egg-info",
+        "dist",
+        "build",
+        "pip",
     )
     shutil.copytree(aurasprout_dir, pkg_dir / "aurasprout", dirs_exist_ok=True, ignore=ignore)
     shutil.copytree(auraseed_dir, pkg_dir / "auraseed", dirs_exist_ok=True, ignore=ignore)

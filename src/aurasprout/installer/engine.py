@@ -41,6 +41,11 @@ from aurasprout.installer.autostart import (
     resolve_user_desktop_dir,
     windowless_creationflags,
 )
+from aurasprout.installer.mvenv_graph import (
+    build_app_mvenv_graph,
+    can_delete_mvenv,
+    resolve_target_mvenv,
+)
 from aurasprout.installer.registry import (
     InstalledAppRecord,
     InstalledAppsRegistry,
@@ -393,26 +398,38 @@ class SproutInstallerEngine:
         sovereign: bool,
         mvenv_profile: Optional[MvenvProfileSpec] = None,
     ) -> MvenvRecord:
-        target_name = mvenv_name
-        if not target_name and manifest.distribution.managed_venv_name:
-            target_name = manifest.distribution.managed_venv_name
-        if not target_name and isinstance(manifest.distribution.custom, dict):
-            custom_mv = manifest.distribution.custom.get("mvenv")
-            if isinstance(custom_mv, str) and custom_mv.strip():
-                target_name = custom_mv.strip()
-        if not target_name:
-            for svc in manifest.services:
-                if svc.python_config and svc.python_config.managed_venv:
-                    target_name = svc.python_config.managed_venv
-                    break
-        if not target_name and mvenv_profile is not None:
-            target_name = mvenv_profile.name
-        if not target_name:
-            target_name = f"sprout-{manifest.app_id}"
-        target_name = validate_identifier(target_name, "mvenv name")
+        target_name = resolve_target_mvenv(
+            manifest,
+            explicit_mvenv=mvenv_name,
+            mvenv_profile=mvenv_profile,
+            mvenv_manager=self.mvenv_manager,
+        )
 
         existing = self.mvenv_manager.get_venv(target_name)
         if existing and Path(existing.python_path).exists():
+            if mvenv_profile is not None:
+                existing_ver = getattr(existing, "version", "1.0.0") or "1.0.0"
+                existing_sha = str(existing.metadata.get("catalogMvenvSha256") or "").lower()
+                profile_sha = str(mvenv_profile.sha256 or "").lower()
+                if existing_ver != mvenv_profile.version or (
+                    profile_sha and existing_sha and existing_sha != profile_sha
+                ):
+                    return self.mvenv_manager.update_venv(
+                        target_name,
+                        packages=(
+                            list(mvenv_profile.packages) if mvenv_profile.packages else None
+                        ),
+                        constraints=(
+                            list(mvenv_profile.constraints) if mvenv_profile.constraints else None
+                        ),
+                        version=mvenv_profile.version,
+                        metadata_updates={
+                            "catalogMvenvSpec": mvenv_profile.spec_uri,
+                            "catalogMvenvSha256": mvenv_profile.sha256,
+                            "compatibleApps": list(mvenv_profile.compatible_apps),
+                        },
+                        upgrade=True,
+                    )
             return existing
 
         resolved_base = base_python
@@ -429,7 +446,11 @@ class SproutInstallerEngine:
         req = MvenvCreateRequest(
             name=target_name,
             base_python=resolved_base,
-            packages=list(mvenv_profile.packages) if (mvenv_profile and mvenv_profile.packages) else None,
+            packages=(
+                list(mvenv_profile.packages)
+                if (mvenv_profile and mvenv_profile.packages)
+                else None
+            ),
             sovereign=effective_sovereign,
             force=existing is not None,
             python_spec=(
@@ -437,10 +458,16 @@ class SproutInstallerEngine:
                 if mvenv_profile is not None
                 else None
             ),
+            version=(
+                mvenv_profile.version
+                if mvenv_profile is not None
+                else (manifest.distribution.mvenv_version or "1.0.0")
+            ),
             tags=(
                 {
                     "catalogMvenvSpec": mvenv_profile.spec_uri,
                     "catalogMvenvSha256": mvenv_profile.sha256,
+                    "compatibleApps": list(mvenv_profile.compatible_apps),
                 }
                 if mvenv_profile is not None
                 else None
@@ -1547,7 +1574,17 @@ class SproutInstallerEngine:
                 _LOG.debug("postUninstall hook %s declared for removed app %s", post_u, safe_id)
 
         if remove_mvenv and record.mvenv_name:
-            self.mvenv_manager.delete_venv(record.mvenv_name)
+            safe_to_delete, dependents = can_delete_mvenv(
+                self.registry, record.mvenv_name, excluding_app_id=safe_id
+            )
+            if safe_to_delete:
+                self.mvenv_manager.delete_venv(record.mvenv_name)
+            else:
+                _LOG.warning(
+                    "Skipping deletion of shared MVenv %r; still required by: %s",
+                    record.mvenv_name,
+                    ", ".join(dependents),
+                )
 
         self.registry.unregister(safe_id)
         return True
@@ -1594,6 +1631,152 @@ class SproutInstallerEngine:
             repointed.append(app_rec.app_id)
 
         return repointed
+
+    def relink_app(self, app_id: str, target_mvenv: str) -> InstalledAppRecord:
+        """Relink a single installed application to ``target_mvenv`` and regenerate launchers."""
+        safe_id = validate_identifier(app_id, "appId")
+        app_rec = self.registry.get(safe_id)
+        if app_rec is None:
+            raise KeyError(f"Installed application {safe_id!r} not found")
+        target_rec = self.mvenv_manager.get_venv(target_mvenv)
+        if target_rec is None:
+            raise KeyError(f"Target mvenv {target_mvenv!r} not found")
+
+        install_root = Path(app_rec.install_path).resolve()
+        manifest_path = install_root / "versions" / app_rec.version / "app.manifest.json"
+        entrypoint_cmd = app_rec.app_id
+        if manifest_path.exists():
+            manifest = AppManifest.from_file(manifest_path)
+            entrypoint_cmd = manifest.distribution.entrypoint_command or entrypoint_cmd
+
+        target_py = Path(target_rec.python_path).resolve()
+        target_venv_root = Path(target_rec.path).resolve()
+        app_rec.mvenv_name = target_rec.name
+        app_rec.mvenv_path = str(target_venv_root)
+        app_rec.python_path = str(target_py)
+        if app_rec.launchers:
+            new_launchers = generate_launchers(
+                install_dir=install_root,
+                app_id=app_rec.app_id,
+                python_exe=target_py,
+                entrypoint_command=entrypoint_cmd,
+                port=app_rec.port,
+                mvenv_root=target_venv_root,
+            )
+            for k in ("desktop_shortcut", "start_menu_shortcut"):
+                if k in app_rec.launchers:
+                    new_launchers[k] = app_rec.launchers[k]
+            app_rec.launchers = new_launchers
+        self.registry.register(app_rec)
+        return app_rec
+
+    def get_mvenv_graph(
+        self, catalog_profiles: Optional[Dict[str, MvenvProfileSpec]] = None
+    ) -> Dict[str, Any]:
+        """Return the App <-> MVenv dependency graph and version/update state."""
+        return build_app_mvenv_graph(
+            self.registry, self.mvenv_manager, catalog_profiles=catalog_profiles
+        )
+
+    def sync_mvenv(
+        self,
+        mvenv_name: str,
+        *,
+        source: Optional[str] = None,
+        profile: Optional[MvenvProfileSpec] = None,
+        branch: Optional[str] = None,
+        base_python: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Install or update a version-controlled shared MVenv from a catalog profile."""
+        safe_name = validate_identifier(mvenv_name, "mvenv name")
+        resolved_profile = profile
+        resolved_source = source
+        if resolved_profile is None:
+            sources_to_try: List[str] = []
+            if source:
+                sources_to_try.append(source)
+            else:
+                from aurasprout.catalog.sources import CatalogSourcesRegistry
+
+                src_reg = CatalogSourcesRegistry(self.paths)
+                for src_entry in src_reg.list_enabled():
+                    sources_to_try.append(src_entry.url)
+            for cand in sources_to_try:
+                try:
+                    prof = self.catalog_manager.resolve_mvenv_profile(
+                        cand, safe_name, branch=branch, refresh=True
+                    )
+                    if prof is not None:
+                        resolved_profile = prof
+                        resolved_source = cand
+                        break
+                except (OSError, ValueError, RuntimeError):
+                    continue
+
+        if resolved_profile is None:
+            raise KeyError(f"MVenv profile {safe_name!r} not found in configured catalogs")
+
+        existing = self.mvenv_manager.get_venv(safe_name)
+        meta_updates: Dict[str, Any] = {
+            "catalogMvenvSpec": resolved_profile.spec_uri,
+            "catalogMvenvSha256": resolved_profile.sha256,
+            "compatibleApps": list(resolved_profile.compatible_apps),
+        }
+        if resolved_source:
+            meta_updates["catalogSource"] = resolved_source
+
+        if existing is None or not Path(existing.python_path).exists():
+            req = MvenvCreateRequest(
+                name=safe_name,
+                base_python=base_python,
+                packages=(
+                    list(resolved_profile.packages) if resolved_profile.packages else None
+                ),
+                sovereign=resolved_profile.sovereign,
+                force=existing is not None,
+                python_spec=resolved_profile.preferred_python or resolved_profile.python_version,
+                version=resolved_profile.version,
+                tags=meta_updates,
+            )
+            rec = self.mvenv_manager.create_venv(req)
+            action = "created"
+        else:
+            existing_ver = getattr(existing, "version", "1.0.0") or "1.0.0"
+            existing_sha = str(existing.metadata.get("catalogMvenvSha256") or "").lower()
+            target_sha = str(resolved_profile.sha256 or "").lower()
+            if existing_ver == resolved_profile.version and (
+                not target_sha or existing_sha == target_sha
+            ):
+                rec = existing
+                action = "up_to_date"
+            else:
+                rec = self.mvenv_manager.update_venv(
+                    safe_name,
+                    packages=(
+                        list(resolved_profile.packages) if resolved_profile.packages else None
+                    ),
+                    constraints=(
+                        list(resolved_profile.constraints) if resolved_profile.constraints else None
+                    ),
+                    version=resolved_profile.version,
+                    metadata_updates=meta_updates,
+                    upgrade=True,
+                )
+                action = "updated"
+
+        affected = sorted(
+            app_rec.app_id
+            for app_rec in self.registry.list_all()
+            if app_rec.mvenv_name == safe_name
+        )
+        return {
+            "mvenv": rec.name,
+            "version": getattr(rec, "version", resolved_profile.version),
+            "sha256": resolved_profile.sha256,
+            "action": action,
+            "affectedApps": affected,
+            "pythonPath": rec.python_path,
+        }
 
     def attach_workspace(
         self,

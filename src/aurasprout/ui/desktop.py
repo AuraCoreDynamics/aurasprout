@@ -1166,6 +1166,9 @@ class SproutDesktopHub:
             mvenv_manager=self.mvenv_manager,
             repoint_callback=self.installer.relink_app_mvenv,
             on_mvenv_changed=self.refresh_apps,
+            linked_apps_callback=lambda mv_name: sorted(
+                r.app_id for r in self.installer.registry.list_all() if r.mvenv_name == mv_name
+            ),
         )
         self.mvenv_panel.pack(fill=tk.BOTH, expand=True)
 

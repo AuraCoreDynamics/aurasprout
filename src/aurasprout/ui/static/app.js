@@ -1395,13 +1395,64 @@
       : "(no packages recorded)";
   }
 
+  var cachedMvenvGraph = { mvenvs: [], apps: [], edges: [], availableProfiles: [] };
+
   function renderRuntimesTable() {
     var box = document.getElementById("runtimes-list");
     if (!box) return;
     var mvenvs = cachedRuntimes.filter(function (r) { return Boolean(r.isMvenv); });
     var hosts = cachedRuntimes.filter(function (r) { return !r.isMvenv; });
+    var graphApps = cachedMvenvGraph.apps || [];
+    var graphMvenvs = {};
+    (cachedMvenvGraph.mvenvs || []).forEach(function (gm) { graphMvenvs[gm.name] = gm; });
     setText("count-mvenvs", mvenvs.length);
+    setText("count-graph", graphApps.length);
     setText("count-hostpy", hosts.length);
+
+    if (activeRuntimeTab === "graph") {
+      if (!graphApps.length) {
+        box.innerHTML = "<div class='empty-state'>No installed apps in the App-MVenv graph yet.</div>";
+        return;
+      }
+      var gHtml = "<div class='table-wrap'><table><thead><tr>" +
+        "<th>App</th><th>Bound MVenv</th><th>Declared / Compatible</th><th>Status</th><th class='actions-head'>Relink</th>" +
+        "</tr></thead><tbody>";
+      graphApps.forEach(function (a) {
+        var compatList = [a.declaredMvenv].concat(a.compatibleMvenvs || []).filter(Boolean);
+        var uniqueCompat = compatList.filter(function (v, idx, arr) { return arr.indexOf(v) === idx; });
+        var options = mvenvs.map(function (m) {
+          var sel = m.name === a.mvenvName ? " selected" : "";
+          return "<option value='" + escapeHtml(m.name) + "'" + sel + ">" + escapeHtml(m.name) + "</option>";
+        }).join("");
+        gHtml += "<tr><td><strong>" + escapeHtml(a.appId) + "</strong> <span class='muted'>v" + escapeHtml(a.version) + "</span></td>" +
+          "<td>" + escapeHtml(a.mvenvName || "-") + (a.mvenvVersion ? " <span class='muted'>v" + escapeHtml(a.mvenvVersion) + "</span>" : "") + "</td>" +
+          "<td class='muted'>" + escapeHtml(uniqueCompat.join(", ") || "-") + "</td>" +
+          "<td><span class='badge'>" + escapeHtml(a.status) + "</span></td>" +
+          "<td class='actions-cell'><div class='btn-row'>" +
+          "<select class='relink-target-select' data-relink-select='" + escapeHtml(a.appId) + "'>" + options + "</select>" +
+          "<button class='secondary btn-xs' data-relink-app='" + escapeHtml(a.appId) + "'>Relink</button>" +
+          "</div></td></tr>";
+      });
+      box.innerHTML = gHtml + "</tbody></table></div>";
+      box.querySelectorAll("[data-relink-app]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          runAction(async function () {
+            var appId = btn.dataset.relinkApp;
+            var sel = box.querySelector("[data-relink-select='" + appId + "']");
+            var target = sel ? sel.value : "";
+            if (!target) return;
+            await apiFetch("/api/v1/runtimes/mvenvs/relink", {
+              method: "POST",
+              body: JSON.stringify({ appId: appId, targetMvenv: target })
+            });
+            showToast("Relinked " + appId + " -> " + target, false);
+            await loadRuntimes();
+            if (typeof loadApps === "function") await loadApps();
+          });
+        });
+      });
+      return;
+    }
 
     var items = activeRuntimeTab === "mvenvs" ? mvenvs : hosts;
     if (!items.length) {
@@ -1412,21 +1463,26 @@
     }
 
     var html = "<div class='table-wrap'><table><thead><tr>" +
-      "<th>Name</th><th>Version</th><th>Details</th><th>Executable</th>" +
+      "<th>Name</th><th>Python / Profile</th><th>Details</th><th>Executable</th>" +
       (activeRuntimeTab === "mvenvs" ? "<th class='actions-head'>Actions</th>" : "") +
       "</tr></thead><tbody>";
     items.forEach(function (r) {
       var caps = r.capabilities || {};
+      var gm = graphMvenvs[r.name];
+      var linkedStr = gm ? (" · " + (gm.appIds || []).length + " apps") : "";
+      var updBadge = (gm && gm.updateAvailable) ? " <span class='badge'>Update v" + escapeHtml(gm.catalogVersion || "") + "</span>" : "";
+      var profVer = gm ? (" (profile v" + escapeHtml(gm.version || "1.0.0") + ")") : "";
       var detailStr = r.isMvenv
-        ? ((caps.packages || "0") + " pkgs" + (caps.sovereign === "True" ? " · Sovereign" : ""))
+        ? ((caps.packages || "0") + " pkgs" + (caps.sovereign === "True" ? " · Sovereign" : "") + linkedStr)
         : ((caps.architecture || "") + (caps.hasTkinter === "True" ? " · Tk" : ""));
-      html += "<tr><td><strong>" + escapeHtml(r.name) + "</strong></td>" +
-        "<td class='num'>" + escapeHtml(r.version) + "</td>" +
+      html += "<tr><td><strong>" + escapeHtml(r.name) + "</strong>" + updBadge + "</td>" +
+        "<td class='num'>" + escapeHtml(r.version) + escapeHtml(profVer) + "</td>" +
         "<td class='muted'>" + escapeHtml(detailStr || "-") + "</td>" +
         "<td><span class='mono-trunc mono-trunc-wide' title='" + escapeHtml(r.pythonExecutable) + "'>" +
         escapeHtml(r.pythonExecutable) + "</span></td>" +
         (activeRuntimeTab === "mvenvs"
           ? "<td class='actions-cell'><div class='btn-row'>" +
+            "<button class='secondary btn-xs' data-verify-mvenv='" + escapeHtml(r.name) + "'>Verify</button>" +
             "<button class='secondary btn-xs' data-pkgs-mvenv='" + escapeHtml(r.name) + "'>Packages</button>" +
             "<button class='danger btn-xs' data-delete-mvenv='" + escapeHtml(r.name) + "'>Delete</button>" +
             "</div></td>"
@@ -1435,6 +1491,17 @@
     });
     box.innerHTML = html + "</tbody></table></div>";
 
+    box.querySelectorAll("[data-verify-mvenv]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          var res = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(btn.dataset.verifyMvenv) + "/verify", {
+            method: "POST",
+            body: "{}"
+          });
+          showToast(res.valid ? ("MVenv " + btn.dataset.verifyMvenv + " verified") : ("Verify failed: " + (res.error || "")), !res.valid);
+        });
+      });
+    });
     box.querySelectorAll("[data-pkgs-mvenv]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         runAction(async function () {
@@ -1458,6 +1525,11 @@
   async function loadRuntimes() {
     var data = await apiFetch("/api/v1/runtimes");
     cachedRuntimes = data.runtimes || [];
+    try {
+      cachedMvenvGraph = await apiFetch("/api/v1/runtimes/graph");
+    } catch (_e) {
+      cachedMvenvGraph = { mvenvs: [], apps: [], edges: [], availableProfiles: [] };
+    }
     setText("nav-count-runtimes", cachedRuntimes.length);
     renderRuntimesTable();
   }
@@ -1533,6 +1605,21 @@
     if (refreshMasBtn) refreshMasBtn.addEventListener("click", function () { runAction(loadAllMasServices); });
 
     var refreshRuntimesBtn = document.getElementById("btn-refresh-runtimes");
+    if (refreshRuntimesBtn) refreshRuntimesBtn.addEventListener("click", function () { runAction(loadRuntimes); });
+
+    var syncSharedBtn = document.getElementById("btn-sync-shared-mvenv");
+    if (syncSharedBtn) {
+      syncSharedBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var res = await apiFetch("/api/v1/runtimes/mvenvs/sync", {
+            method: "POST",
+            body: JSON.stringify({ name: "auracore" })
+          });
+          showToast("Synced " + res.mvenv + " (" + res.action + " v" + res.version + ")", false);
+          await loadRuntimes();
+        });
+      });
+    }
     if (refreshRuntimesBtn) refreshRuntimesBtn.addEventListener("click", function () { runAction(loadRuntimes); });
 
     var pruneMvenvsBtn = document.getElementById("btn-prune-mvenvs");

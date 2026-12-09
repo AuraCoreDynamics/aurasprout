@@ -1552,6 +1552,128 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if method == "GET" and path == "/api/v1/runtimes/graph":
+            from aurasprout.catalog.models import MvenvProfileSpec
+            from aurasprout.catalog.sources import CatalogSourcesRegistry
+
+            profiles: Dict[str, MvenvProfileSpec] = dict(
+                st.catalog_manager.list_mvenv_profiles()
+            )
+            if query.get("refresh", ["0"])[0] in ("1", "true", "yes"):
+                src_reg = CatalogSourcesRegistry(st.paths)
+                for src in src_reg.list_enabled():
+                    try:
+                        manifest = st.catalog_manager.fetch_remote_manifest(
+                            src.url, refresh=True
+                        )
+                        mv_map = (
+                            manifest.custom.get("mvenvs")
+                            if isinstance(manifest.custom, dict)
+                            else {}
+                        )
+                        if isinstance(mv_map, dict):
+                            for mv_name in mv_map:
+                                prof = st.catalog_manager.resolve_mvenv_profile(
+                                    src.url, mv_name, manifest=manifest, refresh=False
+                                )
+                                if prof is not None and prof.name not in profiles:
+                                    profiles[prof.name] = prof
+                    except (OSError, ValueError, RuntimeError):
+                        continue
+            graph = st.installer.get_mvenv_graph(catalog_profiles=profiles or None)
+            self._send_json(200, graph)
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/mvenvs/sync":
+            body = self._read_json()
+            name = validate_identifier(str(body.get("name") or "auracore"), "name")
+            source = str(body.get("source") or "").strip() or None
+            branch = str(body.get("branch") or "").strip() or None
+            res = st.installer.sync_mvenv(name, source=source, branch=branch)
+            self._send_json(200, res)
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/mvenvs/relink":
+            body = self._read_json()
+            app_id = validate_identifier(str(body.get("appId") or ""), "appId")
+            target_mvenv = validate_identifier(
+                str(body.get("targetMvenv") or ""), "targetMvenv"
+            )
+            rec = st.installer.relink_app(app_id, target_mvenv)
+            self._send_json(
+                200,
+                {
+                    "appId": rec.app_id,
+                    "mvenvName": rec.mvenv_name,
+                    "pythonPath": rec.python_path,
+                },
+            )
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/mvenvs/merge":
+            body = self._read_json()
+            sources = [
+                validate_identifier(str(s), "sourceMvenv")
+                for s in (body.get("sourceMvenvs") or [])
+                if str(s).strip()
+            ]
+            target = validate_identifier(str(body.get("targetMvenv") or ""), "targetMvenv")
+            repoint = bool(body.get("repointApps", True))
+            res = st.mvenv_manager.merge_venvs(
+                source_names=sources,
+                target_name=target,
+                delete_sources=bool(body.get("deleteSources", True)),
+                repoint_apps=repoint,
+                repoint_callback=st.installer.relink_app_mvenv if repoint else None,
+            )
+            self._send_json(200, res)
+            return
+
+        if (
+            method == "POST"
+            and path.startswith("/api/v1/runtimes/mvenvs/")
+            and path.endswith("/verify")
+        ):
+            mvenv_name = validate_identifier(
+                path[len("/api/v1/runtimes/mvenvs/") : -len("/verify")], "name"
+            )
+            res = st.mvenv_manager.verify_venv(mvenv_name)
+            self._send_json(200, res)
+            return
+
+        if (
+            method == "POST"
+            and path.startswith("/api/v1/runtimes/mvenvs/")
+            and path.endswith("/packages")
+        ):
+            mvenv_name = validate_identifier(
+                path[len("/api/v1/runtimes/mvenvs/") : -len("/packages")], "name"
+            )
+            body = self._read_json()
+            raw_pkgs = body.get("packages")
+            if isinstance(raw_pkgs, str):
+                pkgs = [p.strip() for p in raw_pkgs.replace(",", " ").split() if p.strip()]
+            elif isinstance(raw_pkgs, list):
+                pkgs = [str(p).strip() for p in raw_pkgs if str(p).strip()]
+            else:
+                pkgs = []
+            ver = str(body.get("version") or "").strip() or None
+            rec = st.mvenv_manager.update_venv(
+                mvenv_name,
+                packages=pkgs or None,
+                version=ver,
+                upgrade=bool(body.get("upgrade", True)),
+            )
+            self._send_json(
+                200,
+                {
+                    "name": rec.name,
+                    "version": getattr(rec, "version", "1.0.0"),
+                    "packages": list(rec.packages),
+                },
+            )
+            return
+
         if method == "POST" and path == "/api/v1/runtimes/mvenvs/prune":
             body = self._read_json()
             hours = float(body.get("hours", 24.0))
@@ -1583,7 +1705,23 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             return
 
         if method == "DELETE" and path.startswith("/api/v1/runtimes/mvenvs/"):
+            from aurasprout.installer.mvenv_graph import can_delete_mvenv
+
             mvenv_name = validate_identifier(path[len("/api/v1/runtimes/mvenvs/") :], "name")
+            force = query.get("force", ["0"])[0] in ("1", "true", "yes")
+            safe, dependents = can_delete_mvenv(st.installer.registry, mvenv_name)
+            if not safe and not force:
+                self._send_json(
+                    409,
+                    {
+                        "error": "SharedMvenvInUse",
+                        "dependents": dependents,
+                        "detail": (
+                            f"MVenv {mvenv_name!r} is still used by: {', '.join(dependents)}"
+                        ),
+                    },
+                )
+                return
             removed = st.mvenv_manager.delete_venv(mvenv_name)
             self._send_json(200, {"name": mvenv_name, "deleted": removed})
             return

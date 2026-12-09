@@ -12,6 +12,7 @@ from typing import List, Optional
 
 from aurasprout import __version__
 from aurasprout.catalog.manager import SproutCatalogManager
+from aurasprout.catalog.models import AppManifest, MvenvProfileSpec
 from aurasprout.catalog.remote_sync import SftpCatalogDeployer
 from aurasprout.installer.bundle import (
     build_native_installer_exe,
@@ -25,6 +26,7 @@ def _default_apps(workspace_root: Path) -> List[Path]:
         workspace_root / "aurasprout",
         workspace_root / "auraseed",
         workspace_root / "aurarouter",
+        workspace_root / "auracode",
         workspace_root / "benchwarmer",
     ]
     return [p for p in candidates if (p / "app.manifest.json").is_file()]
@@ -90,11 +92,31 @@ def main(argv: Optional[List[str]] = None) -> int:
     manager = SproutCatalogManager(catalog_dir=dist_dir, base_url=args.catalog_url)
     manager.manifest.catalog_name = "AuraCore Application Catalog"
 
+    mvenvs_dir = repo_root / "mvenvs"
+    if mvenvs_dir.is_dir():
+        for mv_yaml in sorted(mvenvs_dir.glob("*.yaml")):
+            spec = MvenvProfileSpec.from_yaml(
+                mv_yaml.read_text(encoding="utf-8"), default_name=mv_yaml.stem
+            )
+            mv_entry = manager.publish_mvenv_profile(spec)
+            print(
+                f"Published MVenv profile {spec.name} v{spec.version} "
+                f"(SHA-256: {mv_entry['sha256'][:12]}...)"
+            )
+
     app_dirs = [Path(p).resolve() for p in args.app_dir] if args.app_dir else _default_apps(ws_root)
     for app_dir in app_dirs:
         if not (app_dir / "app.manifest.json").is_file():
             raise FileNotFoundError(f"Missing app.manifest.json in {app_dir}")
+        app_manifest = AppManifest.from_file(app_dir / "app.manifest.json")
         v_entry = manager.publish_source_directory(app_dir, channel="stable")
+        if app_manifest.distribution.managed_venv_name:
+            mv_name = app_manifest.distribution.managed_venv_name
+            cat_app = manager.manifest.get_app(app_manifest.app_id)
+            if cat_app is not None:
+                cat_app.custom["mvenv"] = mv_name
+            v_entry.custom["mvenv"] = mv_name
+            manager.save()
         print(f"Published {app_dir.name} v{v_entry.version} (SHA-256: {v_entry.bundle_sha256[:12]}...)")
 
     auraseed_dir = ws_root / "auraseed"

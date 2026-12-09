@@ -1,0 +1,20 @@
+name: "auracore"
+version: "1.0.0"
+description: "Shared sovereign Python runtime for AuraCore products (auracode, aurarouter, auraseed, aurasprout)"
+sovereign: true
+pythonVersion: ">=3.12,<3.15"
+preferredPython: "3.12"
+constraints:
+  - "pydantic>=2.0.0,<3.0.0"
+  - "httpx>=0.25.0"
+  - "PyYAML>=6.0"
+packages:
+  - "pydantic>=2.0.0"
+  - "httpx>=0.25.0"
+  - "PyYAML>=6.0"
+compatibleApps:
+  - "auracode"
+  - "aurarouter"
+  - "auraseed"
+  - "aurasprout"
+

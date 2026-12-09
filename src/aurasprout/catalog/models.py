@@ -405,6 +405,8 @@ class DistributionConfig:
     tags: List[str] = field(default_factory=list)
     artifact_targets: List[str] = field(default_factory=list)
     managed_venv_name: Optional[str] = None
+    compatible_mvenvs: List[str] = field(default_factory=list)
+    mvenv_version: Optional[str] = None
     custom: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -443,6 +445,16 @@ class DistributionConfig:
                 or data.get("managed_venv_name")
                 or data.get("managedVenv")
             ),
+            compatible_mvenvs=[
+                str(m).strip()
+                for m in (data.get("compatibleMvenvs") or data.get("compatible_mvenvs") or [])
+                if str(m).strip()
+            ],
+            mvenv_version=(
+                str(data.get("mvenvVersion") or data.get("mvenv_version")).strip()
+                if (data.get("mvenvVersion") or data.get("mvenv_version"))
+                else None
+            ),
             custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
         )
 
@@ -478,6 +490,10 @@ class DistributionConfig:
             payload["artifactTargets"] = list(self.artifact_targets)
         if self.managed_venv_name is not None:
             payload["managedVenvName"] = self.managed_venv_name
+        if self.compatible_mvenvs:
+            payload["compatibleMvenvs"] = list(self.compatible_mvenvs)
+        if self.mvenv_version is not None:
+            payload["mvenvVersion"] = self.mvenv_version
         if self.custom:
             payload["custom"] = dict(self.custom)
         return payload
@@ -1340,6 +1356,7 @@ class MvenvProfileSpec:
     """Python-specific shared MVenv sidecar specification (`mvenvs/<name>.yaml`)."""
 
     name: str
+    version: str = "1.0.0"
     description: str = ""
     python_version: Optional[str] = None
     preferred_python: Optional[str] = None
@@ -1347,6 +1364,7 @@ class MvenvProfileSpec:
     constraints: List[str] = field(default_factory=list)
     packages: List[str] = field(default_factory=list)
     compatible_apps: List[str] = field(default_factory=list)
+    updated_at: Optional[str] = None
     spec_uri: str = ""
     sha256: str = ""
 
@@ -1355,6 +1373,7 @@ class MvenvProfileSpec:
         name = validate_identifier(str(data.get("name") or ""), "mvenv name")
         return cls(
             name=name,
+            version=str(data.get("version") or "1.0.0").strip(),
             description=str(data.get("description") or ""),
             python_version=(
                 str(data.get("pythonVersion") or data.get("python_version")).strip()
@@ -1372,6 +1391,11 @@ class MvenvProfileSpec:
             compatible_apps=[
                 str(a) for a in (data.get("compatibleApps") or data.get("compatible_apps") or [])
             ],
+            updated_at=(
+                str(data.get("updatedAt") or data.get("updated_at")).strip()
+                if (data.get("updatedAt") or data.get("updated_at"))
+                else None
+            ),
             spec_uri=str(data.get("specUri") or data.get("spec_uri") or f"mvenvs/{name}.yaml"),
             sha256=str(data.get("sha256") or ""),
         )
@@ -1386,6 +1410,7 @@ class MvenvProfileSpec:
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "name": self.name,
+            "version": self.version,
             "sovereign": self.sovereign,
         }
         if self.description:
@@ -1400,6 +1425,8 @@ class MvenvProfileSpec:
             payload["packages"] = list(self.packages)
         if self.compatible_apps:
             payload["compatibleApps"] = list(self.compatible_apps)
+        if self.updated_at:
+            payload["updatedAt"] = self.updated_at
         return payload
 
     def to_yaml(self) -> str:

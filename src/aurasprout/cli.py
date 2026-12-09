@@ -14,6 +14,7 @@ from aurasprout.cli_catalog import (
     handle_catalog_and_install_command,
     register_catalog_and_install_commands,
 )
+from aurasprout.cli_mvenv import handle_mvenv_command, register_mvenv_commands
 from aurasprout.cli_volunteer import handle_volunteer_command, register_volunteer_commands
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.logging_setup import configure_logging
@@ -49,6 +50,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     register_catalog_and_install_commands(subparsers)
+    register_mvenv_commands(subparsers)
     register_volunteer_commands(subparsers)
     register_demo_commands(subparsers)
 
@@ -220,6 +222,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     configure_logging(paths)
 
     res = handle_catalog_and_install_command(args, paths)
+    if res is not None:
+        return res
+
+    res = handle_mvenv_command(args, paths)
     if res is not None:
         return res
 
