@@ -79,6 +79,35 @@ def resolve_target_mvenv(
     return validate_identifier(target_name, "mvenv name")
 
 
+def find_curated_mvenv_for_app(
+    app_rec: InstalledAppRecord,
+    mvenv_manager: MvenvManager,
+    *,
+    excluding_mvenv: Optional[str] = None,
+    preferred_mvenv: Optional[str] = None,
+) -> Optional[str]:
+    """Find an existing local curated/compatible MVenv that can serve ``app_rec``."""
+    declared, compat = _read_manifest_mvenv_hints(app_rec)
+    candidates: List[str] = []
+    for cand in [preferred_mvenv, declared, *compat]:
+        if cand and cand != excluding_mvenv and cand not in candidates:
+            candidates.append(cand)
+
+    # Also check any local mvenv whose metadata.compatibleApps lists this appId
+    for rec in mvenv_manager.list_venvs():
+        if rec.name == excluding_mvenv or rec.name in candidates:
+            continue
+        meta_apps = rec.metadata.get("compatibleApps") if isinstance(rec.metadata, dict) else None
+        if isinstance(meta_apps, list) and app_rec.app_id in meta_apps:
+            candidates.append(rec.name)
+
+    for cand in candidates:
+        rec = mvenv_manager.get_venv(cand)
+        if rec is not None and Path(rec.python_path).exists():
+            return rec.name
+    return None
+
+
 def can_delete_mvenv(
     registry: InstalledAppsRegistry,
     mvenv_name: str,
@@ -92,6 +121,31 @@ def can_delete_mvenv(
         if rec.mvenv_name == mvenv_name and rec.app_id != excluding_app_id
     )
     return (len(dependents) == 0, dependents)
+
+
+def check_delete_mvenv_safety(
+    registry: InstalledAppsRegistry,
+    mvenv_manager: MvenvManager,
+    mvenv_name: str,
+) -> Tuple[bool, List[str], List[str]]:
+    """Return ``(allowed_without_force, dependents, auto_relinkable_apps)``.
+
+    Allows deleting a per-app MVenv (e.g. ``sprout-<appId>``) when a curated
+    compatible MVenv already exists locally to take over the app.
+    """
+    dependents = [rec for rec in registry.list_all() if rec.mvenv_name == mvenv_name]
+    dep_ids = sorted(rec.app_id for rec in dependents)
+    if not dependents:
+        return True, [], []
+
+    relinkable = [
+        rec.app_id
+        for rec in dependents
+        if find_curated_mvenv_for_app(rec, mvenv_manager, excluding_mvenv=mvenv_name) is not None
+    ]
+    if len(relinkable) == len(dependents) and mvenv_name.startswith("sprout-"):
+        return True, dep_ids, sorted(relinkable)
+    return False, dep_ids, sorted(relinkable)
 
 
 def build_app_mvenv_graph(

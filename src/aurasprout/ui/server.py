@@ -1559,29 +1559,49 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             profiles: Dict[str, MvenvProfileSpec] = dict(
                 st.catalog_manager.list_mvenv_profiles()
             )
-            if query.get("refresh", ["0"])[0] in ("1", "true", "yes"):
+            profile_sources: Dict[str, str] = {
+                name: str(st.catalog_manager.catalog_dir) for name in profiles
+            }
+            explicit_source = query.get("source", [""])[0].strip()
+            do_refresh = query.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            sources_to_scan: List[str] = []
+            if explicit_source:
+                sources_to_scan.append(explicit_source)
+            elif do_refresh:
                 src_reg = CatalogSourcesRegistry(st.paths)
-                for src in src_reg.list_enabled():
-                    try:
-                        manifest = st.catalog_manager.fetch_remote_manifest(
-                            src.url, refresh=True
-                        )
-                        mv_map = (
-                            manifest.custom.get("mvenvs")
-                            if isinstance(manifest.custom, dict)
-                            else {}
-                        )
-                        if isinstance(mv_map, dict):
-                            for mv_name in mv_map:
-                                prof = st.catalog_manager.resolve_mvenv_profile(
-                                    src.url, mv_name, manifest=manifest, refresh=False
-                                )
-                                if prof is not None and prof.name not in profiles:
-                                    profiles[prof.name] = prof
-                    except (OSError, ValueError, RuntimeError):
-                        continue
+                sources_to_scan.extend(s.url for s in src_reg.list_enabled())
+
+            for src_url in sources_to_scan:
+                try:
+                    manifest = st.catalog_manager.fetch_remote_manifest(
+                        src_url, refresh=True
+                    )
+                    mv_map = (
+                        manifest.custom.get("mvenvs")
+                        if isinstance(manifest.custom, dict)
+                        else {}
+                    )
+                    if isinstance(mv_map, dict):
+                        for mv_name in mv_map:
+                            prof = st.catalog_manager.resolve_mvenv_profile(
+                                src_url, mv_name, manifest=manifest, refresh=False
+                            )
+                            if prof is not None:
+                                profiles[prof.name] = prof
+                                profile_sources[prof.name] = src_url
+                except (OSError, ValueError, RuntimeError):
+                    continue
+
             graph = st.installer.get_mvenv_graph(catalog_profiles=profiles or None)
+            for item in graph.get("availableProfiles", []):
+                if item.get("name") in profile_sources:
+                    item["source"] = profile_sources[item["name"]]
             self._send_json(200, graph)
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/mvenvs/reconcile":
+            relinked = st.installer.resolve_missing_mvenvs()
+            self._send_json(200, {"relinkedApps": relinked, "count": len(relinked)})
             return
 
         if method == "POST" and path == "/api/v1/runtimes/mvenvs/sync":
@@ -1705,11 +1725,13 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             return
 
         if method == "DELETE" and path.startswith("/api/v1/runtimes/mvenvs/"):
-            from aurasprout.installer.mvenv_graph import can_delete_mvenv
+            from aurasprout.installer.mvenv_graph import check_delete_mvenv_safety
 
             mvenv_name = validate_identifier(path[len("/api/v1/runtimes/mvenvs/") :], "name")
             force = query.get("force", ["0"])[0] in ("1", "true", "yes")
-            safe, dependents = can_delete_mvenv(st.installer.registry, mvenv_name)
+            safe, dependents, _relinkable = check_delete_mvenv_safety(
+                st.installer.registry, st.mvenv_manager, mvenv_name
+            )
             if not safe and not force:
                 self._send_json(
                     409,
@@ -1723,7 +1745,15 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             removed = st.mvenv_manager.delete_venv(mvenv_name)
-            self._send_json(200, {"name": mvenv_name, "deleted": removed})
+            relinked = st.installer.resolve_missing_mvenvs() if removed else []
+            self._send_json(
+                200,
+                {
+                    "name": mvenv_name,
+                    "deleted": removed,
+                    "relinkedApps": relinked,
+                },
+            )
             return
 
         self._send_json(404, {"error": "NotFound", "detail": f"Unknown route {method} {path}"})

@@ -279,3 +279,63 @@ def test_cli_mvenv_define_and_graph(tmp_path: Path, capsys) -> None:
     g_payload = json.loads(capsys.readouterr().out)
     assert "mvenvs" in g_payload and "apps" in g_payload
 
+
+def test_make_mvenv_from_catalog_and_auto_resolve_on_per_app_delete(
+    tmp_path: Path, monkeypatch
+) -> None:
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    mvenv_mgr = _make_fake_mvenv_manager(tmp_path)
+    engine = SproutInstallerEngine(paths=paths, mvenv_manager=mvenv_mgr)
+    monkeypatch.setattr(engine, "_install_dependencies_and_source", lambda *a, **kw: None)
+
+    # 1. Install auracode with a per-app mvenv 'sprout-auracode'
+    app_src = tmp_path / "src" / "auracode"
+    app_src.mkdir(parents=True)
+    (app_src / "app.manifest.json").write_text(
+        json.dumps(_make_manifest("auracode", mvenv_name="auracore").to_dict()), encoding="utf-8"
+    )
+    rec = engine.install_from_directory(app_src, mvenv_name="sprout-auracode")
+    assert rec.mvenv_name == "sprout-auracode"
+
+    # 2. Catalog has curated 'auracore' profile
+    cat_dir = tmp_path / "catalog"
+    cat_mgr = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+    cat_mgr.publish_mvenv_profile(
+        MvenvProfileSpec(
+            name="auracore",
+            version="1.0.0",
+            compatible_apps=["auracode", "aurarouter", "auraseed", "aurasprout"],
+        )
+    )
+
+    state = ManagementServerState(
+        paths=paths,
+        catalog_manager=cat_mgr,
+        mvenv_manager=mvenv_mgr,
+        installer=engine,
+    )
+
+    # 3. Fetch profiles from catalog and 'Make MVenv'
+    code, graph = dispatch_api_json(state, "GET", f"/api/v1/runtimes/graph?source={cat_dir}")
+    assert code == 200
+    assert any(p["name"] == "auracore" and not p["installed"] for p in graph["availableProfiles"])
+
+    code, sync_res = dispatch_api_json(
+        state,
+        "POST",
+        "/api/v1/runtimes/mvenvs/sync",
+        {"name": "auracore", "source": str(cat_dir)},
+    )
+    assert code == 200
+    assert sync_res["action"] == "created"
+
+    # 4. Delete app-specific 'sprout-auracode' -> automatically resolves auracode to 'auracore'
+    code, del_res = dispatch_api_json(state, "DELETE", "/api/v1/runtimes/mvenvs/sprout-auracode")
+    assert code == 200
+    assert del_res["deleted"] is True
+    assert del_res["relinkedApps"] == [
+        {"appId": "auracode", "fromMvenv": "sprout-auracode", "toMvenv": "auracore"}
+    ]
+    assert engine.registry.get("auracode").mvenv_name == "auracore"
+
+

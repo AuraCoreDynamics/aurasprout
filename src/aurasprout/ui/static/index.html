@@ -1538,6 +1538,19 @@
 
         <div class="card">
           <div class="card-header">
+            <h2 class="card-title">Catalog MVenv Profiles (Curated)</h2>
+          </div>
+          <div class="toolbar">
+            <input id="mvenv-catalog-source" class="grow" type="text"
+              value="https://github.com/AuraCoreDynamics/aurasprout-catalog"
+              placeholder="Catalog URL, Git repo, or local directory..." />
+            <button id="btn-fetch-mvenv-profiles" class="secondary" type="button">Fetch Profiles</button>
+          </div>
+          <div id="mvenv-profiles-list" class="muted" style="margin-top:8px;">Click "Fetch Profiles" to load curated MVenvs from the catalog.</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
             <h2 class="card-title">Create / Define Sovereign MVenv</h2>
           </div>
           <div class="toolbar">

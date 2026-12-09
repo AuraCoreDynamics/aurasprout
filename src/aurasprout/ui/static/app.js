@@ -1397,6 +1397,54 @@
 
   var cachedMvenvGraph = { mvenvs: [], apps: [], edges: [], availableProfiles: [] };
 
+  function renderCatalogMvenvProfiles() {
+    var box = document.getElementById("mvenv-profiles-list");
+    if (!box) return;
+    var profiles = cachedMvenvGraph.availableProfiles || [];
+    if (!profiles.length) {
+      box.innerHTML = "<div class='empty-state'>No curated MVenv profiles loaded yet. Click <strong>Fetch Profiles</strong> above.</div>";
+      return;
+    }
+    var html = "<div class='table-wrap'><table><thead><tr>" +
+      "<th>Profile</th><th>Version</th><th>Python</th><th>Compatible Apps</th><th>Status</th><th class='actions-head'>Action</th>" +
+      "</tr></thead><tbody>";
+    profiles.forEach(function (p) {
+      var statusLabel = !p.installed ? "Not Installed" : (p.updateAvailable ? "Update Available" : "Installed");
+      var btnLabel = !p.installed ? "Make MVenv" : (p.updateAvailable ? "Update MVenv" : "Re-Sync");
+      var btnCls = !p.installed || p.updateAvailable ? "" : "secondary";
+      html += "<tr><td><strong>" + escapeHtml(p.name) + "</strong>" +
+        (p.description ? "<div class='muted' style='font-size:12px;'>" + escapeHtml(p.description) + "</div>" : "") + "</td>" +
+        "<td class='num'>v" + escapeHtml(p.version || "1.0.0") + "</td>" +
+        "<td class='muted'>" + escapeHtml(p.preferredPython || p.pythonVersion || "-") + "</td>" +
+        "<td class='muted'>" + escapeHtml((p.compatibleApps || []).join(", ") || "-") + "</td>" +
+        "<td><span class='badge'>" + escapeHtml(statusLabel) + "</span></td>" +
+        "<td class='actions-cell'><button class='" + btnCls + " btn-xs' data-make-profile='" + escapeHtml(p.name) +
+        "' data-profile-source='" + escapeHtml(p.source || "") + "'>" + btnLabel + "</button></td></tr>";
+    });
+    box.innerHTML = html + "</tbody></table></div>";
+
+    box.querySelectorAll("[data-make-profile]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        runAction(async function () {
+          var srcInput = document.getElementById("mvenv-catalog-source");
+          var src = btn.dataset.profileSource || (srcInput ? srcInput.value.trim() : "");
+          var res = await apiFetch("/api/v1/runtimes/mvenvs/sync", {
+            method: "POST",
+            body: JSON.stringify({ name: btn.dataset.makeProfile, source: src || null })
+          });
+          var relinkCount = (res.relinkedApps || []).length;
+          showToast(
+            "MVenv " + res.mvenv + " " + res.action + " (v" + res.version + ")" +
+            (relinkCount ? " · resolved " + relinkCount + " app(s)" : ""),
+            false
+          );
+          await loadRuntimes(src || null);
+          if (typeof loadApps === "function") await loadApps();
+        });
+      });
+    });
+  }
+
   function renderRuntimesTable() {
     var box = document.getElementById("runtimes-list");
     if (!box) return;
@@ -1512,25 +1560,36 @@
     box.querySelectorAll("[data-delete-mvenv]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         runAction(async function () {
-          await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(btn.dataset.deleteMvenv), {
+          var res = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(btn.dataset.deleteMvenv), {
             method: "DELETE"
           });
-          showToast("Deleted MVenv " + btn.dataset.deleteMvenv, false);
+          var relinked = res.relinkedApps || [];
+          var msg = "Deleted MVenv " + btn.dataset.deleteMvenv;
+          if (relinked.length) {
+            msg += " · resolved " + relinked.map(function (x) { return x.appId + " -> " + x.toMvenv; }).join(", ");
+          }
+          showToast(msg, false);
           await loadRuntimes();
+          if (typeof loadApps === "function") await loadApps();
         });
       });
     });
   }
 
-  async function loadRuntimes() {
+  async function loadRuntimes(catalogSource) {
     var data = await apiFetch("/api/v1/runtimes");
     cachedRuntimes = data.runtimes || [];
     try {
-      cachedMvenvGraph = await apiFetch("/api/v1/runtimes/graph");
+      var graphUrl = "/api/v1/runtimes/graph";
+      if (catalogSource) {
+        graphUrl += "?refresh=1&source=" + encodeURIComponent(catalogSource);
+      }
+      cachedMvenvGraph = await apiFetch(graphUrl);
     } catch (_e) {
       cachedMvenvGraph = { mvenvs: [], apps: [], edges: [], availableProfiles: [] };
     }
     setText("nav-count-runtimes", cachedRuntimes.length);
+    renderCatalogMvenvProfiles();
     renderRuntimesTable();
   }
 
@@ -1611,12 +1670,28 @@
     if (syncSharedBtn) {
       syncSharedBtn.addEventListener("click", function () {
         runAction(async function () {
+          var srcInput = document.getElementById("mvenv-catalog-source");
+          var src = srcInput ? srcInput.value.trim() : "";
           var res = await apiFetch("/api/v1/runtimes/mvenvs/sync", {
             method: "POST",
-            body: JSON.stringify({ name: "auracore" })
+            body: JSON.stringify({ name: "auracore", source: src || null })
           });
           showToast("Synced " + res.mvenv + " (" + res.action + " v" + res.version + ")", false);
-          await loadRuntimes();
+          await loadRuntimes(src || null);
+          if (typeof loadApps === "function") await loadApps();
+        });
+      });
+    }
+
+    var fetchProfilesBtn = document.getElementById("btn-fetch-mvenv-profiles");
+    if (fetchProfilesBtn) {
+      fetchProfilesBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var srcInput = document.getElementById("mvenv-catalog-source");
+          var src = srcInput ? srcInput.value.trim() : "";
+          await loadRuntimes(src || null);
+          var count = (cachedMvenvGraph.availableProfiles || []).length;
+          showToast("Loaded " + count + " catalog MVenv profile(s)", false);
         });
       });
     }

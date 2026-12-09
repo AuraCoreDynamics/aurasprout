@@ -48,6 +48,13 @@ def register_mvenv_commands(subparsers: argparse._SubParsersAction) -> None:
     p_relink.add_argument("--to", required=True, dest="target_mvenv", help="Target MVenv name")
     p_relink.add_argument("--json", action="store_true", help="Emit JSON output")
 
+    p_reconcile = mv_sub.add_parser(
+        "reconcile",
+        help="Resolve any apps with missing MVenvs to an available curated/compatible MVenv",
+    )
+    p_reconcile.add_argument("--preferred", default=None, help="Preferred curated MVenv name")
+    p_reconcile.add_argument("--json", action="store_true", help="Emit JSON output")
+
     p_def = mv_sub.add_parser(
         "define", help="Define a shared MVenv profile configuration (YAML/catalog/local)"
     )
@@ -144,6 +151,17 @@ def handle_mvenv_command(args: argparse.Namespace, paths: SproutPaths) -> Option
             print(json.dumps(payload, indent=2))
         else:
             print(f"Relinked {rec.app_id} -> {rec.mvenv_name}")
+        return 0
+
+    if cmd == "reconcile":
+        relinked = engine.resolve_missing_mvenvs(preferred_mvenv=args.preferred)
+        if args.json:
+            print(json.dumps({"relinkedApps": relinked, "count": len(relinked)}, indent=2))
+        else:
+            for item in relinked:
+                print(f"Resolved {item['appId']}: {item['fromMvenv']} -> {item['toMvenv']}")
+            if not relinked:
+                print("No missing-MVenv apps needed resolution.")
         return 0
 
     if cmd == "define":

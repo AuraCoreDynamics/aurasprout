@@ -1161,11 +1161,15 @@ class SproutDesktopHub:
         # Tab 4: Composed AuraSeed MVenv Manager Panel with relink callback
         mvenv_tab = ttk.Frame(self.notebook, padding=4)
         self.notebook.add(mvenv_tab, text="Runtimes & MVenvs (AuraSeed)")
+        def _on_mvenv_changed() -> None:
+            self.installer.resolve_missing_mvenvs()
+            self.refresh_apps()
+
         self.mvenv_panel = MvenvManagerPanel(
             mvenv_tab,
             mvenv_manager=self.mvenv_manager,
             repoint_callback=self.installer.relink_app_mvenv,
-            on_mvenv_changed=self.refresh_apps,
+            on_mvenv_changed=_on_mvenv_changed,
             linked_apps_callback=lambda mv_name: sorted(
                 r.app_id for r in self.installer.registry.list_all() if r.mvenv_name == mv_name
             ),

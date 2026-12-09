@@ -16,6 +16,8 @@ _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
 
 DEFAULT_PUBLIC_CATALOG_URL = "https://auracoredynamics.com/aurasprout/catalog"
 DEFAULT_PUBLIC_CATALOG_LABEL = "AuraCore Public Catalog"
+DEFAULT_GITHUB_CATALOG_URL = "https://github.com/AuraCoreDynamics/aurasprout-catalog"
+DEFAULT_GITHUB_CATALOG_LABEL = "AuraCore GitHub Catalog"
 
 
 class CatalogSourcesRegistry:
@@ -52,6 +54,7 @@ class CatalogSourcesRegistry:
             else:
                 local_norm = self._normalize_source(str(resolved_paths.catalog_dir))
                 public_norm = self._normalize_source(DEFAULT_PUBLIC_CATALOG_URL)
+                github_norm = self._normalize_source(DEFAULT_GITHUB_CATALOG_URL)
                 self._save_sources(
                     [
                         {
@@ -59,6 +62,12 @@ class CatalogSourcesRegistry:
                             "label": DEFAULT_PUBLIC_CATALOG_LABEL,
                             "isDefault": True,
                             "kind": "http",
+                        },
+                        {
+                            "url": github_norm,
+                            "label": DEFAULT_GITHUB_CATALOG_LABEL,
+                            "isDefault": False,
+                            "kind": "git",
                         },
                         {
                             "url": local_norm,

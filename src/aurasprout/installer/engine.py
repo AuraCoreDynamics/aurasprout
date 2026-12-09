@@ -44,6 +44,7 @@ from aurasprout.installer.autostart import (
 from aurasprout.installer.mvenv_graph import (
     build_app_mvenv_graph,
     can_delete_mvenv,
+    find_curated_mvenv_for_app,
     resolve_target_mvenv,
 )
 from aurasprout.installer.registry import (
@@ -1769,14 +1770,39 @@ class SproutInstallerEngine:
             for app_rec in self.registry.list_all()
             if app_rec.mvenv_name == safe_name
         )
+        relinked = self.resolve_missing_mvenvs(preferred_mvenv=safe_name)
         return {
             "mvenv": rec.name,
             "version": getattr(rec, "version", resolved_profile.version),
             "sha256": resolved_profile.sha256,
             "action": action,
             "affectedApps": affected,
+            "relinkedApps": relinked,
             "pythonPath": rec.python_path,
         }
+
+    def resolve_missing_mvenvs(
+        self, *, preferred_mvenv: Optional[str] = None
+    ) -> List[Dict[str, str]]:
+        """Resolve any installed apps whose MVenv is missing to a curated/compatible MVenv."""
+        resolved: List[Dict[str, str]] = []
+        for app_rec in self.registry.list_all():
+            current = self.mvenv_manager.get_venv(app_rec.mvenv_name) if app_rec.mvenv_name else None
+            if current is not None and Path(current.python_path).exists():
+                continue
+            target = find_curated_mvenv_for_app(
+                app_rec,
+                self.mvenv_manager,
+                excluding_mvenv=app_rec.mvenv_name,
+                preferred_mvenv=preferred_mvenv,
+            )
+            if target:
+                old_name = app_rec.mvenv_name
+                self.relink_app(app_rec.app_id, target)
+                resolved.append(
+                    {"appId": app_rec.app_id, "fromMvenv": old_name, "toMvenv": target}
+                )
+        return resolved
 
     def attach_workspace(
         self,
