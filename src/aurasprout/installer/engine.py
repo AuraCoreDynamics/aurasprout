@@ -391,6 +391,25 @@ class SproutInstallerEngine:
             _LOG.error("%s (script=%s, install_dir=%s)", msg, hook_script, install_dir)
             raise RuntimeError(msg)
 
+    def _create_mvenv_with_profile_fallback(
+        self,
+        req: MvenvCreateRequest,
+        mvenv_profile: Optional[MvenvProfileSpec],
+    ) -> MvenvRecord:
+        try:
+            return self.mvenv_manager.create_venv(req)
+        except ValueError:
+            if (
+                mvenv_profile is not None
+                and mvenv_profile.preferred_python
+                and mvenv_profile.python_version
+                and req.python_spec == mvenv_profile.preferred_python
+                and mvenv_profile.python_version != mvenv_profile.preferred_python
+            ):
+                req.python_spec = mvenv_profile.python_version
+                return self.mvenv_manager.create_venv(req)
+            raise
+
     def _ensure_mvenv(
         self,
         manifest: AppManifest,
@@ -443,6 +462,7 @@ class SproutInstallerEngine:
             if env_base and Path(env_base).exists():
                 resolved_base = env_base
 
+        orphan_dir = (self.mvenv_manager.root_path / target_name).exists()
         effective_sovereign = mvenv_profile.sovereign if mvenv_profile is not None else sovereign
         req = MvenvCreateRequest(
             name=target_name,
@@ -453,7 +473,7 @@ class SproutInstallerEngine:
                 else None
             ),
             sovereign=effective_sovereign,
-            force=existing is not None,
+            force=(existing is not None) or orphan_dir,
             python_spec=(
                 (mvenv_profile.preferred_python or mvenv_profile.python_version)
                 if mvenv_profile is not None
@@ -474,7 +494,7 @@ class SproutInstallerEngine:
                 else None
             ),
         )
-        return self.mvenv_manager.create_venv(req)
+        return self._create_mvenv_with_profile_fallback(req, mvenv_profile)
 
     @staticmethod
     def _detect_gui_extras(manifest: AppManifest, src_root: Path) -> List[str]:
@@ -1727,6 +1747,7 @@ class SproutInstallerEngine:
             meta_updates["catalogSource"] = resolved_source
 
         if existing is None or not Path(existing.python_path).exists():
+            orphan_dir = (self.mvenv_manager.root_path / safe_name).exists()
             req = MvenvCreateRequest(
                 name=safe_name,
                 base_python=base_python,
@@ -1734,12 +1755,12 @@ class SproutInstallerEngine:
                     list(resolved_profile.packages) if resolved_profile.packages else None
                 ),
                 sovereign=resolved_profile.sovereign,
-                force=existing is not None,
+                force=(existing is not None) or orphan_dir,
                 python_spec=resolved_profile.preferred_python or resolved_profile.python_version,
                 version=resolved_profile.version,
                 tags=meta_updates,
             )
-            rec = self.mvenv_manager.create_venv(req)
+            rec = self._create_mvenv_with_profile_fallback(req, resolved_profile)
             action = "created"
         else:
             existing_ver = getattr(existing, "version", "1.0.0") or "1.0.0"
