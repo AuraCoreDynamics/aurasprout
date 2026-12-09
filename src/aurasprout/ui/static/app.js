@@ -1122,6 +1122,7 @@
     var srcSel = document.getElementById("catalog-source-filter");
     var data = await apiFetch("/api/v1/catalog/sources");
     var sources = data.sources || [];
+    setText("nav-count-catalogs", sources.length);
 
     if (srcSel) {
       var prev = srcSel.value;
@@ -1132,6 +1133,23 @@
       });
       srcSel.innerHTML = sHtml;
       if (prev) srcSel.value = prev;
+    }
+
+    var mvSrcSel = document.getElementById("mvenv-catalog-source");
+    if (mvSrcSel) {
+      var prevMv = mvSrcSel.value;
+      var mHtml = "<option value=''>All Attached Catalogs</option>";
+      sources.forEach(function (s) {
+        mHtml += "<option value='" + escapeHtml(s.url) + "'>" + escapeHtml(s.label || s.url) +
+          (s.isDefault ? " [default]" : "") + "</option>";
+      });
+      mvSrcSel.innerHTML = mHtml;
+      if (prevMv) {
+        mvSrcSel.value = prevMv;
+      } else {
+        var gh = sources.find(function (s) { return (s.url || "").indexOf("aurasprout-catalog") !== -1; });
+        if (gh) mvSrcSel.value = gh.url;
+      }
     }
 
     if (!box) return;
@@ -1576,14 +1594,15 @@
     });
   }
 
-  async function loadRuntimes(catalogSource) {
+  async function loadRuntimes(catalogSource, forceRefresh) {
     var data = await apiFetch("/api/v1/runtimes");
     cachedRuntimes = data.runtimes || [];
     try {
       var graphUrl = "/api/v1/runtimes/graph";
-      if (catalogSource) {
-        graphUrl += "?refresh=1&source=" + encodeURIComponent(catalogSource);
-      }
+      var params = [];
+      if (forceRefresh || catalogSource) params.push("refresh=1");
+      if (catalogSource) params.push("source=" + encodeURIComponent(catalogSource));
+      if (params.length) graphUrl += "?" + params.join("&");
       cachedMvenvGraph = await apiFetch(graphUrl);
     } catch (_e) {
       cachedMvenvGraph = { mvenvs: [], apps: [], edges: [], availableProfiles: [] };
@@ -1607,19 +1626,6 @@
           b.classList.toggle("active", b.dataset.runtimeTab === activeRuntimeTab);
         });
         renderRuntimesTable();
-      });
-    });
-
-    document.querySelectorAll("[data-catalog-tab]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        activeCatalogTab = btn.dataset.catalogTab;
-        document.querySelectorAll("[data-catalog-tab]").forEach(function (b) {
-          b.classList.toggle("active", b.dataset.catalogTab === activeCatalogTab);
-        });
-        var browseEl = document.getElementById("catalog-tab-browse");
-        var manageEl = document.getElementById("catalog-tab-manage");
-        if (browseEl) browseEl.style.display = activeCatalogTab === "browse" ? "block" : "none";
-        if (manageEl) manageEl.style.display = activeCatalogTab === "manage" ? "block" : "none";
       });
     });
 
@@ -1683,13 +1689,22 @@
       });
     }
 
+    var mvSrcEl = document.getElementById("mvenv-catalog-source");
+    if (mvSrcEl) {
+      mvSrcEl.addEventListener("change", function () {
+        runAction(function () {
+          return loadRuntimes(mvSrcEl.value || null, true);
+        });
+      });
+    }
+
     var fetchProfilesBtn = document.getElementById("btn-fetch-mvenv-profiles");
     if (fetchProfilesBtn) {
       fetchProfilesBtn.addEventListener("click", function () {
         runAction(async function () {
           var srcInput = document.getElementById("mvenv-catalog-source");
           var src = srcInput ? srcInput.value.trim() : "";
-          await loadRuntimes(src || null);
+          await loadRuntimes(src || null, true);
           var count = (cachedMvenvGraph.availableProfiles || []).length;
           showToast("Loaded " + count + " catalog MVenv profile(s)", false);
         });

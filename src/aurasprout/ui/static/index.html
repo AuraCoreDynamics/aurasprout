@@ -1220,9 +1220,21 @@
             <line x1="3" y1="6" x2="21" y2="6" />
             <path d="M16 10a4 4 0 0 1-8 0" />
           </svg>
-          <span>Catalogs &amp; Store</span>
+          <span>App Store</span>
         </span>
         <span id="nav-count-catalog" class="nav-count">0</span>
+      </button>
+      <button class="nav-btn" data-page="catalogs" type="button">
+        <span class="nav-btn-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="9" ry="3" />
+            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+          </svg>
+          <span>Catalogs</span>
+        </span>
+        <span id="nav-count-catalogs" class="nav-count">0</span>
       </button>
       <button class="nav-btn" data-page="runtimes" type="button">
         <span class="nav-btn-left">
@@ -1232,7 +1244,7 @@
             <path d="M2 17l10 5 10-5" />
             <path d="M2 12l10 5 10-5" />
           </svg>
-          <span>Runtimes &amp; MVenvs</span>
+          <span>MVenvs &amp; Runtimes</span>
         </span>
         <span id="nav-count-runtimes" class="nav-count">0</span>
       </button>
@@ -1395,20 +1407,17 @@
         </div>
       </section>
 
-      <!-- PAGE 4: CATALOGS & STORE -->
+      <!-- PAGE 4: APP STORE -->
       <section id="page-catalog" class="page">
         <div class="page-header">
           <div>
-            <h1 class="page-title">Catalogs &amp; App Store</h1>
-            <p class="page-desc">Browse connected catalogs, inspect versions, or publish and push packages to
-              local/remote catalogs.</p>
+            <h1 class="page-title">App Store</h1>
+            <p class="page-desc">Browse applications from connected catalogs, inspect versions, and install into
+              shared or isolated MVenvs.</p>
           </div>
           <div class="btn-row">
-            <div class="segmented" style="margin-bottom:0;">
-              <button class="seg-btn active" type="button" data-catalog-tab="browse">Browse &amp; Install</button>
-              <button class="seg-btn" type="button" data-catalog-tab="manage">Sources &amp; Publish</button>
-            </div>
-            <button id="btn-pull-catalog" class="secondary" type="button">Sync All</button>
+            <button id="btn-refresh-catalog-top" class="secondary" type="button"
+              onclick="document.getElementById('btn-refresh-catalog')?.click()">Refresh Store</button>
           </div>
         </div>
 
@@ -1445,8 +1454,22 @@
             </div>
           </div>
         </div>
+      </section>
 
-        <div id="catalog-tab-manage" style="display:none;">
+      <!-- PAGE 5: CATALOGS -->
+      <section id="page-catalogs" class="page">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Catalogs</h1>
+            <p class="page-desc">Attach HTTP, Git, or local catalog sources, configure background sync, and publish
+              applications or shared MVenv profiles.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btn-pull-catalog" class="secondary" type="button">Sync All</button>
+          </div>
+        </div>
+
+        <div id="catalog-tab-manage">
           <div class="card">
             <div class="card-header">
               <h2 class="card-title">Connected Catalog Sources</h2>
@@ -1541,12 +1564,12 @@
             <h2 class="card-title">Catalog MVenv Profiles (Curated)</h2>
           </div>
           <div class="toolbar">
-            <input id="mvenv-catalog-source" class="grow" type="text"
-              value="https://github.com/AuraCoreDynamics/aurasprout-catalog"
-              placeholder="Catalog URL, Git repo, or local directory..." />
+            <select id="mvenv-catalog-source" class="grow">
+              <option value="">All Attached Catalogs</option>
+            </select>
             <button id="btn-fetch-mvenv-profiles" class="secondary" type="button">Fetch Profiles</button>
           </div>
-          <div id="mvenv-profiles-list" class="muted" style="margin-top:8px;">Click "Fetch Profiles" to load curated MVenvs from the catalog.</div>
+          <div id="mvenv-profiles-list" class="muted" style="margin-top:8px;">Select a catalog and click "Fetch Profiles" to load curated MVenvs.</div>
         </div>
 
         <div class="card">
