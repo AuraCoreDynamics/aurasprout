@@ -1,0 +1,50 @@
+{% set name = "aurasprout" %}
+{% set version = "0.2.7" %}
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  path: ..
+
+build:
+  number: 0
+  noarch: python
+  script: {{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv
+  entry_points:
+    - aurasprout = aurasprout.cli:main
+
+requirements:
+  host:
+    - python >=3.10
+    - pip
+    - setuptools >=61.0
+    - wheel
+  run:
+    - python >=3.10
+    # - auraseed >=1.1.0  # enable once AuraCore conda channel is configured
+    - pydantic >=2.0.0
+    - httpx >=0.25.0
+    - pywebview >=5.0
+    - dulwich >=0.22.0
+    - pystray >=0.19.5
+    - pillow >=10.0.0
+
+test:
+  imports:
+    - aurasprout
+    - aurasprout.catalog
+    - aurasprout.installer
+
+about:
+  home: https://auracoredynamics.com/aurasprout/
+  license: MIT
+  license_family: MIT
+  license_file: LICENSE
+  summary: Off-grid single-machine auragrid-api runtime, zero-privilege .apkg packager, catalog, installer, and local process/MAS supervisor.
+  dev_url: https://github.com/AuraCoreDynamics/aurasprout
+
+extra:
+  recipe-maintainers:
+    - auracoredynamics
