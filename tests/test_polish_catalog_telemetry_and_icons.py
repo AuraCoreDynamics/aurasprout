@@ -21,6 +21,7 @@ from aurasprout.catalog.manager import (
 )
 from aurasprout.catalog.models import CatalogAppEntry, CatalogManifest, AppVersionEntry
 from aurasprout.catalog.sources import (
+    DEFAULT_GITHUB_CATALOG_URL,
     DEFAULT_PUBLIC_CATALOG_URL,
     CatalogSourcesRegistry,
 )
@@ -40,13 +41,16 @@ def test_default_catalog_sources_include_auracoredynamics(tmp_path: Path, monkey
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
     reg = CatalogSourcesRegistry(paths=paths)
     sources = reg.list_sources()
-    assert len(sources) == 2
+    assert len(sources) == 3
     assert sources[0]["url"] == DEFAULT_PUBLIC_CATALOG_URL
     assert sources[0]["isDefault"] is True
     assert sources[0]["kind"] == "http"
-    assert sources[1]["url"] == str(paths.catalog_dir.resolve())
+    assert sources[1]["url"] == DEFAULT_GITHUB_CATALOG_URL
     assert sources[1]["isDefault"] is False
-    assert sources[1]["kind"] == "local"
+    assert sources[1]["kind"] == "git"
+    assert sources[2]["url"] == str(paths.catalog_dir.resolve())
+    assert sources[2]["isDefault"] is False
+    assert sources[2]["kind"] == "local"
 
 
 def test_client_telemetry_headers_and_web_catalog_server_tracking(tmp_path: Path) -> None:
