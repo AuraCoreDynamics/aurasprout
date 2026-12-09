@@ -123,29 +123,47 @@ def can_delete_mvenv(
     return (len(dependents) == 0, dependents)
 
 
+def check_delete_mvenv_plan(
+    registry: InstalledAppsRegistry,
+    mvenv_manager: MvenvManager,
+    mvenv_name: str,
+) -> Dict[str, Any]:
+    """Inspect dependent apps for ``mvenv_name`` and resolve alternative existing MVenvs."""
+    dependents = sorted(
+        (rec for rec in registry.list_all() if rec.mvenv_name == mvenv_name),
+        key=lambda r: r.app_id,
+    )
+    dep_ids = [rec.app_id for rec in dependents]
+    resolutions: List[Dict[str, str]] = []
+    unresolved: List[str] = []
+
+    for rec in dependents:
+        alt = find_curated_mvenv_for_app(rec, mvenv_manager, excluding_mvenv=mvenv_name)
+        if alt:
+            resolutions.append(
+                {"appId": rec.app_id, "fromMvenv": mvenv_name, "toMvenv": alt}
+            )
+        else:
+            unresolved.append(rec.app_id)
+
+    return {
+        "safe": len(dependents) == 0,
+        "dependents": dep_ids,
+        "resolutions": resolutions,
+        "unresolved": unresolved,
+        "allResolvable": len(unresolved) == 0,
+    }
+
+
 def check_delete_mvenv_safety(
     registry: InstalledAppsRegistry,
     mvenv_manager: MvenvManager,
     mvenv_name: str,
 ) -> Tuple[bool, List[str], List[str]]:
-    """Return ``(allowed_without_force, dependents, auto_relinkable_apps)``.
-
-    Allows deleting a per-app MVenv (e.g. ``sprout-<appId>``) when a curated
-    compatible MVenv already exists locally to take over the app.
-    """
-    dependents = [rec for rec in registry.list_all() if rec.mvenv_name == mvenv_name]
-    dep_ids = sorted(rec.app_id for rec in dependents)
-    if not dependents:
-        return True, [], []
-
-    relinkable = [
-        rec.app_id
-        for rec in dependents
-        if find_curated_mvenv_for_app(rec, mvenv_manager, excluding_mvenv=mvenv_name) is not None
-    ]
-    if len(relinkable) == len(dependents) and mvenv_name.startswith("sprout-"):
-        return True, dep_ids, sorted(relinkable)
-    return False, dep_ids, sorted(relinkable)
+    """Return ``(allowed_without_force, dependents, auto_relinkable_apps)``."""
+    plan = check_delete_mvenv_plan(registry, mvenv_manager, mvenv_name)
+    relinkable = [r["appId"] for r in plan["resolutions"]]
+    return (plan["safe"], plan["dependents"], relinkable)
 
 
 def build_app_mvenv_graph(

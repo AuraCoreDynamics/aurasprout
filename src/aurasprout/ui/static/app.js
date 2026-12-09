@@ -350,7 +350,10 @@
         var detail = payload && (payload.detail || payload.error)
           ? (": " + (payload.detail || payload.error))
           : "";
-        throw new Error("HTTP " + status + " on " + path + detail);
+        var pywErr = new Error("HTTP " + status + " on " + path + detail);
+        pywErr.status = status;
+        pywErr.payload = payload;
+        throw pywErr;
       }
       return payload;
     }
@@ -360,13 +363,17 @@
     var resp = await fetch(path, opts);
     if (!resp.ok) {
       var detail = "";
+      var errPayload = null;
       try {
-        var errJson = await resp.json();
-        detail = errJson && (errJson.detail || errJson.error)
-          ? (": " + (errJson.detail || errJson.error))
+        errPayload = await resp.json();
+        detail = errPayload && (errPayload.detail || errPayload.error)
+          ? (": " + (errPayload.detail || errPayload.error))
           : "";
       } catch (_) {}
-      throw new Error("HTTP " + resp.status + " on " + path + detail);
+      var httpErr = new Error("HTTP " + resp.status + " on " + path + detail);
+      httpErr.status = resp.status;
+      httpErr.payload = errPayload || {};
+      throw httpErr;
     }
     return resp.json();
   }
@@ -890,9 +897,22 @@
         "</div>" +
         "</div>";
 
+      var availMvenvs = cachedRuntimes.filter(function (r) { return Boolean(r.isMvenv); }).map(function (r) { return r.name; });
+      if (d.mvenvName && availMvenvs.indexOf(d.mvenvName) === -1) {
+        availMvenvs.unshift(d.mvenvName);
+      }
+      var pinOptions = availMvenvs.map(function (mv) {
+        var sel = mv === d.mvenvName ? " selected" : "";
+        return "<option value='" + escapeHtml(mv) + "'" + sel + ">" + escapeHtml(mv) + "</option>";
+      }).join("");
+
       html += "<div class='meta-grid'>" +
         "<div><div class='meta-label'>App ID</div><div class='meta-val'>" + escapeHtml(d.appId) + "</div></div>" +
-        "<div><div class='meta-label'>Sovereign MVenv</div><div class='meta-val' title='" + escapeHtml(d.mvenvName || "-") + "'>" + escapeHtml(d.mvenvName || "-") + "</div></div>" +
+        "<div><div class='meta-label'>Sovereign MVenv</div><div class='meta-val'>" +
+        "<div class='btn-row' style='gap:6px;'>" +
+        "<select id='app-mvenv-pin-select' style='min-width:130px;'>" + pinOptions + "</select>" +
+        "<button id='btn-app-pin-mvenv' class='secondary btn-xs' type='button'>Pin / Move</button>" +
+        "</div></div></div>" +
         "<div><div class='meta-label'>Install Path</div><div class='meta-val' title='" + escapeHtml(d.installPath) + "'>" + escapeHtml(d.installPath) + "</div></div>" +
         "</div>";
 
@@ -997,6 +1017,24 @@
           });
         });
       }
+      var pinBtn = document.getElementById("btn-app-pin-mvenv");
+      var pinSel = document.getElementById("app-mvenv-pin-select");
+      if (pinBtn && pinSel) {
+        pinBtn.addEventListener("click", function () {
+          runAction(async function () {
+            var target = pinSel.value;
+            if (!target) return;
+            await apiFetch("/api/v1/runtimes/mvenvs/relink", {
+              method: "POST",
+              body: JSON.stringify({ appId: d.appId, targetMvenv: target })
+            });
+            showToast("Pinned " + d.appId + " -> " + target, false);
+            await refreshAll();
+            await loadAppDetails(d.appId);
+          });
+        });
+      }
+
       var openDirBtn = document.getElementById("btn-app-open-dir");
       if (openDirBtn) {
         openDirBtn.addEventListener("click", function () {
@@ -1578,13 +1616,48 @@
     box.querySelectorAll("[data-delete-mvenv]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         runAction(async function () {
-          var res = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(btn.dataset.deleteMvenv), {
-            method: "DELETE"
-          });
-          var relinked = res.relinkedApps || [];
-          var msg = "Deleted MVenv " + btn.dataset.deleteMvenv;
+          var mvName = btn.dataset.deleteMvenv;
+          var res;
+          try {
+            res = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(mvName), {
+              method: "DELETE"
+            });
+          } catch (err) {
+            if (err && err.status === 409 && err.payload) {
+              var p = err.payload;
+              var resolutions = p.resolutions || [];
+              if (p.allResolvable && resolutions.length) {
+                var lines = resolutions.map(function (r) { return "• " + r.appId + " → " + r.toMvenv; }).join("\n");
+                if (!window.confirm(
+                  "MVenv '" + mvName + "' is currently used by:\n" + lines +
+                  "\n\nRelink these app(s) to their resolved MVenv(s) and delete '" + mvName + "'?"
+                )) {
+                  return;
+                }
+                res = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(mvName) + "?relink=1", {
+                  method: "DELETE"
+                });
+              } else {
+                var depList = (p.dependents || []).join(", ");
+                if (!window.confirm(
+                  "MVenv '" + mvName + "' is used by: " + depList +
+                  "\nNo automatic replacement was found for: " + ((p.unresolved || []).join(", ") || depList) +
+                  ".\n\nYou can pin/move them from the Installed Apps pane first, or click OK to force-delete '" + mvName + "'."
+                )) {
+                  return;
+                }
+                res = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(mvName) + "?force=1", {
+                  method: "DELETE"
+                });
+              }
+            } else {
+              throw err;
+            }
+          }
+          var relinked = (res && res.relinkedApps) || [];
+          var msg = "Deleted MVenv " + mvName;
           if (relinked.length) {
-            msg += " · resolved " + relinked.map(function (x) { return x.appId + " -> " + x.toMvenv; }).join(", ");
+            msg += " · relinked " + relinked.map(function (x) { return x.appId + " -> " + x.toMvenv; }).join(", ");
           }
           showToast(msg, false);
           await loadRuntimes();

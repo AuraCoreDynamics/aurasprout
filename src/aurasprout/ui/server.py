@@ -1725,33 +1725,45 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             return
 
         if method == "DELETE" and path.startswith("/api/v1/runtimes/mvenvs/"):
-            from aurasprout.installer.mvenv_graph import check_delete_mvenv_safety
+            from aurasprout.installer.mvenv_graph import check_delete_mvenv_plan
 
             mvenv_name = validate_identifier(path[len("/api/v1/runtimes/mvenvs/") :], "name")
             force = query.get("force", ["0"])[0] in ("1", "true", "yes")
-            safe, dependents, _relinkable = check_delete_mvenv_safety(
+            relink = query.get("relink", ["0"])[0] in ("1", "true", "yes")
+            plan = check_delete_mvenv_plan(
                 st.installer.registry, st.mvenv_manager, mvenv_name
             )
-            if not safe and not force:
-                self._send_json(
-                    409,
-                    {
-                        "error": "SharedMvenvInUse",
-                        "dependents": dependents,
-                        "detail": (
-                            f"MVenv {mvenv_name!r} is still used by: {', '.join(dependents)}"
-                        ),
-                    },
-                )
-                return
+            relinked_apps: List[Dict[str, str]] = []
+            if plan["dependents"]:
+                if relink and plan["allResolvable"]:
+                    for item in plan["resolutions"]:
+                        st.installer.relink_app(item["appId"], item["toMvenv"])
+                    relinked_apps = list(plan["resolutions"])
+                elif not force:
+                    self._send_json(
+                        409,
+                        {
+                            "error": "SharedMvenvInUse",
+                            "dependents": plan["dependents"],
+                            "resolutions": plan["resolutions"],
+                            "unresolved": plan["unresolved"],
+                            "allResolvable": plan["allResolvable"],
+                            "detail": (
+                                f"MVenv {mvenv_name!r} is still used by: "
+                                f"{', '.join(plan['dependents'])}"
+                            ),
+                        },
+                    )
+                    return
             removed = st.mvenv_manager.delete_venv(mvenv_name)
-            relinked = st.installer.resolve_missing_mvenvs() if removed else []
+            if removed and not relinked_apps:
+                relinked_apps = st.installer.resolve_missing_mvenvs()
             self._send_json(
                 200,
                 {
                     "name": mvenv_name,
                     "deleted": removed,
-                    "relinkedApps": relinked,
+                    "relinkedApps": relinked_apps,
                 },
             )
             return

@@ -329,8 +329,17 @@ def test_make_mvenv_from_catalog_and_auto_resolve_on_per_app_delete(
     assert code == 200
     assert sync_res["action"] == "created"
 
-    # 4. Delete app-specific 'sprout-auracode' -> automatically resolves auracode to 'auracore'
-    code, del_res = dispatch_api_json(state, "DELETE", "/api/v1/runtimes/mvenvs/sprout-auracode")
+    # 4. Delete app-specific 'sprout-auracode' -> 409 offers resolution, ?relink=1 executes it
+    code, plan_res = dispatch_api_json(state, "DELETE", "/api/v1/runtimes/mvenvs/sprout-auracode")
+    assert code == 409
+    assert plan_res["allResolvable"] is True
+    assert plan_res["resolutions"] == [
+        {"appId": "auracode", "fromMvenv": "sprout-auracode", "toMvenv": "auracore"}
+    ]
+
+    code, del_res = dispatch_api_json(
+        state, "DELETE", "/api/v1/runtimes/mvenvs/sprout-auracode?relink=1"
+    )
     assert code == 200
     assert del_res["deleted"] is True
     assert del_res["relinkedApps"] == [
