@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aurasprout"
-version = "0.2.6"
+version = "0.2.7"
 description = "Off-grid single-machine auragrid-api runtime, zero-privilege .apkg packager, catalog, installer, and local process/MAS supervisor."
 readme = "README.md"
 requires-python = ">=3.10"

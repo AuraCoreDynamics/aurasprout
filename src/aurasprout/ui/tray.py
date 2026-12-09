@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import os
-import platform
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -192,40 +192,98 @@ def is_tray_running(paths: Optional[SproutPaths] = None) -> Optional[int]:
     return None
 
 
-def stop_running_tray(paths: Optional[SproutPaths] = None, timeout: float = 5.0) -> bool:
-    """Terminate a running Tray MAS process (used before standalone upgrade/uninstall)."""
-    pid = is_tray_running(paths)
-    if pid is None:
-        return False
-    store = TraySettingsStore(paths)
-    stopped = False
-    if os.name == "nt":
-        try:
-            res = subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                text=True,
-                shell=False,
-                timeout=timeout,
-                creationflags=windowless_creationflags(),
-            )
-            stopped = res.returncode == 0
-        except Exception:
-            stopped = False
-    else:
-        import signal
+def _wait_for_pid_exit(pid: int, timeout: float = 5.0) -> bool:
+    """Poll until a terminated process has fully exited and released OS handles."""
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    while time.monotonic() < deadline:
+        if not _is_pid_alive(pid):
+            return True
+        time.sleep(0.05)
+    return not _is_pid_alive(pid)
 
-        try:
-            os.kill(pid, signal.SIGTERM)
-            stopped = True
-        except OSError:
-            stopped = False
+
+def _find_tray_pids_windows() -> List[int]:
+    """Discover running AuraSprout tray processes on Windows even if tray.pid is missing/stale."""
+    if os.name != "nt":
+        return []
+    ps_cmd = (
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { $_.CommandLine -and $_.CommandLine -match 'aurasprout' "
+        "-and $_.CommandLine -match '\\btray\\b' } | "
+        "Select-Object -ExpandProperty ProcessId"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=5.0,
+            creationflags=windowless_creationflags(),
+        )
+        if res.returncode != 0:
+            return []
+        pids: List[int] = []
+        self_pid = os.getpid()
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if line.isdigit():
+                val = int(line)
+                if val != self_pid and val not in pids:
+                    pids.append(val)
+        return pids
+    except Exception:
+        return []
+
+
+def stop_running_tray(paths: Optional[SproutPaths] = None, timeout: float = 5.0) -> bool:
+    """Terminate any running Tray MAS process and wait for exit (used before upgrade/uninstall)."""
+    pids: List[int] = []
+    pid_from_file = is_tray_running(paths)
+    if pid_from_file is not None:
+        pids.append(pid_from_file)
+    if os.name == "nt":
+        for extra_pid in _find_tray_pids_windows():
+            if extra_pid not in pids:
+                pids.append(extra_pid)
+    if not pids:
+        return False
+
+    store = TraySettingsStore(paths)
+    stopped_any = False
+    for pid in pids:
+        terminated = False
+        if os.name == "nt":
+            try:
+                res = subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    text=True,
+                    shell=False,
+                    timeout=timeout,
+                    creationflags=windowless_creationflags(),
+                )
+                terminated = res.returncode == 0
+            except Exception:
+                terminated = False
+        else:
+            import signal
+
+            try:
+                os.kill(pid, signal.SIGTERM)
+                terminated = True
+            except OSError:
+                terminated = False
+        if terminated:
+            _wait_for_pid_exit(pid, timeout=timeout)
+            stopped_any = True
+
     try:
         if store.pid_file.exists():
             store.pid_file.unlink()
     except OSError:
         pass
-    return stopped
+    return stopped_any
 
 
 def ensure_tray_running(paths: Optional[SproutPaths] = None) -> bool:

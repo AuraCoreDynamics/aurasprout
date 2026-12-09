@@ -493,7 +493,7 @@ def install_standalone(
             try:
                 from aurasprout.ui.tray import stop_running_tray
 
-                stop_running_tray(paths)
+                stop_running_tray(SproutPaths(user_root=resolved_user_root))
             except Exception:
                 pass
             subprocess.run(
@@ -1489,10 +1489,13 @@ def uninstall_self(
     if deferred_dirs and base_py_for_deferred and Path(base_py_for_deferred).exists():
         dirs_literal = repr([str(d) for d in deferred_dirs])
         script = (
-            "import shutil, time; "
-            f"dirs = {dirs_literal}; "
-            "time.sleep(0.5); "
-            "[shutil.rmtree(d, ignore_errors=True) for d in dirs]"
+            "import os, shutil, time\n"
+            f"dirs = {dirs_literal}\n"
+            "for _ in range(6):\n"
+            "    time.sleep(0.5)\n"
+            "    for d in dirs:\n"
+            "        if os.path.exists(d):\n"
+            "            shutil.rmtree(d, ignore_errors=True)\n"
         )
         kwargs: Dict[str, Any] = {"shell": False}
         if is_win:

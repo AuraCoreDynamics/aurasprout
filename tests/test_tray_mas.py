@@ -170,3 +170,68 @@ def test_management_api_tray_settings_and_sync(tmp_path: Path, monkeypatch) -> N
             assert sync_r.status_code == 200
             assert sync_r.json()["state"]["syncCount"] == 1
 
+
+def test_stop_running_tray_discovers_untracked_windows_pid_and_waits(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import subprocess
+    from aurasprout.ui import tray as tray_mod
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    killed_pids = []
+    waited_pids = []
+
+    monkeypatch.setattr(tray_mod, "is_tray_running", lambda p=None: None)
+    monkeypatch.setattr(tray_mod.os, "name", "nt")
+    monkeypatch.setattr(tray_mod, "_find_tray_pids_windows", lambda: [43210])
+    monkeypatch.setattr(
+        tray_mod, "_wait_for_pid_exit", lambda pid, timeout=5.0: waited_pids.append(pid) or True
+    )
+
+    def fake_run(cmd, **kwargs):
+        if cmd and cmd[0] == "taskkill":
+            killed_pids.append(int(cmd[2]))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(tray_mod.subprocess, "run", fake_run)
+    assert tray_mod.stop_running_tray(paths) is True
+    assert killed_pids == [43210]
+    assert waited_pids == [43210]
+
+
+def test_uninstall_self_stops_tray_before_removing_install_dir(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from aurasprout.installer.self_install import uninstall_self
+    from aurasprout.ui import tray as tray_mod
+
+    user_root = tmp_path / "user"
+    standalone_dir = tmp_path / "standalone"
+    standalone_dir.mkdir(parents=True)
+    locked_file = standalone_dir / "tray_lock.txt"
+    locked_file.write_text("active", encoding="utf-8")
+
+    events = []
+
+    def fake_stop_tray(paths=None, timeout=5.0):
+        assert standalone_dir.exists()
+        events.append("stop_tray")
+        return True
+
+    monkeypatch.setattr(tray_mod, "stop_running_tray", fake_stop_tray)
+    monkeypatch.setattr(tray_mod, "apply_login_autostart", lambda *a, **kw: None)
+
+    report = uninstall_self(
+        user_root=user_root,
+        cell_root=tmp_path / "cell",
+        dest_dir=standalone_dir,
+        desktop_dir=tmp_path / "desktop",
+        start_menu_dir=tmp_path / "start_menu",
+        config_dir=tmp_path / "config",
+        posix_bin_dir=tmp_path / "bin",
+        clean_os_registry=False,
+    )
+    assert events == ["stop_tray"]
+    assert not standalone_dir.exists()
+    assert str(standalone_dir.resolve()) in report["removed_paths"]
+
