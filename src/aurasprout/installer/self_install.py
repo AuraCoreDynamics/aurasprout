@@ -1115,6 +1115,7 @@ def self_update_from_catalog(
     register_os: bool = True,
     create_start_menu: Optional[bool] = None,
     create_shortcut: Optional[bool] = None,
+    progress_cb: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Update the standalone AuraSprout installation from an `.apkg` or Git-hosted catalog entry."""
     import tempfile
@@ -1126,6 +1127,24 @@ def self_update_from_catalog(
         parse_git_source,
     )
     from aurasprout.catalog.manager import SproutCatalogManager
+
+    def _emit(ev_type: str, **fields: Any) -> None:
+        if callable(progress_cb):
+            try:
+                progress_cb({"type": ev_type, **fields})
+            except Exception:
+                pass
+
+    _emit(
+        "plan",
+        steps=[
+            {"id": "resolve", "label": "Resolve AuraSprout catalog entry"},
+            {"id": "fetch", "label": "Fetch AuraSprout update"},
+            {"id": "install", "label": "Upgrade standalone environment"},
+            {"id": "finalize", "label": "Update launchers & registration"},
+        ],
+    )
+    _emit("step", stepId="resolve", status="in_progress", detail="Checking catalogs for aurasprout")
 
     resolved_paths = paths or SproutPaths()
     cat_mgr = SproutCatalogManager(paths=resolved_paths)
@@ -1144,6 +1163,7 @@ def self_update_from_catalog(
         version=version,
         channel=channel,
     )
+    _emit("step", stepId="resolve", status="completed", detail=f"aurasprout v{ver_entry.version} ({ver_entry.channel})")
 
     standalone_dir = Path(state["standaloneDir"]).resolve()
     base_py = str(state["basePython"] or sys.executable)
@@ -1185,16 +1205,19 @@ def self_update_from_catalog(
             if reuse_existing_git and existing_src is not None
             else (resolved_paths.user_root / "aurasprout_source").resolve()
         )
+        _emit("step", stepId="fetch", status="in_progress", detail=f"Syncing {ver_entry.git_url}")
         sync_res = clone_or_update_git_app(
             ver_entry.git_url,
             clone_dir,
             ref=ver_entry.git_ref,
         )
+        _emit("step", stepId="fetch", status="completed", detail=f"Synced {sync_res.commit_sha[:12]}" if sync_res.commit_sha else "Repository synced")
         app_workspace = (
             validate_within_root(sync_res.repo_dir, ver_entry.git_subdir)
             if ver_entry.git_subdir
             else sync_res.repo_dir
         )
+        _emit("step", stepId="install", status="in_progress", detail=f"Upgrading {standalone_dir}")
         report = install_standalone(
             dest_dir=standalone_dir,
             user_root=resolved_paths.user_root,
@@ -1208,6 +1231,8 @@ def self_update_from_catalog(
             create_shortcut=use_desktop_sc,
             create_start_menu=use_start_menu,
         )
+        _emit("step", stepId="install", status="completed", detail=f"Upgraded to v{ver_entry.version}")
+        _emit("step", stepId="finalize", status="completed", detail="Standalone registration updated")
         return {
             **report,
             "updated": True,
@@ -1225,6 +1250,7 @@ def self_update_from_catalog(
 
     dl_dir = Path(tempfile.mkdtemp(prefix="aurasprout_selfupd_"))
     try:
+        _emit("step", stepId="fetch", status="in_progress", detail=f"Downloading aurasprout v{ver_entry.version}")
         apkg_path, dl_ver = cat_mgr.download_verified_package(
             source=target_source,
             app_id="aurasprout",
@@ -1232,6 +1258,7 @@ def self_update_from_catalog(
             channel=channel,
             dest_dir=dl_dir,
         )
+        _emit("step", stepId="fetch", status="completed", detail=f"Verified {apkg_path.name}")
         extract_dir = dl_dir / "extracted"
         extract_archive_safely(apkg_path, extract_dir)
         staged_src = (
@@ -1249,6 +1276,7 @@ def self_update_from_catalog(
         if not wheels_cand.is_dir():
             wheels_cand = staged_src / "wheels"
         staged_wheels = wheels_cand if wheels_cand.is_dir() else None
+        _emit("step", stepId="install", status="in_progress", detail=f"Upgrading {standalone_dir}")
         report = install_standalone(
             dest_dir=standalone_dir,
             user_root=resolved_paths.user_root,
@@ -1263,6 +1291,8 @@ def self_update_from_catalog(
             create_shortcut=use_desktop_sc,
             create_start_menu=use_start_menu,
         )
+        _emit("step", stepId="install", status="completed", detail=f"Upgraded to v{dl_ver.version}")
+        _emit("step", stepId="finalize", status="completed", detail="Standalone registration updated")
         return {
             **report,
             "updated": True,

@@ -1158,6 +1158,10 @@
       <span class="brand-sub">Off-Grid App Hub &amp; Supervisor</span>
     </div>
     <div class="topbar-right">
+      <div id="restart-banner" style="display:none;align-items:center;gap:8px;padding:4px 10px;border-radius:999px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.45);font-size:12px;">
+        <span id="restart-banner-text">Update installed — restart to apply</span>
+        <button id="btn-restart-now" class="ok btn-xs" type="button">Restart Now</button>
+      </div>
       <div id="busy-banner" role="status" aria-live="polite" tabindex="0">
         <span class="busy-spinner"></span>
         <span id="busy-banner-text">Working...</span>
@@ -1247,6 +1251,16 @@
           <span>MVenvs &amp; Runtimes</span>
         </span>
         <span id="nav-count-runtimes" class="nav-count">0</span>
+      </button>
+      <button class="nav-btn" data-page="operations" type="button">
+        <span class="nav-btn-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+          </svg>
+          <span>Operations</span>
+        </span>
+        <span id="nav-count-operations" class="nav-count">0</span>
       </button>
 
       <div class="sidebar-footer">
@@ -1606,6 +1620,33 @@
             <button id="btn-close-mvenv-pkgs" class="ghost btn-xs" type="button">Close</button>
           </div>
           <pre id="mvenv-packages-body" class="log-box" style="height:170px;"></pre>
+        </div>
+      </section>
+
+      <!-- PAGE 6: OPERATIONS -->
+      <section id="page-operations" class="page">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Operations &amp; Install Queue</h1>
+            <p class="page-desc">Monitor simultaneous installs, updates, and step-by-step progress in real time.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btn-refresh-operations" class="secondary" type="button">Refresh</button>
+          </div>
+        </div>
+
+        <div class="split-layout">
+          <div class="card list-pane">
+            <div class="card-header">
+              <h2 class="card-title">Jobs</h2>
+              <span id="operations-summary-badge" class="tag">0 active</span>
+            </div>
+            <div id="operations-list" class="muted">No operations recorded yet.</div>
+          </div>
+
+          <div class="card detail-pane">
+            <div id="operation-details" class="empty-state">Select an operation on the left to inspect its step-by-step progress and logs.</div>
+          </div>
         </div>
       </section>
     </main>

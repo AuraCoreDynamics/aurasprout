@@ -410,6 +410,20 @@ class SproutInstallerEngine:
                 return self.mvenv_manager.create_venv(req)
             raise
 
+    @staticmethod
+    def _build_mvenv_create_request(
+        *,
+        version: Optional[str] = None,
+        **kwargs: Any,
+    ) -> MvenvCreateRequest:
+        import dataclasses
+
+        if version is not None and any(
+            f.name == "version" for f in dataclasses.fields(MvenvCreateRequest)
+        ):
+            kwargs["version"] = version
+        return MvenvCreateRequest(**kwargs)
+
     def _ensure_mvenv(
         self,
         manifest: AppManifest,
@@ -464,7 +478,7 @@ class SproutInstallerEngine:
 
         orphan_dir = (self.mvenv_manager.root_path / target_name).exists()
         effective_sovereign = mvenv_profile.sovereign if mvenv_profile is not None else sovereign
-        req = MvenvCreateRequest(
+        req = self._build_mvenv_create_request(
             name=target_name,
             base_python=resolved_base,
             packages=(
@@ -1748,7 +1762,7 @@ class SproutInstallerEngine:
 
         if existing is None or not Path(existing.python_path).exists():
             orphan_dir = (self.mvenv_manager.root_path / safe_name).exists()
-            req = MvenvCreateRequest(
+            req = self._build_mvenv_create_request(
                 name=safe_name,
                 base_python=base_python,
                 packages=(

@@ -99,6 +99,7 @@ class ManagementServerState:
         self._sessions: Dict[str, str] = {}
         self._install_jobs_lock = threading.Lock()
         self._install_jobs: Dict[str, Dict[str, Any]] = {}
+        self._restart_required_version: Optional[str] = None
         self._sync_lock = threading.Lock()
         self._sync_stop_event = threading.Event()
         self._sync_thread: Optional[threading.Thread] = None
@@ -253,6 +254,37 @@ class ManagementServerState:
                     progress_cb=progress_cb,
                 )
         elif app_id:
+            if str(app_id) == "aurasprout" and dest_dir is None:
+                from aurasprout.installer.self_install import self_update_from_catalog
+
+                upd = self_update_from_catalog(
+                    source=(
+                        str(source_hint)
+                        if source_hint and str(source_hint) != "local"
+                        else None
+                    ),
+                    version=version,
+                    channel=channel,
+                    editable=bool(editable) if "editable" in body else None,
+                    paths=self.paths,
+                    progress_cb=progress_cb,
+                )
+                updated_rec = InstalledAppsRegistry(paths=self.paths).get("aurasprout")
+                summary = (
+                    updated_rec.to_summary_dict()
+                    if updated_rec is not None
+                    else {
+                        "appId": "aurasprout",
+                        "name": "AuraSprout",
+                        "version": str(upd.get("newVersion") or version or __version__),
+                        "channel": channel,
+                        "installPath": str(upd.get("install_dir") or self.paths.user_root / "standalone"),
+                    }
+                )
+                summary["restartRecommended"] = bool(upd.get("restartRecommended", False))
+                if summary["restartRecommended"]:
+                    self._restart_required_version = str(summary.get("version") or "")
+                return summary
             installed_rec = None
             if source_hint and str(source_hint) != "local":
                 installed_rec = self.installer.install_from_catalog(
@@ -370,6 +402,8 @@ class ManagementServerState:
             "jobId": job_id,
             "status": "running",
             "appId": str(body.get("appId") or ""),
+            "version": str(body.get("version") or ""),
+            "source": str(body.get("source") or ""),
             "message": f"Installing {label_target}...",
             "currentStep": "Initializing",
             "steps": [],
@@ -433,6 +467,16 @@ class ManagementServerState:
             out = dict(job)
             out["steps"] = [dict(s) for s in job.get("steps", [])]
             return out
+
+    def list_install_jobs(self) -> List[Dict[str, Any]]:
+        with self._install_jobs_lock:
+            jobs = []
+            for job in self._install_jobs.values():
+                out = dict(job)
+                out["steps"] = [dict(s) for s in job.get("steps", [])]
+                jobs.append(out)
+        jobs.sort(key=lambda j: float(j.get("startedAt") or 0.0), reverse=True)
+        return jobs
 
     def issue_session(self, candidate_token: str) -> Optional[tuple[str, str]]:
         if not candidate_token or not hmac.compare_digest(candidate_token, self.bootstrap_token):
@@ -790,6 +834,49 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"apps": apps})
             return
 
+        if method == "POST" and path == "/api/v1/self/restart":
+            body = self._read_json()
+            dry_run = bool(body.get("dryRun", False))
+            if not dry_run:
+                import subprocess
+                import sys
+
+                from aurasprout.contracts.paths import windowless_creationflags
+                from aurasprout.installer.autostart import resolve_windowless_python
+
+                py_exe = Path(sys.executable).resolve()
+                if os.name == "nt":
+                    pyw = resolve_windowless_python(py_exe)
+                    if pyw is not None:
+                        py_exe = pyw
+                launch_cmd = [
+                    str(py_exe),
+                    "-m",
+                    "aurasprout",
+                    "--cell-root",
+                    str(st.paths.cell_root),
+                    "--user-root",
+                    str(st.paths.user_root),
+                    "desktop",
+                ]
+                relaunch_py = (
+                    "import subprocess, time; time.sleep(0.8); "
+                    f"subprocess.Popen({launch_cmd!r}, shell=False, creationflags={windowless_creationflags()!r})"
+                )
+                kwargs: Dict[str, Any] = {
+                    "shell": False,
+                    "creationflags": windowless_creationflags(),
+                }
+                subprocess.Popen([str(py_exe), "-c", relaunch_py], **kwargs)
+
+                def _delayed_exit() -> None:
+                    time.sleep(0.3)
+                    os._exit(0)
+
+                threading.Thread(target=_delayed_exit, daemon=True).start()
+            self._send_json(202, {"restarting": True, "dryRun": dry_run})
+            return
+
         if method == "POST" and path == "/api/v1/apps/install":
             body = self._read_json()
             is_async = bool(body.get("async")) or (query.get("async") == ["1"])
@@ -799,6 +886,17 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 return
             summary = st._perform_install(body)
             self._send_json(200, summary)
+            return
+
+        if method == "GET" and path == "/api/v1/apps/install-jobs":
+            self._send_json(
+                200,
+                {
+                    "jobs": st.list_install_jobs(),
+                    "restartRequired": bool(st._restart_required_version),
+                    "restartVersion": st._restart_required_version,
+                },
+            )
             return
 
         if method == "GET" and path.startswith("/api/v1/apps/install-jobs/"):

@@ -17,8 +17,12 @@
   var cachedProcesses = [];
   var cachedMasRows = [];
   var cachedRuntimes = [];
+  var cachedOperations = [];
+  var selectedOperationId = "";
+  var opsPollTimer = null;
   var activeInstallJob = null;
   var installModalOpen = false;
+  var manualBusyLabel = "";
 
   try {
     csrfToken = window.sessionStorage.getItem("aurasprout_csrf") || "";
@@ -78,17 +82,78 @@
     }, isError ? 6000 : 3500);
   }
 
+  function compareVersions(a, b) {
+    var pa = String(a || "0").replace(/-/g, ".").split(".");
+    var pb = String(b || "0").replace(/-/g, ".").split(".");
+    var len = Math.max(pa.length, pb.length);
+    for (var i = 0; i < len; i++) {
+      var ta = pa[i] || "0";
+      var tb = pb[i] || "0";
+      var na = /^\d+$/.test(ta) ? Number(ta) : NaN;
+      var nb = /^\d+$/.test(tb) ? Number(tb) : NaN;
+      if (!isNaN(na) && !isNaN(nb)) {
+        if (na !== nb) return na > nb ? 1 : -1;
+      } else if (ta !== tb) {
+        return ta > tb ? 1 : -1;
+      }
+    }
+    return 0;
+  }
+
+  function getAvailableUpdate(appRec) {
+    if (!appRec || !appRec.appId) return null;
+    var catEntry = cachedCatalogApps.find(function (c) { return c.appId === appRec.appId; });
+    if (!catEntry || !catEntry.latestVersion) return null;
+    if (compareVersions(catEntry.latestVersion, appRec.version) > 0) {
+      return catEntry;
+    }
+    return null;
+  }
+
+  function showRestartBanner(version) {
+    var banner = document.getElementById("restart-banner");
+    var textEl = document.getElementById("restart-banner-text");
+    if (textEl) {
+      textEl.textContent = "AuraSprout" + (version ? (" v" + version) : "") + " updated — restart to apply";
+    }
+    if (banner) {
+      banner.style.display = "inline-flex";
+    }
+  }
+
   function setBusy(active, label) {
+    manualBusyLabel = active ? (label || "Working...") : "";
+    updateBusyBanner();
+  }
+
+  function updateBusyBanner() {
     var banner = document.getElementById("busy-banner");
     var textEl = document.getElementById("busy-banner-text");
     var hintEl = document.getElementById("busy-banner-hint");
-    if (textEl && label) textEl.textContent = label;
+    var runningOps = cachedOperations.filter(function (j) { return j.status === "running"; });
+    var isActive = runningOps.length > 0 || Boolean(manualBusyLabel);
+    var displayText = manualBusyLabel;
+    if (runningOps.length === 1) {
+      var j = runningOps[0];
+      var steps = Array.isArray(j.steps) ? j.steps : [];
+      var doneCount = steps.filter(function (s) { return s.status === "completed"; }).length;
+      var elapsed = j.startedAt ? Math.max(0, Math.round(Date.now() / 1000 - j.startedAt)) : 0;
+      var stepPart = j.currentStep ? (": " + j.currentStep) : "";
+      var progPart = steps.length > 0 ? (doneCount + "/" + steps.length + " · ") : "";
+      displayText = "Installing " + (j.appId || "application") + stepPart + " (" + progPart + elapsed + "s)";
+    } else if (runningOps.length > 1) {
+      var names = runningOps.map(function (j) { return j.appId || "app"; }).join(", ");
+      displayText = runningOps.length + " operations running (" + names + ")";
+    }
+    if (textEl && displayText) textEl.textContent = displayText;
     if (banner) {
-      banner.classList.toggle("active", Boolean(active));
-      banner.classList.toggle("clickable", Boolean(active && activeInstallJob));
+      banner.classList.toggle("active", isActive);
+      banner.classList.toggle("clickable", runningOps.length > 0 || Boolean(activeInstallJob));
     }
     if (hintEl) {
-      hintEl.style.display = active && activeInstallJob ? "inline" : "none";
+      var showHint = runningOps.length > 0 || Boolean(activeInstallJob);
+      hintEl.textContent = runningOps.length > 0 ? "Click to view Operations" : "Click to view progress";
+      hintEl.style.display = showHint ? "inline" : "none";
     }
   }
 
@@ -215,24 +280,163 @@
   async function runAction(fn, opts) {
     var btn = opts && opts.button ? opts.button : null;
     var label = opts && opts.label ? opts.label : "";
+    var isInstallOp = Boolean(opts && opts.isInstall);
     var prevDisabled = btn ? btn.disabled : false;
     var prevText = btn ? btn.textContent : "";
     if (btn) {
       btn.disabled = true;
       if (opts && opts.buttonText) btn.textContent = opts.buttonText;
     }
-    if (label) setBusy(true, label);
+    if (label && !isInstallOp) setBusy(true, label);
     try {
       await fn();
     } catch (err) {
       showToast(err && err.message ? err.message : String(err), true);
     } finally {
-      if (label) setBusy(false, "");
+      if (label && !isInstallOp) setBusy(false, "");
       if (btn) {
         btn.disabled = prevDisabled;
         if (opts && opts.buttonText) btn.textContent = prevText;
       }
     }
+  }
+
+  function upsertOperation(job) {
+    if (!job || !job.jobId) return;
+    var idx = cachedOperations.findIndex(function (j) { return j.jobId === job.jobId; });
+    if (idx >= 0) {
+      cachedOperations[idx] = job;
+    } else {
+      cachedOperations.unshift(job);
+    }
+    if (!selectedOperationId) selectedOperationId = job.jobId;
+  }
+
+  function ensureOperationsPolling() {
+    var hasRunning = cachedOperations.some(function (j) { return j.status === "running"; });
+    if (hasRunning && !opsPollTimer) {
+      opsPollTimer = window.setInterval(function () {
+        loadOperations().catch(function () {});
+      }, 1000);
+    } else if (!hasRunning && opsPollTimer) {
+      window.clearInterval(opsPollTimer);
+      opsPollTimer = null;
+    }
+  }
+
+  function renderOperationsList() {
+    var box = document.getElementById("operations-list");
+    var badge = document.getElementById("operations-summary-badge");
+    var runningCount = cachedOperations.filter(function (j) { return j.status === "running"; }).length;
+    setText("nav-count-operations", runningCount > 0 ? runningCount : cachedOperations.length);
+    if (badge) {
+      badge.textContent = runningCount + " active · " + cachedOperations.length + " total";
+      badge.className = runningCount > 0 ? "tag tag-accent" : "tag";
+    }
+    if (!box) return;
+    if (!cachedOperations.length) {
+      box.innerHTML = "<div class='empty-state'>No operations recorded yet.</div>";
+      return;
+    }
+    if (!cachedOperations.some(function (j) { return j.jobId === selectedOperationId; })) {
+      selectedOperationId = cachedOperations[0].jobId;
+    }
+    var html = "<div class='app-list-items'>";
+    cachedOperations.forEach(function (j) {
+      var sel = j.jobId === selectedOperationId ? " selected" : "";
+      var pillClass = j.status === "succeeded" ? "ok" : (j.status === "failed" ? "err" : "warn");
+      var verPart = j.version ? (" v" + j.version) : "";
+      var elapsed = j.startedAt
+        ? Math.max(0, Math.round(((j.finishedAt || (Date.now() / 1000)) - j.startedAt))) + "s"
+        : "-";
+      html += "<button type='button' class='app-list-item" + sel + "' data-select-op='" + escapeHtml(j.jobId) + "'>" +
+        "<div class='app-item-top'>" +
+        "<span class='app-item-name'>" + escapeHtml((j.appId || "application") + verPart) + "</span>" +
+        "<span class='pill " + pillClass + "'>" + escapeHtml(j.status || "running") + "</span>" +
+        "</div>" +
+        "<div class='app-item-sub'>" + escapeHtml(j.currentStep || j.message || "-") + " · " + escapeHtml(elapsed) + "</div>" +
+        "</button>";
+    });
+    box.innerHTML = html + "</div>";
+    box.querySelectorAll("[data-select-op]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        selectedOperationId = btn.dataset.selectOp;
+        renderOperationsList();
+        renderOperationDetails();
+      });
+    });
+  }
+
+  function renderOperationDetails() {
+    var box = document.getElementById("operation-details");
+    if (!box) return;
+    var j = cachedOperations.find(function (op) { return op.jobId === selectedOperationId; });
+    if (!j) {
+      box.className = "empty-state";
+      box.textContent = "Select an operation on the left to inspect its step-by-step progress and logs.";
+      return;
+    }
+    var steps = Array.isArray(j.steps) ? j.steps : [];
+    var doneCount = steps.filter(function (s) { return s.status === "completed"; }).length;
+    var pct = j.status === "succeeded" ? 100 : (steps.length > 0 ? Math.round((doneCount / steps.length) * 100) : 12);
+    var elapsed = j.startedAt
+      ? Math.max(0, Math.round(((j.finishedAt || (Date.now() / 1000)) - j.startedAt))) + "s"
+      : "0s";
+    var pillClass = j.status === "succeeded" ? "ok" : (j.status === "failed" ? "err" : "warn");
+
+    var html = "<div class='inspector-head'>" +
+      "<div style='min-width:0;flex:1;'>" +
+      "<div class='inspector-title-row'>" +
+      "<span class='inspector-name'>" + escapeHtml(j.appId || "application") + (j.version ? (" v" + escapeHtml(j.version)) : "") + "</span>" +
+      "<span class='pill " + pillClass + "'>" + escapeHtml(j.status) + "</span>" +
+      "<span class='tag'>" + escapeHtml(elapsed) + "</span>" +
+      "</div>" +
+      "<p class='inspector-desc'>" + escapeHtml(j.message || j.currentStep || "") + "</p>" +
+      "</div>" +
+      "</div>";
+
+    html += "<div class='meta-grid'>" +
+      "<div><div class='meta-label'>Job ID</div><div class='meta-val'><code class='inline'>" + escapeHtml(j.jobId) + "</code></div></div>" +
+      "<div><div class='meta-label'>Source</div><div class='meta-val' title='" + escapeHtml(j.source || "default") + "'>" + escapeHtml(j.source || "default") + "</div></div>" +
+      "<div><div class='meta-label'>Log File</div><div class='meta-val' title='" + escapeHtml(j.logFile || "-") + "'>" + escapeHtml(j.logFile || "-") + "</div></div>" +
+      "</div>";
+
+    html += "<div class='progress-track' style='margin:10px 0 14px;'><div class='progress-fill' style='width:" + pct + "%;'></div></div>";
+
+    if (steps.length) {
+      html += "<ul class='step-list'>";
+      steps.forEach(function (step) {
+        var st = step.status || "pending";
+        var dur = (step.startedAt && step.finishedAt) ? (Math.max(0, Math.round(step.finishedAt - step.startedAt)) + "s") : "";
+        var iconHtml = st === "completed" ? "✓" : (st === "failed" ? "✕" : (st === "in_progress" ? "<span class='busy-spinner'></span>" : "○"));
+        html += "<li class='step-item " + escapeHtml(st) + "'>" +
+          "<span class='step-icon'>" + iconHtml + "</span>" +
+          "<div class='step-content'>" +
+          "<div class='step-label'>" + escapeHtml(step.label || step.id || "Step") + "</div>" +
+          (step.detail ? "<div class='step-detail'>" + escapeHtml(step.detail) + "</div>" : "") +
+          "</div>" +
+          (dur ? "<span class='step-meta'>" + escapeHtml(dur) + "</span>" : "") +
+          "</li>";
+      });
+      html += "</ul>";
+    }
+    if (j.error) {
+      html += "<pre class='log-box' style='margin-top:12px;height:auto;max-height:220px;color:#fca5a5;'>" + escapeHtml(j.error) + "</pre>";
+    }
+    box.className = "";
+    box.innerHTML = html;
+  }
+
+  async function loadOperations() {
+    var data = await apiFetch("/api/v1/apps/install-jobs");
+    cachedOperations = data.jobs || [];
+    if (data.restartRequired) {
+      showRestartBanner(data.restartVersion || "");
+    }
+    renderOperationsList();
+    renderOperationDetails();
+    updateBusyBanner();
+    ensureOperationsPolling();
   }
 
   async function installAppAsync(payload, label) {
@@ -250,32 +454,44 @@
     if (!jobId) {
       throw new Error("Install job failed to start");
     }
+    upsertOperation(job);
+    selectedOperationId = jobId;
     activeInstallJob = { jobId: jobId, label: label || "Installing...", started: started, data: job };
+    renderOperationsList();
+    renderOperationDetails();
+    updateBusyBanner();
+    ensureOperationsPolling();
     try {
       while (true) {
-        var elapsed = Math.max(0, Math.round((Date.now() - started) / 1000));
-        var curData = activeInstallJob.data || {};
-        var steps = Array.isArray(curData.steps) ? curData.steps : [];
-        var doneCount = steps.filter(function (s) { return s.status === "completed"; }).length;
-        var stepText = curData.currentStep ? (": " + curData.currentStep) : "";
-        var countText = steps.length > 0 ? (doneCount + "/" + steps.length + " • ") : "";
-        setBusy(true, (label || "Installing...") + stepText + " (" + countText + elapsed + "s)");
-        renderInstallModal();
-        await new Promise(function (resolve) { window.setTimeout(resolve, 500); });
+        if (activeInstallJob && activeInstallJob.jobId === jobId) {
+          renderInstallModal();
+        }
+        await new Promise(function (resolve) { window.setTimeout(resolve, 600); });
         var cur = await apiFetch("/api/v1/apps/install-jobs/" + encodeURIComponent(jobId));
-        activeInstallJob.data = cur;
-        renderInstallModal();
+        upsertOperation(cur);
+        if (activeInstallJob && activeInstallJob.jobId === jobId) {
+          activeInstallJob.data = cur;
+          renderInstallModal();
+        }
+        renderOperationsList();
+        if (selectedOperationId === jobId) {
+          renderOperationDetails();
+        }
+        updateBusyBanner();
         if (cur.status === "succeeded") {
+          ensureOperationsPolling();
           return cur.result || {};
         }
         if (cur.status === "failed") {
+          ensureOperationsPolling();
           throw new Error(cur.error || cur.message || "Installation failed");
         }
       }
     } finally {
-      if (!installModalOpen) {
+      if (!installModalOpen && activeInstallJob && activeInstallJob.jobId === jobId) {
         activeInstallJob = null;
       }
+      updateBusyBanner();
     }
   }
 
@@ -480,7 +696,8 @@
       loadCatalog(),
       loadRuntimes(),
       loadProcesses(),
-      loadTraySettings()
+      loadTraySettings(),
+      loadOperations()
     ]);
     await loadAllMasServices();
     renderAppsList();
@@ -876,8 +1093,8 @@
       var eps = d.guiEntryPoints || [];
       var svcs = d.services || [];
       var hasPrev = Array.isArray(d.previousVersions) && d.previousVersions.length > 0;
-      var catEntry = cachedCatalogApps.find(function (c) { return c.appId === d.appId; });
-      var canUpdate = catEntry && catEntry.latestVersion && catEntry.latestVersion !== d.version;
+      var catEntry = getAvailableUpdate(d);
+      var canUpdate = Boolean(catEntry);
 
       var html = "<div class='inspector-head'>" +
         "<div style='min-width:0;flex:1;'>" +
@@ -998,9 +1215,15 @@
               version: catEntry.latestVersion,
               source: catEntry.source
             }, lbl);
-            showToast("Updated " + rec.appId + " to v" + rec.version, false);
+            if (rec.restartRecommended) showRestartBanner(rec.version);
+            showToast(
+              rec.restartRecommended
+                ? ("Updated " + rec.appId + " to v" + rec.version + " (restart AuraSprout to apply)")
+                : ("Updated " + rec.appId + " to v" + rec.version),
+              false
+            );
             await refreshAll();
-          }, { label: lbl, button: updateBtn, buttonText: "Updating..." });
+          }, { label: lbl, button: updateBtn, buttonText: "Updating...", isInstall: true });
         });
       }
       var rollbackBtn = document.getElementById("btn-app-rollback");
@@ -1116,10 +1339,12 @@
     var html = "<div class='app-list-items'>";
     list.forEach(function (a) {
       var sel = a.appId === selectedAppId ? " selected" : "";
+      var upd = getAvailableUpdate(a);
+      var updBadge = upd ? ("<span class='tag tag-accent' style='margin-left:6px;'>Update v" + escapeHtml(upd.latestVersion) + "</span>") : "";
       html += "<button type='button' class='app-list-item" + sel + "' data-select-app='" + escapeHtml(a.appId) + "'>" +
         "<div class='app-item-top'>" +
         "<span class='app-item-name' title='" + escapeHtml(a.name) + "'>" + escapeHtml(a.name) + "</span>" +
-        "<span class='app-item-ver'>v" + escapeHtml(a.version) + "</span>" +
+        "<span class='app-item-ver'>v" + escapeHtml(a.version) + updBadge + "</span>" +
         "</div>" +
         "<div class='app-item-sub'>" + escapeHtml(a.appId) + (a.mvenvName ? (" · " + escapeHtml(a.mvenvName)) : "") + "</div>" +
         "</button>";
@@ -1315,10 +1540,16 @@
             source: app.source,
             editable: Boolean(edChk && edChk.checked)
           }, lbl);
+          if (rec.restartRecommended) showRestartBanner(rec.version);
           selectedAppId = rec.appId;
-          showToast("Installed " + rec.appId + " v" + rec.version, false);
+          showToast(
+            rec.restartRecommended
+              ? ("Updated " + rec.appId + " v" + rec.version + " (restart AuraSprout to apply)")
+              : ("Installed " + rec.appId + " v" + rec.version),
+            false
+          );
           await refreshAll();
-        }, { label: lbl, button: latestBtn, buttonText: "Installing..." });
+        }, { label: lbl, button: latestBtn, buttonText: "Installing...", isInstall: true });
       });
     }
     var folderBtn = document.getElementById("btn-cat-install-folder");
@@ -1335,10 +1566,11 @@
             destDir: dest,
             editable: Boolean(edChk && edChk.checked)
           }, lbl);
+          if (rec.restartRecommended) showRestartBanner(rec.version);
           selectedAppId = rec.appId;
           showToast("Installed " + rec.appId + " v" + rec.version + " into " + dest, false);
           await refreshAll();
-        }, { label: lbl, button: folderBtn, buttonText: "Installing..." });
+        }, { label: lbl, button: folderBtn, buttonText: "Installing...", isInstall: true });
       });
     }
     var removeBtn = document.getElementById("btn-cat-remove-app");
@@ -1366,10 +1598,16 @@
             source: app.source,
             editable: Boolean(edChk && edChk.checked)
           }, lbl);
+          if (rec.restartRecommended) showRestartBanner(rec.version);
           selectedAppId = rec.appId;
-          showToast("Installed " + rec.appId + " v" + rec.version, false);
+          showToast(
+            rec.restartRecommended
+              ? ("Updated " + rec.appId + " v" + rec.version + " (restart AuraSprout to apply)")
+              : ("Installed " + rec.appId + " v" + rec.version),
+            false
+          );
           await refreshAll();
-        }, { label: lbl, button: btn, buttonText: "Installing..." });
+        }, { label: lbl, button: btn, buttonText: "Installing...", isInstall: true });
       });
     });
   }
@@ -1430,6 +1668,7 @@
     cachedCatalogErrors = data.errors || [];
     setText("nav-count-catalog", cachedCatalogApps.length);
     renderCatalogList();
+    renderAppsList();
     if (cachedCatalogErrors.length) {
       var firstErr = cachedCatalogErrors[0];
       showToast("Catalog error (" + (firstErr.url || "source") + "): " + (firstErr.error || "unreachable"), true);
@@ -1846,6 +2085,7 @@
           var rec = await installAppAsync({ packagePath: pkgPath }, lbl);
           if (inp) inp.value = "";
           if (installCard) installCard.style.display = "none";
+          if (rec.restartRecommended) showRestartBanner(rec.version);
           selectedAppId = rec.appId;
           showToast("Installed " + rec.appId + " v" + rec.version, false);
           await refreshAll();
@@ -2088,15 +2328,50 @@
         if (panel) panel.style.display = "none";
       });
     }
+    var restartNowBtn = document.getElementById("btn-restart-now");
+    if (restartNowBtn) {
+      restartNowBtn.addEventListener("click", function () {
+        restartNowBtn.disabled = true;
+        restartNowBtn.textContent = "Restarting...";
+        apiFetch("/api/v1/self/restart", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({})
+        }).then(function () {
+          showToast("Restarting AuraSprout...", false);
+        }).catch(function (err) {
+          restartNowBtn.disabled = false;
+          restartNowBtn.textContent = "Restart Now";
+          showToast(err && err.message ? err.message : String(err), true);
+        });
+      });
+    }
+    var refreshOpsBtn = document.getElementById("btn-refresh-operations");
+    if (refreshOpsBtn) {
+      refreshOpsBtn.addEventListener("click", function () {
+        loadOperations().catch(function () {});
+      });
+    }
     var busyBanner = document.getElementById("busy-banner");
     if (busyBanner) {
       busyBanner.addEventListener("click", function () {
-        if (activeInstallJob) openInstallModal();
+        if (cachedOperations.some(function (j) { return j.status === "running"; })) {
+          switchPage("operations");
+          loadOperations().catch(function () {});
+        } else if (activeInstallJob) {
+          openInstallModal();
+        }
       });
       busyBanner.addEventListener("keydown", function (ev) {
-        if ((ev.key === "Enter" || ev.key === " ") && activeInstallJob) {
-          ev.preventDefault();
-          openInstallModal();
+        if (ev.key === "Enter" || ev.key === " ") {
+          if (cachedOperations.some(function (j) { return j.status === "running"; })) {
+            ev.preventDefault();
+            switchPage("operations");
+            loadOperations().catch(function () {});
+          } else if (activeInstallJob) {
+            ev.preventDefault();
+            openInstallModal();
+          }
         }
       });
     }

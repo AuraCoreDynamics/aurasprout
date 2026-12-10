@@ -70,11 +70,11 @@ aurasprout cleanup app <appId> --json
 ### CLI Subcommand Reference
 
 - `self-install`: Cleanroom standalone user-space installation of AuraSprout.
-- `self-update`: Update an existing standalone AuraSprout installation from an attached or specified catalog (`--check` supported).
-- `self-uninstall`: Full cleanup/uninstall of AuraSprout user & OS state.
+- `self-update`: Update an existing standalone AuraSprout installation in-place from an attached or specified `.apkg` or Git catalog (`--check` supported; also triggered when updating `aurasprout` from the Web/Desktop Hub UI, which displays a restart prompt on completion).
+- `self-uninstall`: Full cleanup/uninstall of AuraSprout user & OS state (automatically stops any running Tray MAS process first to avoid file locks, then removes apps, mvenvs, shortcuts, registry, and standalone files).
 - `cleanup` (`app`, `self`): Clean up an installed `app` (`aurasprout cleanup app <appId>`) or AuraSprout `self` (`aurasprout cleanup self --yes`).
 - `app`: Subcommand under `cleanup` (`aurasprout cleanup app <appId> --json`).
-- `ui`: Start Tier 3 loopback Management Web UI server (app/catalog management, manual MAS launch, process monitor, log tailing, and OS tree-kill).
+- `ui`: Start Tier 3 loopback Management Web UI server (app/catalog management, **Operations** tab for simultaneous install/update jobs via `/api/v1/apps/install-jobs`, installed-app update badges across all attached catalogs, manual MAS launch, process monitor, log tailing, and OS tree-kill).
 - `desktop`: Launch AuraSprout Desktop Hub (`pywebview` with browser fallback; `--tk` for legacy Tkinter).
 - `tk`: Launch legacy AuraSprout Tkinter Desktop Hub.
 - `ipc`: Start standalone Tier 2 loopback off-grid IPC bridge server and SQLite event store (`ops.logs.error`, `ops.lifecycle.crash`, `ops.perf.anomaly`).

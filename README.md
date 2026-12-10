@@ -37,7 +37,8 @@ aurasprout catalog add-source https://example.internal/catalog --default
 aurasprout catalog remove-source https://example.internal/catalog
 aurasprout catalog delete my-app --json
 
-# Rollback, uninstall, or clean up user state completely
+# Rollback, self-update, uninstall, or clean up user state completely
+aurasprout self-update --channel stable --json
 aurasprout rollback my-app --json
 aurasprout uninstall my-app --remove-mvenv --json
 aurasprout self-uninstall --yes --json
@@ -68,7 +69,8 @@ See [`docs/windows-sandbox-demo-and-testing.md`](docs/windows-sandbox-demo-and-t
 
 - **Tier 3 Management UI & Hosted Catalog (`aurasprout ui`)**:
   - Public: `GET /`, `GET /api/health`, `GET /api/v1/health`, `GET /catalog/`, `GET /catalog/index.html`, `GET /catalog/catalog.json`, `GET /catalog/apps/<path>`, `GET /catalog/channels/<path>`.
-  - Auth & CSRF (`POST /api/v1/auth/session`): `/api/v1/apps`, `/api/v1/apps/install`, `/api/v1/apps/{appId}`, `/api/v1/apps/{appId}/launch`, `/api/v1/apps/{appId}/services/{masId}/{start|stop|restart}`, `/api/v1/processes`, `/api/v1/processes/{processId}/{logs|stop|restart}`, `/api/v1/processes/clear`, `/api/v1/catalog`, `/api/v1/catalog/sources`, `POST /api/v1/catalog/publish` (binary/multipart/base64/path), `/api/v1/catalog/apps/{appId}/download`, `/api/v1/runtimes` (plus deprecated `/api/v1/volunteer*` and `/api/v1/conflicts*`).
+  - Auth & CSRF (`POST /api/v1/auth/session`): `/api/v1/apps`, `/api/v1/apps/install`, `/api/v1/apps/install-jobs`, `/api/v1/apps/install-jobs/{jobId}`, `/api/v1/apps/{appId}`, `/api/v1/apps/{appId}/launch`, `/api/v1/apps/{appId}/services/{masId}/{start|stop|restart}`, `/api/v1/self/restart`, `/api/v1/processes`, `/api/v1/processes/{processId}/{logs|stop|restart}`, `/api/v1/processes/clear`, `/api/v1/catalog`, `/api/v1/catalog/sources`, `POST /api/v1/catalog/publish` (binary/multipart/base64/path), `/api/v1/catalog/apps/{appId}/download`, `/api/v1/runtimes`, `/api/v1/tray/settings`, `/api/v1/tray/sync` (plus deprecated `/api/v1/volunteer*` and `/api/v1/conflicts*`).
+- **Desktop Hub & Operations Queue (`aurasprout desktop` / `aurasprout ui`)**: Multi-operation **Operations** tab for tracking simultaneous installs/updates, automatic update badges in **Installed Applications** across all attached catalogs, in-place standalone self-update from `.apkg` or Git catalogs with a persistent restart prompt, and automatic Tray MAS shutdown during upgrade/uninstall.
 - **Tier 2 IPC Bridge (`aurasprout ipc`)**: Off-grid loopback `X-AuraGrid-IPC-Token` bridge (`/health`, `/ready`, `/cell/config*`, `/cell/members*`, `/cell/governance*`, `/cell/events*`, `/cell/lease*`, `/cell/collaboration*`, `/cell/registry*`, `/cell/storage*`, `/cell/tattle`, `/cell/chaos*`) enabling `auragrid-api`-compatible apps to run locally off-grid with `ops.*` SQLite telemetry (`events.sqlite`).
 - **Process & MAS Monitoring (`SproutSupervisor` / `processes.json`)**: Persistent PID tracking across UI restarts, bounded `stdout`/`stderr` log tailing, OS process-tree stop/kill (`taskkill /T /F` on Windows, `killpg` on POSIX), and manual off-grid MAS service launching in both Desktop Hub and Web UI.
 - **User Data Roots**: Resolved via `AURASPROUT_HOME` -> `%LOCALAPPDATA%\AuraSprout` (Windows), `~/Library/Application Support/aurasprout` (macOS), or `$XDG_DATA_HOME/aurasprout` / `~/.local/share/aurasprout` (Linux).

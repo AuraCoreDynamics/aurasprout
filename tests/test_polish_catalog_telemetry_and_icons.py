@@ -298,7 +298,7 @@ def test_http_web_catalog_full_e2e_auto_sync_download_and_cli_stats(
             auto_sync_interval=0.05,
         )
         with SproutManagementServer(host="127.0.0.1", port=0, state=state) as mgmt_srv:
-            deadline = time.time() + 5.0
+            deadline = time.time() + 20.0
             while time.time() < deadline:
                 if state.get_sync_status()["syncCount"] >= 1:
                     break

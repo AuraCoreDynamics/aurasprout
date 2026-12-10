@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AuraSprout Local Management Portal API",
-    "version": "0.2.7",
+    "version": "0.3.0",
     "description": "OpenAPI 3.1 contract for AuraSprout's loopback user-space management server consumed by the Tray app, CLI, and Tier-3 browser Web UI."
   },
   "servers": [
@@ -132,6 +132,26 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/install-jobs": {
+      "get": {
+        "summary": "List all asynchronous install/update operations",
+        "responses": {
+          "200": {
+            "description": "List of install/update jobs sorted newest-first"
+          }
+        }
+      }
+    },
+    "/api/v1/self/restart": {
+      "post": {
+        "summary": "Relaunch the AuraSprout Desktop Hub after a standalone self-update",
+        "responses": {
+          "202": {
+            "description": "Restart scheduled"
           }
         }
       }
