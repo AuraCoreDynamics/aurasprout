@@ -293,6 +293,10 @@ class SproutPaths:
         return self.user_root / "processes.json"
 
     @property
+    def run_definitions_file(self) -> Path:
+        return self.user_root / "run_definitions.json"
+
+    @property
     def logs_dir(self) -> Path:
         return self.user_root / "logs"
 
