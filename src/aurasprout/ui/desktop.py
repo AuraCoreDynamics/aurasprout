@@ -1282,22 +1282,6 @@ class SproutDesktopHub:
         ttk.Button(
             ep_ctrl, text="Launch Entry Point", command=self.launch_selected_entry_point
         ).pack(side=tk.RIGHT)
-        ttk.Label(ep_ctrl, text="Log Level:").pack(side=tk.LEFT)
-        self.runtime_log_level_var = tk.StringVar(
-            value=getattr(self.supervisor, "runtime_log_level", "INFO")
-        )
-        log_lvl_cb = ttk.Combobox(
-            ep_ctrl,
-            textvariable=self.runtime_log_level_var,
-            values=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
-            state="readonly",
-            width=9,
-        )
-        log_lvl_cb.pack(side=tk.LEFT, padx=(4, 0))
-        log_lvl_cb.bind(
-            "<<ComboboxSelected>>",
-            lambda _e: self.supervisor.set_runtime_log_level(self.runtime_log_level_var.get()),
-        )
 
         ep_cols = ("name", "context", "entryCommand", "description", "iconPath")
         self.entry_points_tree = ttk.Treeview(

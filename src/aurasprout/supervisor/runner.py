@@ -567,12 +567,10 @@ class SproutSupervisor:
         registry: Optional[InstalledAppsRegistry] = None,
         ipc_server: Optional[IpcBridgeServer] = None,
         mvenv_manager: Optional[MvenvManager] = None,
-        runtime_log_level: str = "INFO",
     ) -> None:
         self.paths = paths or SproutPaths()
         self.registry = registry or InstalledAppsRegistry(paths=self.paths)
         self._mvenv_manager = mvenv_manager
-        self.runtime_log_level = self._normalize_log_level(runtime_log_level)
         self._owns_ipc = ipc_server is None
         self.ipc_server = ipc_server or IpcBridgeServer(
             paths=self.paths, mode_resolver=self._resolve_mas_mode
@@ -780,17 +778,6 @@ class SproutSupervisor:
             event_type=topic,
         )
 
-    @staticmethod
-    def _normalize_log_level(level: str) -> str:
-        cleaned = (level or "INFO").strip().upper()
-        if cleaned not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
-            return "INFO"
-        return cleaned
-
-    def set_runtime_log_level(self, level: str) -> str:
-        self.runtime_log_level = self._normalize_log_level(level)
-        return self.runtime_log_level
-
     def _stream_reader(
         self,
         state: ManagedProcessState,
@@ -804,35 +791,15 @@ class SproutSupervisor:
             provenance=state.provenance,
             emit_callback=lambda evt: self._safe_publish_ops_event("ops.logs.error", evt),
         )
-        log_file_handle = None
-        try:
-            log_dir = self.paths.apps_dir / state.app_id / "logs"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            log_file_handle = (log_dir / f"{state.mas_id}.log").open(
-                "a", encoding="utf-8", errors="replace"
-            )
-        except Exception as exc:
-            _LOG.debug("Could not open runtime log file for %s/%s: %s", state.app_id, state.mas_id, exc)
         try:
             for raw_line in iter(pipe.readline, b""):
                 text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                 ring.append(text)
-                if log_file_handle is not None:
-                    try:
-                        log_file_handle.write(f"[{_now_utc_iso()}] [{stream_name}] {text}\n")
-                        log_file_handle.flush()
-                    except Exception:
-                        pass
                 parser.feed(text)
             parser.flush()
         except Exception as exc:
             _LOG.debug("Stream reader (%s) error for %s: %s", stream_name, state.mas_id, exc)
         finally:
-            if log_file_handle is not None:
-                try:
-                    log_file_handle.close()
-                except Exception:
-                    pass
             try:
                 pipe.close()
             except Exception:
@@ -1223,8 +1190,6 @@ class SproutSupervisor:
                 env.pop("AURAGRID_FENCING_TOKEN", None)
         if extra_env:
             env.update({str(k): str(v) for k, v in extra_env.items()})
-        env.setdefault("AURASPROUT_LOG_LEVEL", self.runtime_log_level)
-        env.setdefault("LOG_LEVEL", self.runtime_log_level)
 
         kwargs: Dict[str, Any] = {
             "cwd": str(resolved_cwd) if resolved_cwd else None,

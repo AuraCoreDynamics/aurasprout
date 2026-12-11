@@ -592,9 +592,7 @@ def install_standalone(
             "    exit /b 0\r\n"
             ")\r\n"
             ":RunUninstall\r\n"
-            'set "PS_ARGS=-Yes"\r\n'
-            'echo %* | findstr /I "keep-apps" >nul && set "PS_ARGS=%PS_ARGS% -KeepApps"\r\n'
-            'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0uninstall-aurasprout.ps1" %PS_ARGS%\r\n'
+            f'"{venv_py}" -m aurasprout self-uninstall --yes %*\r\n'
         )
         uninstall_ps1_content = (
             "param([switch]$Yes, [switch]$KeepApps)\n"
@@ -608,36 +606,7 @@ def install_standalone(
             "}\n"
             "$uargs = @('-m', 'aurasprout', 'self-uninstall', '--yes')\n"
             "if ($KeepApps) { $uargs += '--keep-apps' }\n"
-            f'$candidates = @("{venv_py}")\n'
-            "$cmdPy = Get-Command 'python.exe' -ErrorAction SilentlyContinue\n"
-            "if ($cmdPy -and $cmdPy.Source) { $candidates += $cmdPy.Source }\n"
-            "$candidates += @(Get-ChildItem (Join-Path $HOME '.auraseed') -Recurse -Filter 'python.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)\n"
-            f'$sitePkg = "{target_dir}\\Lib\\site-packages"\n'
-            "$ran = $false\n"
-            "foreach ($py in ($candidates | Select-Object -Unique)) {\n"
-            "    if (-not $py -or -not (Test-Path $py)) { continue }\n"
-            "    try {\n"
-            "        $prevPp = $env:PYTHONPATH\n"
-            "        if (Test-Path $sitePkg) { $env:PYTHONPATH = if ($prevPp) { \"$sitePkg;$prevPp\" } else { $sitePkg } }\n"
-            "        & $py -c 'import aurasprout' 2>$null | Out-Null\n"
-            "        if ($LASTEXITCODE -eq 0) {\n"
-            "            & $py @uargs\n"
-            "            $ran = $true\n"
-            "            break\n"
-            "        }\n"
-            "    } catch {} finally {\n"
-            "        $env:PYTHONPATH = $prevPp\n"
-            "    }\n"
-            "}\n"
-            "if (-not $ran) {\n"
-            "    Write-Warning 'Standalone Python unavailable; running fallback PowerShell cleanup.'\n"
-            "    Remove-Item 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AuraSprout' -Recurse -Force -ErrorAction SilentlyContinue\n"
-            f'    Remove-Item "{target_dir}" -Recurse -Force -ErrorAction SilentlyContinue\n'
-            "    if (-not $KeepApps) {\n"
-            f'        Remove-Item "{resolved_user_root}\\apps" -Recurse -Force -ErrorAction SilentlyContinue\n'
-            f'        Remove-Item "{resolved_user_root}\\installed_apps.json" -Force -ErrorAction SilentlyContinue\n'
-            "    }\n"
-            "}\n"
+            f'& "{venv_py}" @uargs\n'
         )
         for udir in (target_dir, bin_dir):
             (udir / "uninstall-aurasprout.bat").write_text(uninstall_bat_content, encoding="utf-8")

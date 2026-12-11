@@ -361,18 +361,13 @@
             "name": "channel",
             "in": "query",
             "required": false,
-            "schema": {
-              "type": "string",
-              "default": "stable"
-            }
+            "schema": { "type": "string", "default": "stable" }
           },
           {
             "name": "filename",
             "in": "query",
             "required": false,
-            "schema": {
-              "type": "string"
-            }
+            "schema": { "type": "string" }
           }
         ],
         "requestBody": {
@@ -638,17 +633,13 @@
             "name": "appId",
             "in": "query",
             "required": false,
-            "schema": {
-              "type": "string"
-            }
+            "schema": { "type": "string" }
           },
           {
             "name": "state",
             "in": "query",
             "required": false,
-            "schema": {
-              "type": "string"
-            }
+            "schema": { "type": "string" }
           }
         ],
         "responses": {
@@ -675,12 +666,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "appId": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
+                  "appId": { "type": ["string", "null"] }
                 }
               }
             }
@@ -693,13 +679,9 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "cleared"
-                  ],
+                  "required": ["cleared"],
                   "properties": {
-                    "cleared": {
-                      "type": "integer"
-                    }
+                    "cleared": { "type": "integer" }
                   }
                 }
               }
@@ -714,9 +696,7 @@
           "name": "processId",
           "in": "path",
           "required": true,
-          "schema": {
-            "type": "string"
-          }
+          "schema": { "type": "string" }
         }
       ],
       "get": {
@@ -726,10 +706,7 @@
             "name": "tail",
             "in": "query",
             "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 200
-            }
+            "schema": { "type": "integer", "default": 200 }
           }
         ],
         "responses": {
@@ -752,9 +729,7 @@
           "name": "processId",
           "in": "path",
           "required": true,
-          "schema": {
-            "type": "string"
-          }
+          "schema": { "type": "string" }
         }
       ],
       "post": {
@@ -789,9 +764,7 @@
           "name": "processId",
           "in": "path",
           "required": true,
-          "schema": {
-            "type": "string"
-          }
+          "schema": { "type": "string" }
         }
       ],
       "post": {
@@ -812,22 +785,8 @@
     },
     "/api/v1/apps/{appId}/services/{masId}/start": {
       "parameters": [
-        {
-          "name": "appId",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "masId",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
+        { "name": "appId", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "masId", "in": "path", "required": true, "schema": { "type": "string" } }
       ],
       "post": {
         "summary": "Manually launch an installed MAS service under SproutSupervisor",
@@ -835,9 +794,7 @@
           "required": false,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceStartRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/ServiceStartRequest" }
             }
           }
         },
@@ -846,9 +803,7 @@
             "description": "Service started",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceActionResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ServiceActionResponse" }
               }
             }
           }
@@ -857,22 +812,8 @@
     },
     "/api/v1/apps/{appId}/services/{masId}/stop": {
       "parameters": [
-        {
-          "name": "appId",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "masId",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
+        { "name": "appId", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "masId", "in": "path", "required": true, "schema": { "type": "string" } }
       ],
       "post": {
         "summary": "Stop or force-kill a running MAS service",
@@ -880,9 +821,7 @@
           "required": false,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StopProcessRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/StopProcessRequest" }
             }
           }
         },
@@ -891,9 +830,7 @@
             "description": "Service stopped",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceActionResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ServiceActionResponse" }
               }
             }
           }
@@ -902,22 +839,8 @@
     },
     "/api/v1/apps/{appId}/services/{masId}/restart": {
       "parameters": [
-        {
-          "name": "appId",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "masId",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
+        { "name": "appId", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "masId", "in": "path", "required": true, "schema": { "type": "string" } }
       ],
       "post": {
         "summary": "Restart an installed MAS service",
@@ -925,9 +848,7 @@
           "required": false,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceStartRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/ServiceStartRequest" }
             }
           }
         },
@@ -936,9 +857,7 @@
             "description": "Service restarted",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceActionResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ServiceActionResponse" }
               }
             }
           }
@@ -1293,11 +1212,7 @@
           },
           "kind": {
             "type": "string",
-            "enum": [
-              "local",
-              "http",
-              "git"
-            ]
+            "enum": ["local", "http", "git"]
           },
           "branch": {
             "type": "string"
@@ -1571,250 +1486,91 @@
           "state"
         ],
         "properties": {
-          "processId": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "service",
-              "entrypoint"
-            ]
-          },
-          "appId": {
-            "type": "string"
-          },
-          "masId": {
-            "type": "string"
-          },
-          "entryPoint": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "mode": {
-            "type": "string"
-          },
-          "pid": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "port": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "fencingToken": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "state": {
-            "type": "string"
-          },
-          "exitCode": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "restartCount": {
-            "type": "integer"
-          },
-          "startedAt": {
-            "type": "string"
-          },
-          "stoppedAt": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "uptimeSeconds": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "rssMb": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "command": {
-            "type": "string"
-          },
-          "hasLivePipes": {
-            "type": "boolean"
-          },
-          "logLineCount": {
-            "type": "integer"
-          },
-          "allowLocalOverride": {
-            "type": "boolean"
-          }
+          "processId": { "type": "string" },
+          "kind": { "type": "string", "enum": ["service", "entrypoint"] },
+          "appId": { "type": "string" },
+          "masId": { "type": "string" },
+          "entryPoint": { "type": ["string", "null"] },
+          "mode": { "type": "string" },
+          "pid": { "type": ["integer", "null"] },
+          "port": { "type": ["integer", "null"] },
+          "fencingToken": { "type": ["integer", "null"] },
+          "state": { "type": "string" },
+          "exitCode": { "type": ["integer", "null"] },
+          "restartCount": { "type": "integer" },
+          "startedAt": { "type": "string" },
+          "stoppedAt": { "type": ["string", "null"] },
+          "uptimeSeconds": { "type": ["number", "null"] },
+          "rssMb": { "type": ["number", "null"] },
+          "command": { "type": "string" },
+          "hasLivePipes": { "type": "boolean" },
+          "logLineCount": { "type": "integer" },
+          "allowLocalOverride": { "type": "boolean" }
         }
       },
       "ProcessesResponse": {
         "type": "object",
-        "required": [
-          "processes"
-        ],
+        "required": ["processes"],
         "properties": {
           "processes": {
             "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProcessItem"
-            }
+            "items": { "$ref": "#/components/schemas/ProcessItem" }
           }
         }
       },
       "ProcessLogsResponse": {
         "type": "object",
-        "required": [
-          "processId",
-          "stdout",
-          "stderr"
-        ],
+        "required": ["processId", "stdout", "stderr"],
         "properties": {
-          "processId": {
-            "type": "string"
-          },
-          "appId": {
-            "type": "string"
-          },
-          "masId": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
-          },
-          "pid": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "exitCode": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "uptimeSeconds": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "stdout": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "stderr": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
+          "processId": { "type": "string" },
+          "appId": { "type": "string" },
+          "masId": { "type": "string" },
+          "state": { "type": "string" },
+          "pid": { "type": ["integer", "null"] },
+          "exitCode": { "type": ["integer", "null"] },
+          "uptimeSeconds": { "type": ["number", "null"] },
+          "stdout": { "type": "array", "items": { "type": "string" } },
+          "stderr": { "type": "array", "items": { "type": "string" } }
         }
       },
       "StopProcessRequest": {
         "type": "object",
         "properties": {
-          "force": {
-            "type": "boolean",
-            "default": false
-          }
+          "force": { "type": "boolean", "default": false }
         }
       },
       "StopProcessResponse": {
         "type": "object",
-        "required": [
-          "processId",
-          "stopped",
-          "state"
-        ],
+        "required": ["processId", "stopped", "state"],
         "properties": {
-          "processId": {
-            "type": "string"
-          },
-          "masId": {
-            "type": "string"
-          },
-          "appId": {
-            "type": "string"
-          },
-          "pid": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "stopped": {
-            "type": "boolean"
-          },
-          "state": {
-            "type": "string"
-          },
-          "exitCode": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
+          "processId": { "type": "string" },
+          "masId": { "type": "string" },
+          "appId": { "type": "string" },
+          "pid": { "type": ["integer", "null"] },
+          "stopped": { "type": "boolean" },
+          "state": { "type": "string" },
+          "exitCode": { "type": ["integer", "null"] }
         }
       },
       "ServiceStartRequest": {
         "type": "object",
         "properties": {
-          "allowLocalOverride": {
-            "type": "boolean",
-            "default": false
-          },
-          "port": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
+          "allowLocalOverride": { "type": "boolean", "default": false },
+          "port": { "type": ["integer", "null"] }
         }
       },
       "ServiceActionResponse": {
         "type": "object",
-        "required": [
-          "appId",
-          "masId"
-        ],
+        "required": ["appId", "masId"],
         "properties": {
-          "appId": {
-            "type": "string"
-          },
-          "masId": {
-            "type": "string"
-          },
-          "started": {
-            "type": "boolean"
-          },
-          "stopped": {
-            "type": "boolean"
-          },
+          "appId": { "type": "string" },
+          "masId": { "type": "string" },
+          "started": { "type": "boolean" },
+          "stopped": { "type": "boolean" },
           "process": {
             "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProcessItem"
-              },
-              {
-                "type": "null"
-              }
+              { "$ref": "#/components/schemas/ProcessItem" },
+              { "type": "null" }
             ]
           }
         }
