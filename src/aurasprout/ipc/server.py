@@ -551,6 +551,51 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             svc_name = path[len("/cell/registry/services/") :]
             self._send_json(200, {"endpoints": b.registry_manager.discover(svc_name)})
             return
+        if method == "GET" and path == "/cell/apps":
+            apps_by_id: Dict[str, Dict[str, Any]] = {}
+            try:
+                from aurasprout.installer.registry import InstalledAppsRegistry
+
+                reg = InstalledAppsRegistry(paths=b.paths)
+                for rec in reg.list_all():
+                    apps_by_id[rec.app_id] = {
+                        "appId": rec.app_id,
+                        "name": rec.name,
+                        "version": rec.version,
+                        "repositoryUrl": rec.repository_url,
+                        "sourcePath": rec.source_path,
+                        "installPath": rec.install_path,
+                        "deploymentState": "deployed",
+                        "services": [s.to_dict() for s in rec.services],
+                    }
+            except Exception as exc:
+                _LOG.debug("InstalledAppsRegistry enumeration skipped: %s", exc)
+            try:
+                from aurasprout.catalog.manager import CatalogManager
+
+                cat_mgr = CatalogManager(paths=b.paths)
+                for entry in cat_mgr.list_apps():
+                    if entry.app_id in apps_by_id:
+                        if not apps_by_id[entry.app_id].get("repositoryUrl") and getattr(
+                            entry, "repository_url", None
+                        ):
+                            apps_by_id[entry.app_id]["repositoryUrl"] = entry.repository_url
+                        continue
+                    latest_ver = entry.latest_version() if hasattr(entry, "latest_version") else None
+                    apps_by_id[entry.app_id] = {
+                        "appId": entry.app_id,
+                        "name": getattr(entry, "display_name", None) or entry.name,
+                        "version": latest_ver,
+                        "repositoryUrl": getattr(entry, "repository_url", None),
+                        "sourcePath": None,
+                        "installPath": None,
+                        "deploymentState": "deployable",
+                        "services": [],
+                    }
+            except Exception as exc:
+                _LOG.debug("CatalogManager enumeration skipped: %s", exc)
+            self._send_json(200, {"apps": list(apps_by_id.values())})
+            return
         if method == "POST" and path == "/cell/service-port":
             body = self._read_json()
             svc_name = str(body["serviceName"])
@@ -580,6 +625,25 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             if b.chaos_storage_fault_enabled:
                 self._send_json(
                     503, {"error": "ChaosStorageFault", "message": "Injected storage fault active"}
+                )
+                return
+            if method == "GET" and path == "/cell/storage/app-base-path":
+                app_id = (query.get("appId", [None])[0] or "").strip() or None
+                apps_root = b.paths.app_data_root
+                apps_root.mkdir(parents=True, exist_ok=True)
+                app_base_path: Optional[str] = None
+                if app_id is not None:
+                    app_dir = b.paths.app_data_dir(app_id)
+                    app_dir.mkdir(parents=True, exist_ok=True)
+                    app_base_path = str(app_dir)
+                self._send_json(
+                    200,
+                    {
+                        "gridBasePath": str(b.paths.cell_root),
+                        "appsRoot": str(apps_root),
+                        "appId": app_id,
+                        "appBasePath": app_base_path,
+                    },
                 )
                 return
             if method == "GET" and path == "/cell/storage/read":
