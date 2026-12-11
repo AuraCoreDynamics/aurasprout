@@ -1,0 +1,83 @@
+{
+  "schema_version": "2.4",
+  "taskgroup_id": "contract-resolution-plan",
+  "source_document": "C:\\projects\\auracore\\aurasprout\\docs\\plans\\contract-resolution-plan.md",
+  "generated_at": "2026-12-11T09:31:06.540723+00:00",
+  "overall_complexity": "medium",
+  "tags": [
+    "packaging",
+    "schema-change"
+  ],
+  "activated_packs": [
+    "packs/python-and-polyglot-packaging.md"
+  ],
+  "resolved_pack_details": [
+    {
+      "id": "python-and-polyglot-packaging",
+      "path": "C:\\projects\\auracore\\auracode\\src\\black_framework\\packs\\python-and-polyglot-packaging.md",
+      "rel_path": "packs/python-and-polyglot-packaging.md",
+      "validation_lens": "packaging",
+      "matched_tags": "packaging, schema-change"
+    }
+  ],
+  "per_task_group": [
+    {
+      "group_id": "TG1",
+      "name": "Schema-correct resolver with version matching",
+      "recommended_profile": "domain-builder",
+      "complexity": "medium",
+      "risk_flags": [
+        "packaging",
+        "schema-change"
+      ],
+      "per_task": []
+    },
+    {
+      "group_id": "TG2",
+      "name": "Entry-point seeding",
+      "recommended_profile": "domain-builder",
+      "complexity": "low",
+      "risk_flags": [],
+      "per_task": []
+    },
+    {
+      "group_id": "TG3",
+      "name": "Run definitions and exclusions",
+      "recommended_profile": "domain-builder",
+      "complexity": "low",
+      "risk_flags": [],
+      "per_task": []
+    },
+    {
+      "group_id": "TG4",
+      "name": "Catalog manifest-only discovery",
+      "recommended_profile": "domain-builder",
+      "complexity": "low",
+      "risk_flags": [],
+      "per_task": []
+    },
+    {
+      "group_id": "TG5",
+      "name": "CLI and launch wiring",
+      "recommended_profile": "domain-builder",
+      "complexity": "low",
+      "risk_flags": [],
+      "per_task": []
+    },
+    {
+      "group_id": "TG6",
+      "name": "Schema extension and closure",
+      "recommended_profile": "domain-builder",
+      "complexity": "medium",
+      "risk_flags": [
+        "schema-change"
+      ],
+      "per_task": []
+    }
+  ],
+  "audit_findings": {
+    "missing_behavioral_criteria": [],
+    "conditional_coverage_gaps": [],
+    "adversarial_testing_gaps": []
+  }
+}
