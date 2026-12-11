@@ -19,6 +19,15 @@ from aurasprout.installer.contract_resolver import (
 from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
 
 
+def _isolated_registry(tmp_path: Path) -> InstalledAppsRegistry:
+    """Registry fully rooted in ``tmp_path`` (never the user's real AuraSprout home)."""
+    reg = InstalledAppsRegistry(
+        apps_dir=tmp_path / "_apps", registry_file=tmp_path / "installed_apps.json"
+    )
+    assert tmp_path in reg.registry_file.parents, "test registry escaped tmp_path"
+    return reg
+
+
 def _app(
     reg: InstalledAppsRegistry,
     root: Path,
@@ -70,7 +79,7 @@ def _prov(cid: str, version: str = "1.0.0") -> Dict[str, str]:
 
 @pytest.fixture()
 def reg(tmp_path: Path) -> InstalledAppsRegistry:
-    return InstalledAppsRegistry(tmp_path / "installed_apps.json")
+    return _isolated_registry(tmp_path)
 
 
 # --- version semantics ------------------------------------------------------ #
@@ -252,3 +261,4 @@ def test_composition_serializes_to_json(tmp_path: Path, reg: InstalledAppsRegist
     _router_with_two_providers(tmp_path, reg)
     payload = resolve_contract_graph("aurarouter", reg).to_dict()
     assert json.loads(json.dumps(payload))["selections"]["aurarouter.provider"]
+
