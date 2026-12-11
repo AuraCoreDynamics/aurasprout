@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlparse
@@ -39,7 +41,18 @@ from aurasprout.installer.registry import InstalledAppsRegistry
 DEFAULT_MAX_MANIFEST_BYTES = 1024 * 1024
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
+_LOG = logging.getLogger(__name__)
+
 Fetcher = Callable[[str, int], bytes]
+
+
+class InstallState(str, Enum):
+    """Install status of a catalog app relative to the local registry."""
+
+    INSTALLED = "installed"
+    UPDATE_AVAILABLE = "update-available"
+    INSTALLED_NEWER = "installed-newer"
+    AVAILABLE = "available"
 
 
 @dataclass
@@ -79,7 +92,7 @@ class CatalogAppStatus:
     app_id: str
     catalog_version: str
     installed_version: Optional[str]
-    state: str  # installed | update-available | installed-newer | available
+    state: InstallState
 
 
 class ManifestFetchError(RuntimeError):
@@ -217,6 +230,7 @@ def _discover_one(
         try:
             raw = fetch(resolve_manifest_location(base, uri), max_bytes)
         except Exception as exc:  # network, filesystem, traversal, size cap
+            _LOG.debug("manifest discovery failed for %s: %s", app.app_id, exc)
             result.error = f"{type(exc).__name__}: {exc}"
             return result
         if len(raw) > max_bytes:
@@ -319,14 +333,14 @@ def catalog_install_status(
             continue
         local = installed.get(d.app_id)
         if local is None:
-            state = "available"
+            state = InstallState.AVAILABLE
         else:
             lv, cv = _safe_version(local), _safe_version(d.version)
             if lv is None or cv is None or lv == cv:
-                state = "installed"
+                state = InstallState.INSTALLED
             elif cv > lv:
-                state = "update-available"
+                state = InstallState.UPDATE_AVAILABLE
             else:
-                state = "installed-newer"
+                state = InstallState.INSTALLED_NEWER
         out.append(CatalogAppStatus(d.app_id, d.version, local, state))
     return out
