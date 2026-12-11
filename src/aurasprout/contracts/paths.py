@@ -265,6 +265,14 @@ class SproutPaths:
         return self.user_root / "apps"
 
     @property
+    def app_data_root(self) -> Path:
+        return self.user_root / "app_data"
+
+    def app_data_dir(self, app_id: str) -> Path:
+        safe = validate_identifier(app_id, "app_id")
+        return validate_within_root(self.app_data_root, safe)
+
+    @property
     def catalog_dir(self) -> Path:
         return self.user_root / "catalog"
 
