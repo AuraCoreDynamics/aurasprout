@@ -96,6 +96,7 @@ class ResolutionPolicy:
     allow_apps: Optional[frozenset] = None
     exclude_apps: frozenset = frozenset()
     pins: Mapping[str, str] = field(default_factory=dict)
+    multi_provider_contracts: frozenset = frozenset()
 
     @classmethod
     def build(
@@ -105,6 +106,7 @@ class ResolutionPolicy:
         allow_apps: Optional[Iterable[str]] = None,
         exclude_apps: Optional[Iterable[str]] = None,
         pins: Optional[Mapping[str, str]] = None,
+        multi_provider_contracts: Optional[Iterable[str]] = None,
     ) -> "ResolutionPolicy":
         if mode not in (MODE_AUTO, MODE_EXPLICIT):
             raise ValueError(f"Unknown resolution mode: {mode!r}")
@@ -115,6 +117,9 @@ class ResolutionPolicy:
             else None,
             exclude_apps=frozenset(a.strip() for a in (exclude_apps or []) if a and a.strip()),
             pins=dict(pins or {}),
+            multi_provider_contracts=frozenset(
+                c.strip() for c in (multi_provider_contracts or []) if c and c.strip()
+            ),
         )
 
 
@@ -125,7 +130,8 @@ class RuntimeComposition:
     root_app_id: str
     mode: str = MODE_AUTO
     nodes: List[ContractNode] = field(default_factory=list)
-    selections: Dict[str, str] = field(default_factory=dict)  # contract_id -> app_id
+    selections: Dict[str, str] = field(default_factory=dict)  # contract_id -> primary app_id
+    selected_providers: Dict[str, List[str]] = field(default_factory=dict)  # contract_id -> [app_id, ...]
     pythonpath_entries: List[str] = field(default_factory=list)
     unresolved_contracts: List[str] = field(default_factory=list)
     conflicts: List[ContractConflict] = field(default_factory=list)
@@ -183,6 +189,7 @@ class RuntimeComposition:
                 for n in self.nodes
             ],
             "selections": dict(self.selections),
+            "selectedProviders": {k: list(v) for k, v in self.selected_providers.items()},
             "pythonpath": list(self.pythonpath_entries),
             "unresolved": list(self.unresolved_contracts),
             "conflicts": [
@@ -381,15 +388,23 @@ def check_requirement_pins(nodes: Iterable[ContractNode]) -> List[ContractConfli
                     candidates.add(Version(s.version.rstrip(".*")))
                 except InvalidVersion:
                     continue
-        if candidates and not any(merged.contains(v, prereleases=True) for v in candidates):
-            who = ", ".join(f"{app}: {spec}" for app, spec in entries)
-            conflicts.append(
-                ContractConflict(
-                    "pin-conflict",
-                    dist,
-                    f"No version satisfies all composed apps ({who}); merged '{merged}'",
+        if candidates:
+            probe_versions: Set[Version] = set(candidates)
+            for v in candidates:
+                try:
+                    probe_versions.add(Version(f"{v.major}.{v.minor}.{v.micro + 1}"))
+                    probe_versions.add(Version(f"{v.major}.{v.minor}.0.post1"))
+                except InvalidVersion:
+                    continue
+            if not any(merged.contains(v, prereleases=True) for v in probe_versions):
+                who = ", ".join(f"{app}: {spec}" for app, spec in entries)
+                conflicts.append(
+                    ContractConflict(
+                        "pin-conflict",
+                        dist,
+                        f"No version satisfies all composed apps ({who}); merged '{merged}'",
+                    )
                 )
-            )
     return conflicts
 
 
@@ -406,6 +421,7 @@ def resolve_contract_graph(
     exclude_apps: Optional[Iterable[str]] = None,
     allow_apps: Optional[Iterable[str]] = None,
     pins: Optional[Mapping[str, str]] = None,
+    multi_provider_contracts: Optional[Iterable[str]] = None,
 ) -> RuntimeComposition:
     """Resolve the transitive contract DAG for ``root_app_id``.
 
@@ -414,7 +430,11 @@ def resolve_contract_graph(
     ``status == "available"`` and never contribute to ``PYTHONPATH``.
     """
     pol = policy or ResolutionPolicy.build(
-        mode=mode, allow_apps=allow_apps, exclude_apps=exclude_apps, pins=pins
+        mode=mode,
+        allow_apps=allow_apps,
+        exclude_apps=exclude_apps,
+        pins=pins,
+        multi_provider_contracts=multi_provider_contracts,
     )
 
     nodes: Dict[str, ContractNode] = {}
@@ -463,26 +483,24 @@ def resolve_contract_graph(
         for pc in nodes[app_id].provides:
             providers.setdefault(pc.contract_id, []).append((pc, app_id))
 
-    visited: Set[str] = set()
-    stack: List[str] = []
     manifest_excluded: Set[str] = set()
-    order: List[str] = []
 
-    def _pick(req: ContractRequirement, requirer: str) -> Optional[str]:
+    def _pick(req: ContractRequirement, requirer: str) -> List[str]:
         cid = req.contract_id
-        chosen = comp.selections.get(cid)
-        if chosen is not None:
-            prov = next((p for p, a in providers.get(cid, []) if a == chosen), None)
-            if prov is None or not version_satisfies(prov.version, req.specifier):
-                comp.conflicts.append(
-                    ContractConflict(
-                        "version-mismatch",
-                        cid,
-                        f"{requirer} needs '{req.specifier}' but already-selected provider "
-                        f"{chosen} offers {prov.version if prov else '?'}",
+        already = comp.selected_providers.get(cid)
+        if already is not None:
+            for chosen in already:
+                prov = next((p for p, a in providers.get(cid, []) if a == chosen), None)
+                if prov is None or not version_satisfies(prov.version, req.specifier):
+                    comp.conflicts.append(
+                        ContractConflict(
+                            "version-mismatch",
+                            cid,
+                            f"{requirer} needs '{req.specifier}' but already-selected provider "
+                            f"{chosen} offers {prov.version if prov else '?'}",
+                        )
                     )
-                )
-            return chosen
+            return list(already)
         cands: List[Tuple[ProvidedContract, str]] = []
         rejected: List[str] = []
         for pc, app_id in providers.get(cid, []):
@@ -511,7 +529,7 @@ def resolve_contract_graph(
                     + (f"; rejected: {'; '.join(rejected)}" if rejected else "; no provider known"),
                 )
             )
-            return None
+            return []
 
         # Stable multi-pass sort, lowest priority first:
         # lexical app id < highest version < installed < preferred implementation.
@@ -519,6 +537,16 @@ def resolve_contract_graph(
         cands.sort(key=lambda it: _safe_version(it[0].version), reverse=True)
         cands.sort(key=lambda it: 0 if nodes[it[1]].installed else 1)
         cands.sort(key=lambda it: 0 if it[1] == req.preferred_app_id else 1)
+
+        allow_multi = cid in pol.multi_provider_contracts or (
+            pol.mode == MODE_EXPLICIT and pol.allow_apps is not None and len(cands) > 1
+        )
+        if allow_multi:
+            selected = [a for _, a in cands]
+            comp.selected_providers[cid] = selected
+            comp.selections[cid] = selected[0]
+            return selected
+
         winner = cands[0][1]
         if len(cands) > 1 and req.preferred_app_id != winner:
             comp.conflicts.append(
@@ -532,7 +560,12 @@ def resolve_contract_graph(
                 )
             )
         comp.selections[cid] = winner
-        return winner
+        comp.selected_providers[cid] = [winner]
+        return [winner]
+
+    visited: Set[str] = set()
+    stack: List[str] = []
+    order: List[str] = []
 
     def _visit(app_id: str) -> None:
         if app_id in stack:
@@ -542,16 +575,35 @@ def resolve_contract_graph(
             return
         visited.add(app_id)
         node = nodes[app_id]
-        manifest_excluded.update(node.exclusions)
         stack.append(app_id)
         for req in node.requires:
-            winner = _pick(req, app_id)
-            if winner is not None:
+            for winner in _pick(req, app_id):
                 _visit(winner)
         stack.pop()
         order.append(app_id)
 
-    _visit(root_app_id)
+    for _ in range(len(nodes) + 1):
+        for n in nodes.values():
+            n.excluded = False
+            n.exclusion_reason = None
+        comp.nodes.clear()
+        comp.selections.clear()
+        comp.selected_providers.clear()
+        comp.conflicts.clear()
+        comp.unresolved_contracts.clear()
+        comp.cycles.clear()
+        visited.clear()
+        stack.clear()
+        order.clear()
+
+        _visit(root_app_id)
+
+        new_excl = set(manifest_excluded)
+        for app_id in visited:
+            new_excl.update(nodes[app_id].exclusions)
+        if new_excl == manifest_excluded:
+            break
+        manifest_excluded = new_excl
 
     for app_id in order:
         node = nodes[app_id]
@@ -569,6 +621,21 @@ def resolve_contract_graph(
                     severity="warning",
                 )
             )
+
+    mvenvs = {
+        n.mvenv_name
+        for n in comp.nodes
+        if n.installed and not n.excluded and n.mvenv_name
+    }
+    if len(mvenvs) > 1:
+        comp.conflicts.append(
+            ContractConflict(
+                "mvenv-mismatch",
+                root_app_id,
+                f"Composed apps span multiple mvenvs ({', '.join(sorted(mvenvs))}); verify dependency compatibility",
+                severity="warning",
+            )
+        )
 
     comp.conflicts.extend(check_requirement_pins(n for n in comp.nodes if not n.excluded))
     return comp

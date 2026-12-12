@@ -1497,6 +1497,8 @@ class SproutSupervisor:
         entrypoint_name: Optional[str] = None,
         port: Optional[int] = None,
         extra_args: Optional[List[str]] = None,
+        compose_contracts: Optional[bool] = None,
+        run_def_name: Optional[str] = None,
     ) -> Optional[ManagedProcessState]:
         app = self.registry.get(validate_identifier(app_id, "appId"))
         if app is None:
@@ -1548,14 +1550,6 @@ class SproutSupervisor:
             "AURASPROUT_INSTALL_DIR": str(install_root),
             "AURASPROUT_PORT": str(assigned_port),
         }
-        do_compose, effective_run_def = should_compose_contracts(env=env_updates)
-        if do_compose:
-            env_updates, _ = compose_launch_env(
-                app.app_id,
-                env_updates,
-                paths=self.paths,
-                run_def_name=effective_run_def,
-            )
         if chosen_ctx == "Python":
             cmd, py_env = resolve_entry_point_invocation(
                 python_exe=python_exe,
@@ -1583,6 +1577,19 @@ class SproutSupervisor:
             cmd = split_command_tokens(rendered)
             if extra_args:
                 cmd.extend(str(a) for a in extra_args)
+
+        do_compose, effective_run_def = should_compose_contracts(
+            compose_contracts=compose_contracts,
+            run_def_name=run_def_name,
+            env=env_updates,
+        )
+        if do_compose:
+            env_updates, _ = compose_launch_env(
+                app.app_id,
+                env_updates,
+                paths=self.paths,
+                run_def_name=effective_run_def,
+            )
 
         mas_gui_id = validate_identifier(f"{app.app_id}-gui-{chosen_name}", "masId")
         provenance = self._build_provenance(

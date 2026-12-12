@@ -623,6 +623,7 @@ class AppManifest:
     uninstall: Optional[ExecutableDefinition] = None
     provides_contracts: List[Dict[str, str]] = field(default_factory=list)
     dependencies: List[Dict[str, str]] = field(default_factory=list)
+    exclusions: List[str] = field(default_factory=list)
     distribution: DistributionConfig = field(default_factory=DistributionConfig)
     observability: Optional[ObservabilityConfig] = None
     website_url: Optional[str] = None
@@ -678,6 +679,9 @@ class AppManifest:
             else None,
             provides_contracts=list(data.get("providesContracts") or []),
             dependencies=list(data.get("dependencies") or []),
+            exclusions=[
+                str(x).strip() for x in (data.get("exclusions") or []) if str(x).strip()
+            ],
             distribution=dist,
             observability=obs,
             website_url=data.get("websiteUrl") or data.get("website_url"),
@@ -729,6 +733,8 @@ class AppManifest:
             payload["providesContracts"] = list(self.provides_contracts)
         if self.dependencies:
             payload["dependencies"] = list(self.dependencies)
+        if self.exclusions:
+            payload["exclusions"] = list(self.exclusions)
         payload["distribution"] = self.distribution.to_dict()
         if self.observability is not None:
             payload["observability"] = self.observability.to_dict()

@@ -262,3 +262,103 @@ def test_composition_serializes_to_json(tmp_path: Path, reg: InstalledAppsRegist
     payload = resolve_contract_graph("aurarouter", reg).to_dict()
     assert json.loads(json.dumps(payload))["selections"]["aurarouter.provider"]
 
+
+def test_app_manifest_preserves_exclusions() -> None:
+    from aurasprout.catalog.models import AppManifest
+
+    raw = {
+        "appId": "aurarouter",
+        "name": "AuraRouter",
+        "version": "0.6.0",
+        "exclusions": ["aurarouter-gemini"],
+    }
+    m = AppManifest.from_dict(raw)
+    assert m.exclusions == ["aurarouter-gemini"]
+    assert m.to_dict()["exclusions"] == ["aurarouter-gemini"]
+
+
+def test_multi_provider_composition_in_explicit_and_multi_mode(
+    tmp_path: Path, reg: InstalledAppsRegistry
+) -> None:
+    _router_with_two_providers(tmp_path, reg)
+    comp_explicit = resolve_contract_graph(
+        "aurarouter",
+        reg,
+        policy=ResolutionPolicy.build(
+            mode="explicit",
+            allow_apps=["aurarouter-antigravity", "aurarouter-gemini"],
+        ),
+    )
+    assert comp_explicit.ok
+    assert set(comp_explicit.selected_providers["aurarouter.provider"]) == {
+        "aurarouter-antigravity",
+        "aurarouter-gemini",
+    }
+    assert not [c for c in comp_explicit.conflicts if c.kind == "ambiguous"]
+    assert any("aurarouter-antigravity" in p for p in comp_explicit.pythonpath_entries)
+    assert any("aurarouter-gemini" in p for p in comp_explicit.pythonpath_entries)
+
+    comp_multi = resolve_contract_graph(
+        "aurarouter",
+        reg,
+        multi_provider_contracts=["aurarouter.provider"],
+    )
+    assert set(comp_multi.selected_providers["aurarouter.provider"]) == {
+        "aurarouter-antigravity",
+        "aurarouter-gemini",
+    }
+
+
+def test_open_interval_pyproject_pins_do_not_false_positive(
+    tmp_path: Path, reg: InstalledAppsRegistry
+) -> None:
+    _app(reg, tmp_path, "app_a", deps=[_dep("c")], requirements=["httpx>1.0,<2.0"])
+    _app(reg, tmp_path, "app_b", provides=[_prov("c")], requirements=["httpx>1.5,<3.0"])
+    comp = resolve_contract_graph("app_a", reg)
+    assert comp.ok
+    assert not [c for c in comp.conflicts if c.kind == "pin-conflict"]
+
+
+def test_cross_mvenv_composition_emits_warning(tmp_path: Path, reg: InstalledAppsRegistry) -> None:
+    _app(reg, tmp_path, "app_a", deps=[_dep("c")])
+    b_dir = tmp_path / "app_b"
+    (b_dir / "src").mkdir(parents=True, exist_ok=True)
+    (b_dir / "app.manifest.json").write_text(
+        json.dumps({"appId": "app_b", "name": "app_b", "version": "1.0.0", "providesContracts": [_prov("c")]}),
+        encoding="utf-8",
+    )
+    reg.register(
+        InstalledAppRecord(
+            app_id="app_b",
+            name="app_b",
+            version="1.0.0",
+            install_path=str(b_dir),
+            mvenv_name="other-mvenv",
+            source_path=str(b_dir),
+        )
+    )
+    comp = resolve_contract_graph("app_a", reg)
+    assert comp.ok
+    assert [c.kind for c in comp.conflicts if c.kind == "mvenv-mismatch"] == ["mvenv-mismatch"]
+
+
+def test_manifest_exclusions_are_order_independent(
+    tmp_path: Path, reg: InstalledAppsRegistry
+) -> None:
+    # First branch (c.first) loads an app that excludes 'bad_impl'; second branch (c.second) would pick 'bad_impl'.
+    _app(reg, tmp_path, "root", deps=[_dep("c.second"), _dep("c.first")])
+    _app(
+        reg,
+        tmp_path,
+        "first_impl",
+        provides=[_prov("c.first")],
+        extra={"exclusions": ["bad_impl"]},
+    )
+    _app(reg, tmp_path, "bad_impl", provides=[_prov("c.second", "2.0.0")])
+    _app(reg, tmp_path, "good_impl", provides=[_prov("c.second", "1.0.0")])
+
+    comp = resolve_contract_graph("root", reg)
+    assert comp.ok
+    assert comp.selections["c.second"] == "good_impl"
+
+

@@ -7,8 +7,11 @@ import json
 from typing import Any, Dict, List, Optional
 
 from aurasprout.catalog.manager import SproutCatalogManager
+from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.installer.catalog_discovery import (
+    DiscoveredManifest,
+    catalog_install_status,
     discover_catalog_manifests,
     manifests_for_resolver,
 )
@@ -42,6 +45,11 @@ def register_contracts_commands(subparsers: argparse._SubParsersAction) -> None:
     p_graph = c_sub.add_parser("graph", help="Show the contract dependency graph for an app")
     p_graph.add_argument("app_id", help="Root application ID")
     p_graph.add_argument("--catalog", default=None, help="Optional catalog path or URL for manifest-only discovery")
+    p_graph.add_argument(
+        "--all-catalogs",
+        action="store_true",
+        help="Discover manifests from all configured catalog sources",
+    )
     p_graph.add_argument("--channel", default="stable", help="Catalog release channel (default: stable)")
     p_graph.add_argument("--offline", action="store_true", help="Use cached catalog manifests only")
     p_graph.add_argument("--run-def", default=None, help="Optional named run definition")
@@ -101,6 +109,9 @@ def _print_composition(payload: Dict[str, Any], as_json: bool) -> int:
             print(f"  - {node['appId']}@{node['version']} ({node['status']}){excl}")
         for cid, provider in sorted(payload.get("selections", {}).items()):
             print(f"  selection: {cid} -> {provider}")
+        for st in payload.get("installStatus", []):
+            inst_ver = st.get("installedVersion") or "-"
+            print(f"  catalog status: {st['appId']} catalog={st['catalogVersion']} installed={inst_ver} ({st['state']})")
         for c in payload.get("conflicts", []):
             print(f"  [{c['severity'].upper()}] {c['kind']} ({c['contract']}): {c['detail']}")
     return 0 if payload.get("ok") else 1
@@ -117,16 +128,29 @@ def handle_contracts_command(args: argparse.Namespace, paths: SproutPaths) -> Op
 
     if cmd == "graph":
         catalog_manifests: List[Dict[str, Any]] = []
+        discovered_all: List[DiscoveredManifest] = []
+        catalog_sources: List[str] = []
         if args.catalog:
+            catalog_sources.append(args.catalog)
+        elif getattr(args, "all_catalogs", False):
+            src_reg = CatalogSourcesRegistry(paths=paths)
+            catalog_sources = [str(s["url"]) for s in src_reg.list_sources() if s.get("url")]
+
+        if catalog_sources:
             mgr = SproutCatalogManager(paths=paths)
-            cat_manifest = mgr.fetch_remote_manifest(args.catalog, refresh=not args.offline)
-            discovered = discover_catalog_manifests(
-                cat_manifest,
-                cache_dir=paths.catalog_cache_dir,
-                channel=args.channel,
-                offline=args.offline,
-            )
-            catalog_manifests = manifests_for_resolver(discovered)
+            for src_url in catalog_sources:
+                try:
+                    cat_manifest = mgr.fetch_remote_manifest(src_url, refresh=not args.offline)
+                    discovered = discover_catalog_manifests(
+                        cat_manifest,
+                        cache_dir=paths.catalog_cache_dir,
+                        channel=args.channel,
+                        offline=args.offline,
+                    )
+                    discovered_all.extend(discovered)
+                except Exception:
+                    continue
+            catalog_manifests = manifests_for_resolver(discovered_all)
 
         if args.run_def:
             definition = store.get(args.run_def)
@@ -137,7 +161,19 @@ def handle_contracts_command(args: argparse.Namespace, paths: SproutPaths) -> Op
             comp = resolve_contract_graph(
                 args.app_id, registry, catalog_manifests=catalog_manifests
             )
-        return _print_composition(comp.to_dict(), bool(args.json))
+        payload = comp.to_dict()
+        if discovered_all:
+            statuses = catalog_install_status(registry, discovered_all)
+            payload["installStatus"] = [
+                {
+                    "appId": s.app_id,
+                    "catalogVersion": s.catalog_version,
+                    "installedVersion": s.installed_version,
+                    "state": s.state.value,
+                }
+                for s in statuses
+            ]
+        return _print_composition(payload, bool(args.json))
 
     if cmd == "resolve":
         if args.run_def:
