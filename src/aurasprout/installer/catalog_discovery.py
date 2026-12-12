@@ -120,7 +120,7 @@ def resolve_manifest_location(base: str, manifest_uri: str) -> str:
     scheme = urlparse(uri).scheme
     base_is_http = _is_http(base)
 
-    if scheme and not (scheme in ("http", "https")) and not re.match(r"^[A-Za-z]:[\\/]", uri):
+    if scheme and scheme not in ("http", "https") and not re.match(r"^[A-Za-z]:[\\/]", uri):
         raise ManifestFetchError(f"unsupported manifestUri scheme '{scheme}'")
 
     if base_is_http:

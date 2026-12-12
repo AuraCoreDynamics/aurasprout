@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from aurasprout.installer.contract_resolver import ContractNode, RuntimeComposition
+from aurasprout.installer.contract_resolver import RuntimeComposition
 
 SEED_MARKER = "aurasprout-seed"
 _INSTALLER_FILE = "INSTALLER"

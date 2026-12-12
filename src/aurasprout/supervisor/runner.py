@@ -820,7 +820,7 @@ class SproutSupervisor:
                 ring.append(text)
                 if log_file_handle is not None:
                     try:
-                        log_file_handle.write(f"[{_now_utc_iso()}] [{stream_name}] {text}\n")
+                        log_file_handle.write(f"[{datetime.now(timezone.utc).isoformat()}] [{stream_name}] {text}\n")
                         log_file_handle.flush()
                     except Exception:
                         pass
