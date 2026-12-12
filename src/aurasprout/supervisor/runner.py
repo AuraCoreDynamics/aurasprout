@@ -40,6 +40,7 @@ from aurasprout.contracts.paths import (
     validate_within_root,
 )
 from aurasprout.installer.autostart import resolve_entry_point_invocation, windowless_creationflags
+from aurasprout.installer.contract_launch import compose_launch_env, should_compose_contracts
 from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
 from aurasprout.ipc.server import IpcBridgeServer
 from aurasprout.storage.mutex import _is_pid_alive
@@ -1059,6 +1060,8 @@ class SproutSupervisor:
         extra_env: Optional[Dict[str, str]] = None,
         allow_local_override: bool = False,
         port: Optional[int] = None,
+        compose_contracts: Optional[bool] = None,
+        run_def_name: Optional[str] = None,
     ) -> ManagedProcessState:
         app = self.registry.get(validate_identifier(app_id, "appId"))
         if app is None:
@@ -1096,6 +1099,19 @@ class SproutSupervisor:
             mv_bin = mv_root / ("Scripts" if platform.system().lower() == "windows" else "bin")
             svc_env.setdefault("VIRTUAL_ENV", str(mv_root))
             svc_env.setdefault("PATH", f"{mv_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+        do_compose, effective_run_def = should_compose_contracts(
+            compose_contracts=compose_contracts,
+            run_def_name=run_def_name,
+            env=svc_env,
+        )
+        if do_compose:
+            svc_env, _ = compose_launch_env(
+                app.app_id,
+                svc_env,
+                paths=self.paths,
+                run_def_name=effective_run_def,
+            )
 
         provenance = self._build_provenance(
             app_id=app.app_id,
@@ -1532,6 +1548,14 @@ class SproutSupervisor:
             "AURASPROUT_INSTALL_DIR": str(install_root),
             "AURASPROUT_PORT": str(assigned_port),
         }
+        do_compose, effective_run_def = should_compose_contracts(env=env_updates)
+        if do_compose:
+            env_updates, _ = compose_launch_env(
+                app.app_id,
+                env_updates,
+                paths=self.paths,
+                run_def_name=effective_run_def,
+            )
         if chosen_ctx == "Python":
             cmd, py_env = resolve_entry_point_invocation(
                 python_exe=python_exe,
