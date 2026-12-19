@@ -7,6 +7,10 @@
   var activeAppSubtab = "overview";
   var activeRuntimeTab = "mvenvs";
   var activeCatalogTab = "browse";
+  var pipAuditStatus = { state: "idle", current: 0, total: 0, message: "", report: null };
+  var pipAuditGroupBy = "app";
+  var pipAuditPollTimer = null;
+  var pipConfirmAction = null;
   var selectedAppId = "";
   var selectedCatalogAppId = "";
   var activeLogProcessId = "";
@@ -1740,6 +1744,294 @@
     });
   }
 
+  function closePipConfirmModal() {
+    var modal = document.getElementById("pip-audit-confirm-modal");
+    if (modal) modal.classList.remove("open");
+    pipConfirmAction = null;
+  }
+
+  function openPipConfirmModal(title, desc, items, onConfirm) {
+    var modal = document.getElementById("pip-audit-confirm-modal");
+    if (!modal) return;
+    setText("pip-audit-confirm-title", title);
+    setText("pip-audit-confirm-badge", items.length + " item(s)");
+    setText("pip-audit-confirm-desc", desc);
+    var pathsEl = document.getElementById("pip-audit-confirm-paths");
+    if (pathsEl) {
+      pathsEl.textContent = items.map(function (it) {
+        return "- " + it.packageName + " (" + it.installedVersion + ", " + it.installType + ") in " + it.venvPath +
+          (it.targetPath ? " -> " + it.targetPath : "");
+      }).join("\n");
+    }
+    pipConfirmAction = onConfirm;
+    modal.classList.add("open");
+  }
+
+  function updatePipAuditChrome() {
+    var runBtn = document.getElementById("btn-pip-audit-run");
+    var cancelBtn = document.getElementById("btn-pip-audit-cancel");
+    var removeAllBtn = document.getElementById("btn-pip-audit-remove-all");
+    var progressWrap = document.getElementById("pip-audit-progress");
+    var progressBar = document.getElementById("pip-audit-progress-bar");
+    var summaryEl = document.getElementById("pip-audit-summary");
+    var isRunning = pipAuditStatus && pipAuditStatus.state === "running";
+
+    if (runBtn) runBtn.disabled = isRunning;
+    if (cancelBtn) cancelBtn.style.display = isRunning ? "inline-flex" : "none";
+
+    var report = pipAuditStatus ? pipAuditStatus.report : null;
+    var shadowFindings = report && report.findings
+      ? report.findings.filter(function (f) { return f.classification === "shadow" && !f.isActiveInterpreter; })
+      : [];
+    if (removeAllBtn) {
+      removeAllBtn.style.display = shadowFindings.length > 0 && !isRunning ? "inline-flex" : "none";
+      removeAllBtn.textContent = "Remove All Shadow Instances (" + shadowFindings.length + ")";
+    }
+
+    if (progressWrap) {
+      progressWrap.style.display = isRunning ? "block" : "none";
+    }
+    if (isRunning) {
+      var cur = pipAuditStatus.current || 0;
+      var tot = pipAuditStatus.total || 0;
+      var pct = tot > 0 ? Math.min(100, Math.round((cur / tot) * 100)) : 8;
+      setText("pip-audit-progress-msg", pipAuditStatus.message || "Scanning...");
+      setText("pip-audit-progress-count", cur + " / " + tot);
+      if (progressBar) {
+        progressBar.className = "progress-fill";
+        progressBar.style.width = pct + "%";
+      }
+    }
+
+    if (summaryEl) {
+      if (isRunning) {
+        summaryEl.textContent = "Audit running...";
+      } else if (report && report.summary) {
+        var s = report.summary;
+        summaryEl.textContent =
+          "Scanned " + s.scannedVenvCount + " venv(s) across " + s.catalogAppCount +
+          " catalog app(s): " + s.shadowCount + " shadow/rogue, " + s.managedCount + " managed.";
+      } else if (pipAuditStatus && pipAuditStatus.message) {
+        summaryEl.textContent = pipAuditStatus.message;
+      }
+    }
+    setText("count-pip-audit", report && report.summary ? report.summary.shadowCount || 0 : 0);
+  }
+
+  function stopPipAuditPolling() {
+    if (pipAuditPollTimer) {
+      window.clearInterval(pipAuditPollTimer);
+      pipAuditPollTimer = null;
+    }
+  }
+
+  async function refreshPipAuditStatus() {
+    try {
+      pipAuditStatus = await apiJson("/api/v1/runtimes/pip-audit/status");
+    } catch (err) {
+      stopPipAuditPolling();
+      return;
+    }
+    updatePipAuditChrome();
+    if (activeRuntimeTab === "audit") {
+      renderPipAuditView();
+    }
+    if (!pipAuditStatus || pipAuditStatus.state !== "running") {
+      stopPipAuditPolling();
+    }
+  }
+
+  async function startPipAudit() {
+    var banner = document.getElementById("pip-audit-result-banner");
+    if (banner) banner.style.display = "none";
+    pipAuditStatus = await apiJson("/api/v1/runtimes/pip-audit/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    });
+    updatePipAuditChrome();
+    if (activeRuntimeTab === "audit") renderPipAuditView();
+    stopPipAuditPolling();
+    if (pipAuditStatus && pipAuditStatus.state === "running") {
+      pipAuditPollTimer = window.setInterval(function () {
+        refreshPipAuditStatus().catch(function () {});
+      }, 350);
+    }
+  }
+
+  async function cancelPipAudit() {
+    pipAuditStatus = await apiJson("/api/v1/runtimes/pip-audit/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    });
+    updatePipAuditChrome();
+  }
+
+  async function executePipRemoval(payload) {
+    var res = await apiJson("/api/v1/runtimes/pip-audit/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (res && res.auditStatus) {
+      pipAuditStatus = res.auditStatus;
+    }
+    var sum = (res && res.summary) || { removedCount: 0, failedCount: 0, blockedCount: 0, skippedCount: 0 };
+    var msg = "Removed: " + sum.removedCount + " · Failed: " + sum.failedCount +
+      (sum.blockedCount ? " · Blocked (active interpreter): " + sum.blockedCount : "") +
+      (sum.skippedCount ? " · Skipped (managed): " + sum.skippedCount : "");
+    var banner = document.getElementById("pip-audit-result-banner");
+    if (banner) {
+      var details = [];
+      ((res && res.failed) || []).forEach(function (it) {
+        details.push("FAILED " + it.packageName + " (" + it.venvPath + "): " + (it.error || "unknown error"));
+      });
+      ((res && res.blocked) || []).forEach(function (it) {
+        details.push("BLOCKED " + it.packageName + " (" + it.venvPath + "): " + (it.error || "active interpreter"));
+      });
+      banner.style.display = "block";
+      banner.textContent = msg + (details.length ? " — " + details.join(" | ") : "");
+    }
+    showToast(msg, sum.failedCount > 0 || sum.blockedCount > 0);
+    updatePipAuditChrome();
+    renderPipAuditView();
+  }
+
+  function renderPipAuditView() {
+    var box = document.getElementById("runtimes-list");
+    if (!box) return;
+    updatePipAuditChrome();
+    var report = pipAuditStatus ? pipAuditStatus.report : null;
+    if (!report) {
+      if (pipAuditStatus && pipAuditStatus.state === "running") {
+        box.innerHTML = "<div class='empty-state'>Scanning discovered virtual environments...</div>";
+      } else {
+        box.innerHTML = "<div class='empty-state'>No pip audit has been run yet. Click <strong>Run Pip Audit</strong> to scan all discovered venvs and mvenvs.</div>";
+      }
+      return;
+    }
+    var findings = report.findings || [];
+    if (!findings.length) {
+      box.innerHTML = "<div class='empty-state'>Clean! No shadow or managed pip installs of catalog apps were found across " +
+        escapeHtml(String((report.scannedVenvs || []).length)) + " scanned environment(s).</div>";
+      return;
+    }
+
+    var groups = {};
+    findings.forEach(function (f) {
+      var key = pipAuditGroupBy === "venv" ? f.venvPath : f.appName;
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(f);
+    });
+
+    var html = "";
+    Object.keys(groups).sort().forEach(function (groupKey) {
+      var items = groups[groupKey];
+      var removableShadows = items.filter(function (it) {
+        return it.classification === "shadow" && !it.isActiveInterpreter;
+      });
+      html += "<div style='margin-bottom:14px; border:1px solid var(--border); border-radius:8px; overflow:hidden;'>";
+      html += "<div style='display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:var(--bg-elevated); border-bottom:1px solid var(--border); gap:8px;'>";
+      html += "<div><strong>" + escapeHtml(groupKey) + "</strong> <span class='muted'>(" + items.length + " install" + (items.length === 1 ? "" : "s") + ")</span></div>";
+      if (pipAuditGroupBy === "app" && removableShadows.length > 0) {
+        html += "<button class='danger btn-xs' type='button' data-pip-remove-app='" + escapeHtml(groupKey) + "'>Remove All Shadow for App (" + removableShadows.length + ")</button>";
+      }
+      html += "</div>";
+      html += "<div class='table-wrap'><table><thead><tr>" +
+        "<th>" + (pipAuditGroupBy === "venv" ? "App / Package" : "Venv / Environment") + "</th>" +
+        "<th>Version</th><th>Type</th><th>Status</th><th>Target Path</th><th class='actions-head'>Action</th>" +
+        "</tr></thead><tbody>";
+
+      items.forEach(function (f) {
+        var primaryLabel = pipAuditGroupBy === "venv" ? f.appName : f.venvPath;
+        var subLabel = pipAuditGroupBy === "venv"
+          ? (f.packageName !== f.appName ? f.packageName : "")
+          : (f.packageName !== f.appName ? "pkg: " + f.packageName : "");
+        var statusBadge = f.classification === "shadow"
+          ? "<span class='badge' style='background:var(--danger-soft); color:var(--danger-text);'>shadow/rogue</span>"
+          : "<span class='badge' style='background:var(--ok-soft); color:var(--ok-text);'>managed</span>";
+        if (f.isActiveInterpreter) {
+          statusBadge += " <span class='tag' title='AuraSprout active running interpreter — protected'>active</span>";
+        }
+        var typeBadge = f.installType === "editable"
+          ? "<span class='tag' style='background:var(--warn-soft); color:var(--warn-text);'>editable</span>"
+          : "<span class='tag'>" + escapeHtml(f.installType || "wheel") + "</span>";
+        var actionHtml = f.isActiveInterpreter
+          ? "<button class='secondary btn-xs' type='button' disabled title='Protected: AuraSprout active running interpreter'>Protected</button>"
+          : "<button class='" + (f.classification === "shadow" ? "danger" : "secondary") + " btn-xs' type='button' " +
+            "data-pip-remove-one='1' data-app='" + escapeHtml(f.appName) + "' data-pkg='" + escapeHtml(f.packageName) + "' " +
+            "data-venv='" + escapeHtml(f.venvPath) + "' data-cls='" + escapeHtml(f.classification) + "' " +
+            "data-ver='" + escapeHtml(f.installedVersion) + "' data-type='" + escapeHtml(f.installType) + "' " +
+            "data-target='" + escapeHtml(f.targetPath || "") + "'>Remove</button>";
+
+        html += "<tr>" +
+          "<td><span class='mono-trunc mono-trunc-wide' title='" + escapeHtml(primaryLabel) + "'>" + escapeHtml(primaryLabel) + "</span>" +
+          (subLabel ? "<div class='muted' style='font-size:11px;'>" + escapeHtml(subLabel) + "</div>" : "") + "</td>" +
+          "<td>" + escapeHtml(f.installedVersion) + "</td>" +
+          "<td>" + typeBadge + "</td>" +
+          "<td>" + statusBadge + "</td>" +
+          "<td><span class='mono-trunc' title='" + escapeHtml(f.targetPath || "") + "'>" + escapeHtml(f.targetPath || "-") + "</span></td>" +
+          "<td class='actions-cell'>" + actionHtml + "</td>" +
+          "</tr>";
+      });
+      html += "</tbody></table></div></div>";
+    });
+    box.innerHTML = html;
+
+    box.querySelectorAll("[data-pip-remove-one]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var item = {
+          appName: btn.dataset.app,
+          packageName: btn.dataset.pkg,
+          venvPath: btn.dataset.venv,
+          classification: btn.dataset.cls,
+          installedVersion: btn.dataset.ver,
+          installType: btn.dataset.type,
+          targetPath: btn.dataset.target
+        };
+        var isManaged = item.classification === "managed";
+        openPipConfirmModal(
+          isManaged ? "Remove Managed Install?" : "Remove Shadow Install?",
+          isManaged
+            ? "This is a MANAGED install expected by AuraSprout. Only remove it if you explicitly intend to uninstall it from this environment."
+            : "This shadow/rogue pip install will be uninstalled using pip uninstall -y and re-verified.",
+          [item],
+          function () {
+            runAction(async function () {
+              await executePipRemoval({
+                scope: "single",
+                appName: item.appName,
+                venvPath: item.venvPath,
+                allowManaged: isManaged
+              });
+            });
+          }
+        );
+      });
+    });
+
+    box.querySelectorAll("[data-pip-remove-app]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var appName = btn.dataset.pipRemoveApp;
+        var targets = (report.findings || []).filter(function (f) {
+          return f.appName === appName && f.classification === "shadow" && !f.isActiveInterpreter;
+        });
+        if (!targets.length) return;
+        openPipConfirmModal(
+          "Remove All Shadow Installs for " + appName,
+          "The following " + targets.length + " shadow/rogue instance(s) will be removed. Managed installs and AuraSprout's active interpreter are excluded.",
+          targets,
+          function () {
+            runAction(async function () {
+              await executePipRemoval({ scope: "app", appName: appName });
+            });
+          }
+        );
+      });
+    });
+  }
+
   function renderRuntimesTable() {
     var box = document.getElementById("runtimes-list");
     if (!box) return;
@@ -1751,6 +2043,20 @@
     setText("count-mvenvs", mvenvs.length);
     setText("count-graph", graphApps.length);
     setText("count-hostpy", hosts.length);
+    var auditControls = document.getElementById("pip-audit-controls");
+    if (auditControls) {
+      auditControls.style.display = activeRuntimeTab === "audit" ? "block" : "none";
+    }
+    var auditShadowCount = 0;
+    if (pipAuditStatus && pipAuditStatus.report && pipAuditStatus.report.summary) {
+      auditShadowCount = pipAuditStatus.report.summary.shadowCount || 0;
+    }
+    setText("count-pip-audit", auditShadowCount);
+
+    if (activeRuntimeTab === "audit") {
+      renderPipAuditView();
+      return;
+    }
 
     if (activeRuntimeTab === "graph") {
       if (!graphApps.length) {
@@ -2406,6 +2712,57 @@
         return loadCatalog();
       }).catch(function () {});
     }, 600000);
+    var pipRunBtn = document.getElementById("btn-pip-audit-run");
+    var pipCancelBtn = document.getElementById("btn-pip-audit-cancel");
+    var pipGroupSel = document.getElementById("pip-audit-group-by");
+    var pipRemoveAllBtn = document.getElementById("btn-pip-audit-remove-all");
+    var pipConfirmClose = document.getElementById("btn-close-pip-confirm");
+    var pipConfirmCancel = document.getElementById("btn-cancel-pip-confirm");
+    var pipConfirmOk = document.getElementById("btn-ok-pip-confirm");
+    var pipConfirmModal = document.getElementById("pip-audit-confirm-modal");
+
+    if (pipRunBtn) pipRunBtn.addEventListener("click", function () { runAction(startPipAudit); });
+    if (pipCancelBtn) pipCancelBtn.addEventListener("click", function () { runAction(cancelPipAudit); });
+    if (pipGroupSel) {
+      pipGroupSel.addEventListener("change", function () {
+        pipAuditGroupBy = pipGroupSel.value || "app";
+        renderPipAuditView();
+      });
+    }
+    if (pipRemoveAllBtn) {
+      pipRemoveAllBtn.addEventListener("click", function () {
+        var report = pipAuditStatus ? pipAuditStatus.report : null;
+        var targets = report && report.findings
+          ? report.findings.filter(function (f) { return f.classification === "shadow" && !f.isActiveInterpreter; })
+          : [];
+        if (!targets.length) return;
+        openPipConfirmModal(
+          "Remove All Shadow Instances",
+          "The following " + targets.length + " shadow/rogue instance(s) across all apps will be removed. Managed installs and AuraSprout's active interpreter are excluded.",
+          targets,
+          function () {
+            runAction(async function () {
+              await executePipRemoval({ scope: "all" });
+            });
+          }
+        );
+      });
+    }
+    if (pipConfirmClose) pipConfirmClose.addEventListener("click", closePipConfirmModal);
+    if (pipConfirmCancel) pipConfirmCancel.addEventListener("click", closePipConfirmModal);
+    if (pipConfirmOk) {
+      pipConfirmOk.addEventListener("click", function () {
+        var fn = pipConfirmAction;
+        closePipConfirmModal();
+        if (typeof fn === "function") fn();
+      });
+    }
+    if (pipConfirmModal) {
+      pipConfirmModal.addEventListener("click", function (ev) {
+        if (ev.target === pipConfirmModal) closePipConfirmModal();
+      });
+    }
+
     var saveTrayBtn = document.getElementById("btn-tray-save");
     var syncTrayBtn = document.getElementById("btn-tray-sync-now");
     if (saveTrayBtn) saveTrayBtn.addEventListener("click", function () { runAction(saveTraySettings); });

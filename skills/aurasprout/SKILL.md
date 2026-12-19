@@ -62,6 +62,10 @@ aurasprout cleanup app <appId> --json
 | **Uninstall app + mvenv** | `aurasprout uninstall <appId> --remove-mvenv --json` |
 | **Cleanup single app (`cleanup app`)** | `aurasprout cleanup app <appId> --json` |
 | **Cleanup AuraSprout (`cleanup self`)** | `aurasprout cleanup self --yes --json` |
+| **Audit shadow pip installs (read-only)** | `aurasprout audit --json` |
+| **Audit single catalog app** | `aurasprout audit --app <appId> --json` |
+| **Remove all shadow installs** | `aurasprout audit --remove-shadow --yes --json` |
+| **Remove shadow installs for one app/venv** | `aurasprout audit --app <appId> --remove-venv <venvPath> --yes --json` |
 | **Start Management Web UI (`ui`)** | `aurasprout ui --port 8765 --json` |
 | **Launch Desktop Hub (`desktop`)** | `aurasprout desktop` |
 | **Launch Legacy Tkinter Hub (`tk`)** | `aurasprout tk` |
@@ -74,6 +78,7 @@ aurasprout cleanup app <appId> --json
 - `self-uninstall`: Full cleanup/uninstall of AuraSprout user & OS state (automatically stops any running Tray MAS process first to avoid file locks, then removes apps, mvenvs, shortcuts, registry, and standalone files).
 - `cleanup` (`app`, `self`): Clean up an installed `app` (`aurasprout cleanup app <appId>`) or AuraSprout `self` (`aurasprout cleanup self --yes`).
 - `app`: Subcommand under `cleanup` (`aurasprout cleanup app <appId> --json`).
+- `audit`: Read-only scan (by default) of all discovered venvs/MVenvs' `site-packages` (`*.dist-info/METADATA`, `direct_url.json`, `*.egg-link`, editable `.pth`) for shadow/rogue pip installs of catalog apps, with optional safe remediation via `--remove-shadow` / `--remove-venv` / `--yes`.
 - `ui`: Start Tier 3 loopback Management Web UI server (app/catalog management, **Operations** tab for simultaneous install/update jobs via `/api/v1/apps/install-jobs`, installed-app update badges across all attached catalogs, manual MAS launch, process monitor, log tailing, and OS tree-kill).
 - `desktop`: Launch AuraSprout Desktop Hub (`pywebview` with browser fallback; `--tk` for legacy Tkinter).
 - `tk`: Launch legacy AuraSprout Tkinter Desktop Hub.
@@ -81,7 +86,33 @@ aurasprout cleanup app <appId> --json
 
 ---
 
-## 4. Storage Locations by OS
+## 4. Shadow / Rogue Pip-Install Audit & Remediation
+
+Catalog apps (e.g., `aurarouter`, `grdl`) can occasionally be installed via `pip` into unmanaged or wrong virtual environments, causing silent version drift and import shadowing. Always audit before mutating:
+
+```powershell
+# 1. Read-only audit (exit 0 = clean, exit 1 = shadow installs detected)
+aurasprout audit --json
+
+# 2. Scope read-only audit to one catalog app
+aurasprout audit --app aurarouter --json
+
+# 3. Unattended removal of all shadow/rogue installs (skips managed & active interpreter)
+aurasprout audit --remove-shadow --yes --json
+
+# 4. Unattended removal scoped to one app and/or specific venv
+aurasprout audit --app aurarouter --remove-venv C:\path\to\rogue-venv --yes --json
+```
+
+### Agent Safety Rules for `aurasprout audit`
+- **Never** uninstall from AuraSprout's active running interpreter (`sys.prefix`); the engine blocks it automatically (`status: "blocked"`).
+- **Never** remove `managed` instances during bulk cleanup; `--remove-shadow` strictly targets `shadow` findings only.
+- **Always** run read-only `aurasprout audit --json` first and inspect `findings[].classification` (`"managed"` vs. `"shadow"`), `findings[].isActiveInterpreter`, and `findings[].targetPath` before passing `--remove-shadow --yes`.
+- Treat exit code `1` in read-only mode as "shadow installs detected", and exit code `1` in removal mode as "one or more removals failed, were blocked, or were cancelled".
+
+---
+
+## 5. Storage Locations by OS
 
 - **Override**: `$AURASPROUT_HOME`
 - **Windows**: `%LOCALAPPDATA%\AuraSprout` (+ `HKCU\Software\AuraCore\AuraSprout`, `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraSprout`, Start Menu `AuraSprout\`)

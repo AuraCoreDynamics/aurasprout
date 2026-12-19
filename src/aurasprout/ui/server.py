@@ -33,6 +33,13 @@ from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths, split_command_tokens, validate_identifier, validate_within_root
 from aurasprout.coordination.leases import VolunteerLeaseManager
 from aurasprout.installer.engine import SproutInstallerEngine
+from aurasprout.installer.pip_audit import (
+    CancelToken,
+    PipAuditReport,
+    audit_pip_installs,
+    normalize_package_name,
+    remove_pip_installs,
+)
 from aurasprout.installer.registry import InstalledAppsRegistry
 from aurasprout.logging_setup import configure_logging
 from aurasprout.supervisor.runner import SproutSupervisor
@@ -111,6 +118,141 @@ class ManagementServerState:
             "syncCount": 0,
             "sources": [],
         }
+        self._pip_audit_lock = threading.Lock()
+        self._pip_audit_cancel: Optional[CancelToken] = None
+        self._pip_audit_report: Optional[PipAuditReport] = None
+        self._pip_audit_status: Dict[str, Any] = {
+            "state": "idle",  # idle | running | completed | cancelled | failed
+            "current": 0,
+            "total": 0,
+            "message": "",
+            "cancelled": False,
+            "error": None,
+            "startedAt": None,
+            "finishedAt": None,
+            "report": None,
+        }
+
+    def get_pip_audit_status(self) -> Dict[str, Any]:
+        with self._pip_audit_lock:
+            out = dict(self._pip_audit_status)
+            out["report"] = self._pip_audit_report.to_dict() if self._pip_audit_report else None
+            return out
+
+    def start_pip_audit(self) -> Dict[str, Any]:
+        with self._pip_audit_lock:
+            if self._pip_audit_status.get("state") == "running":
+                out = dict(self._pip_audit_status)
+                out["report"] = self._pip_audit_report.to_dict() if self._pip_audit_report else None
+                return out
+            token = CancelToken()
+            self._pip_audit_cancel = token
+            self._pip_audit_status = {
+                "state": "running",
+                "current": 0,
+                "total": 0,
+                "message": "Discovering virtual environments and catalog apps...",
+                "cancelled": False,
+                "error": None,
+                "startedAt": datetime.now(timezone.utc).isoformat(),
+                "finishedAt": None,
+                "report": None,
+            }
+
+        def _progress(current: int, total: int, message: str) -> None:
+            with self._pip_audit_lock:
+                self._pip_audit_status["current"] = current
+                self._pip_audit_status["total"] = total
+                self._pip_audit_status["message"] = message
+
+        def _worker() -> None:
+            try:
+                report = audit_pip_installs(
+                    mvenv_manager=self.mvenv_manager,
+                    catalog_manager=self.catalog_manager,
+                    sources_registry=self.sources_registry,
+                    registry=self.registry,
+                    progress_callback=_progress,
+                    cancel_token=token,
+                )
+                with self._pip_audit_lock:
+                    self._pip_audit_report = report
+                    self._pip_audit_status["state"] = "cancelled" if report.cancelled else "completed"
+                    self._pip_audit_status["cancelled"] = report.cancelled
+                    self._pip_audit_status["message"] = (
+                        "Audit cancelled."
+                        if report.cancelled
+                        else (
+                            f"Scanned {len(report.scanned_venvs)} environments; "
+                            f"found {len(report.shadow_findings)} shadow and "
+                            f"{len(report.managed_findings)} managed install(s)."
+                        )
+                    )
+                    self._pip_audit_status["finishedAt"] = datetime.now(timezone.utc).isoformat()
+            except Exception as exc:
+                _LOG.exception("Pip audit failed")
+                with self._pip_audit_lock:
+                    self._pip_audit_status["state"] = "failed"
+                    self._pip_audit_status["error"] = str(exc)
+                    self._pip_audit_status["message"] = f"Audit failed: {exc}"
+                    self._pip_audit_status["finishedAt"] = datetime.now(timezone.utc).isoformat()
+
+        threading.Thread(target=_worker, name="aurasprout-pip-audit", daemon=True).start()
+        return self.get_pip_audit_status()
+
+    def cancel_pip_audit(self) -> Dict[str, Any]:
+        with self._pip_audit_lock:
+            token = self._pip_audit_cancel
+            if token is not None:
+                token.cancel()
+            if self._pip_audit_status.get("state") == "running":
+                self._pip_audit_status["message"] = "Cancelling..."
+        return self.get_pip_audit_status()
+
+    def remove_pip_audit_installs(
+        self,
+        *,
+        scope: str = "single",
+        app_name: Optional[str] = None,
+        venv_path: Optional[str] = None,
+        allow_managed: bool = False,
+    ) -> Dict[str, Any]:
+        with self._pip_audit_lock:
+            report = self._pip_audit_report
+            findings = list(report.findings) if report is not None else []
+        if report is None:
+            raise ValueError("No pip audit report available. Run an audit first.")
+
+        batch = remove_pip_installs(
+            findings,
+            scope=scope,
+            app_name=app_name,
+            venv_path=venv_path,
+            allow_managed=allow_managed,
+        )
+
+        # Remove verified-removed entries from the cached report so UI updates immediately
+        removed_keys = {
+            (normalize_package_name(r.package_name), os.path.normcase(os.path.abspath(r.venv_path)))
+            for r in batch.succeeded
+            if r.verified
+        }
+        if removed_keys:
+            with self._pip_audit_lock:
+                if self._pip_audit_report is not None:
+                    self._pip_audit_report.findings = [
+                        f
+                        for f in self._pip_audit_report.findings
+                        if (
+                            normalize_package_name(f.package_name),
+                            os.path.normcase(os.path.abspath(f.venv_path)),
+                        )
+                        not in removed_keys
+                    ]
+
+        out = batch.to_dict()
+        out["auditStatus"] = self.get_pip_audit_status()
+        return out
 
     def get_sync_status(self) -> Dict[str, Any]:
         with self._sync_lock:
@@ -1695,6 +1837,33 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 if item.get("name") in profile_sources:
                     item["source"] = profile_sources[item["name"]]
             self._send_json(200, graph)
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/pip-audit/start":
+            self._send_json(202, st.start_pip_audit())
+            return
+
+        if method == "GET" and path == "/api/v1/runtimes/pip-audit/status":
+            self._send_json(200, st.get_pip_audit_status())
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/pip-audit/cancel":
+            self._send_json(200, st.cancel_pip_audit())
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/pip-audit/remove":
+            body = self._read_json()
+            scope = str(body.get("scope") or "single").strip().lower()
+            app_name = str(body.get("appName") or "").strip() or None
+            venv_path = str(body.get("venvPath") or "").strip() or None
+            allow_managed = bool(body.get("allowManaged", False))
+            res = st.remove_pip_audit_installs(
+                scope=scope,
+                app_name=app_name,
+                venv_path=venv_path,
+                allow_managed=allow_managed,
+            )
+            self._send_json(200, res)
             return
 
         if method == "POST" and path == "/api/v1/runtimes/mvenvs/reconcile":

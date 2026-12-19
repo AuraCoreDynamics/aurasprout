@@ -23,6 +23,7 @@ from aurasprout.contracts.paths import (
 )
 from aurasprout.installer.autostart import (
     create_user_desktop_shortcut,
+    resolve_start_menu_subfolder,
     resolve_user_desktop_dir,
     resolve_windowless_python,
     write_windowless_pyw_launcher,
@@ -323,6 +324,7 @@ def install_standalone(
     desktop_dir: Optional[Path] = None,
     create_start_menu: bool = True,
     start_menu_dir: Optional[Path] = None,
+    start_menu_subfolder: Optional[str] = None,
     registry_root_key: str = r"Software\AuraCore\AuraSprout",
     uninstall_reg_key: str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraSprout",
     env_reg_subkey: str = "Environment",
@@ -751,6 +753,7 @@ def install_standalone(
     if create_start_menu and (register_os or start_menu_dir is not None) and not shortcuts_disabled and primary_launcher:
         from auraseed.lifecycle import register_start_menu_launcher
 
+        resolved_sm_subfolder = resolve_start_menu_subfolder(start_menu_subfolder)
         sprout_target = pythonw_exe if (pythonw_exe and sprout_pyw) else Path(primary_launcher)
         sprout_args = f'"{sprout_pyw}"' if (pythonw_exe and sprout_pyw) else "desktop"
         sprout_sm = register_start_menu_launcher(
@@ -761,7 +764,7 @@ def install_standalone(
             working_dir=resolved_user_root,
             description="AuraSprout Application Catalog & Desktop Hub",
             icon_path=sprout_icon,
-            subfolder="AuraSprout",
+            subfolder=resolved_sm_subfolder,
             start_menu_dir=start_menu_dir,
             refresh_cache=False,
         )
@@ -777,7 +780,7 @@ def install_standalone(
                 working_dir=target_dir,
                 description="Uninstall AuraSprout Application Catalog & Desktop Hub",
                 icon_path=sprout_icon,
-                subfolder="AuraSprout",
+                subfolder=resolved_sm_subfolder,
                 start_menu_dir=start_menu_dir,
                 refresh_cache=False,
             )

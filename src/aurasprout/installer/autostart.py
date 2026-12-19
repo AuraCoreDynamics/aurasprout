@@ -324,6 +324,17 @@ def resolve_user_desktop_dir(desktop_dir: Optional[Path] = None) -> Path:
     return (home / "Desktop").resolve()
 
 
+DEFAULT_START_MENU_SUBFOLDER = "AuraCore"
+
+
+def resolve_start_menu_subfolder(subfolder: Optional[str] = None) -> str:
+    """Resolve Start Menu subfolder: explicit arg -> ``AURASPROUT_START_MENU_SUBFOLDER`` -> ``AuraCore``."""
+    if subfolder is not None and subfolder.strip():
+        return subfolder.strip()
+    env_val = os.environ.get("AURASPROUT_START_MENU_SUBFOLDER", "").strip()
+    return env_val or DEFAULT_START_MENU_SUBFOLDER
+
+
 def create_user_start_menu_shortcut(
     app_id: str,
     display_name: str,
@@ -332,7 +343,7 @@ def create_user_start_menu_shortcut(
     description: str = "",
     arguments: str = "",
     icon_path: Optional[Path] = None,
-    subfolder: str = "AuraSprout",
+    subfolder: Optional[str] = None,
     start_menu_dir: Optional[Path] = None,
     refresh_cache: bool = True,
 ) -> Optional[Path]:
@@ -342,6 +353,7 @@ def create_user_start_menu_shortcut(
     from auraseed.lifecycle import register_start_menu_launcher
 
     safe_id = validate_identifier(app_id, "appId")
+    resolved_subfolder = resolve_start_menu_subfolder(subfolder)
     res = register_start_menu_launcher(
         app_name=safe_id,
         target_path=Path(launcher_path).resolve(),
@@ -350,7 +362,7 @@ def create_user_start_menu_shortcut(
         working_dir=working_dir,
         description=description or display_name or safe_id,
         icon_path=icon_path,
-        subfolder=subfolder,
+        subfolder=resolved_subfolder,
         start_menu_dir=start_menu_dir,
         refresh_cache=refresh_cache,
     )
