@@ -124,7 +124,7 @@ def show_native_error_dialog(title: str, message: str) -> bool:
     try:
         ctypes.windll.user32.MessageBoxW(None, str(message), str(title), _MB_ICONERROR)
         return True
-    except Exception:
+    except (AttributeError, OSError, TypeError, ValueError):
         return False
 
 
