@@ -18,7 +18,12 @@ import tarfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from aurasprout import __version__
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
+
+try:
+    __version__ = _pkg_version("aurasprout")
+except PackageNotFoundError:
+    __version__ = "0.4.0"
 
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
 from aurasprout.catalog.git_catalog import (
