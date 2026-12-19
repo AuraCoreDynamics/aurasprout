@@ -12,7 +12,7 @@ import platform
 import shlex
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from aurasprout.contracts.paths import (
     validate_identifier,
@@ -129,8 +129,11 @@ def write_windowless_pyw_launcher(
     mvenv_root: Optional[Path] = None,
     log_path: Optional[Path] = None,
     extra_env: Optional[Dict[str, str]] = None,
+    preflight_path: Optional[Path] = None,
+    dist_name: Optional[str] = None,
+    extras: Optional[Sequence[str]] = None,
 ) -> Path:
-    """Generate a `.pyw` windowless Python launcher that suppresses console windows cleanly."""
+    """Generate a `.pyw` windowless Python launcher with stdlib crash & drift guards."""
     py_path = Path(python_exe).resolve()
     cmd_rendered = (entry_command or "").replace("{port}", str(port)).strip()
     exec_bin, exec_args = _resolve_launcher_parts(py_path, cmd_rendered)
@@ -143,6 +146,11 @@ def write_windowless_pyw_launcher(
     venv_dir = env_updates["VIRTUAL_ENV"]
     scripts_dir = str(py_path.parent)
     resolved_log = str(Path(log_path).resolve()) if log_path else ""
+    default_preflight = Path(__file__).resolve().parents[1] / "launcher_preflight.py"
+    resolved_preflight = (
+        str(Path(preflight_path).resolve()) if preflight_path is not None else str(default_preflight)
+    )
+    resolved_extras = tuple(str(e) for e in (extras or ()))
     extra_defaults = {str(k): str(v) for k, v in (extra_env or {}).items()}
     is_python_host = Path(exec_bin).resolve() == py_path
     script_stem = Path(exec_bin).stem
@@ -153,60 +161,137 @@ def write_windowless_pyw_launcher(
     pyw_code = f'''"""Auto-generated windowless GUI launcher by AuraSprout."""
 from __future__ import annotations
 
+import ctypes
 import importlib.metadata
+import importlib.util
 import os
 import runpy
 import subprocess
 import sys
+import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
-os.environ["VIRTUAL_ENV"] = {venv_dir!r}
-_scripts_dir = {scripts_dir!r}
-_cur_path = os.environ.get("PATH", "")
-os.environ["PATH"] = _scripts_dir + os.pathsep + _cur_path if _cur_path else _scripts_dir
-os.environ["AURASPROUT_PORT"] = {str(port)!r}
-for _k, _v in {extra_defaults!r}.items():
-    os.environ.setdefault(_k, _v)
-
-if sys.stdout is None or sys.stderr is None:
-    _log_target = {resolved_log!r}
-    try:
-        if _log_target:
-            Path(_log_target).parent.mkdir(parents=True, exist_ok=True)
-            _stream = open(_log_target, "a", encoding="utf-8", buffering=1)
-        else:
-            _stream = open(os.devnull, "a", encoding="utf-8")
-    except OSError:
-        _stream = open(os.devnull, "a", encoding="utf-8")
-    if sys.stdout is None:
-        sys.stdout = _stream
-    if sys.stderr is None:
-        sys.stderr = _stream
-
-_args = {arg_list!r} + list(sys.argv[1:])
-if {is_python_host!r}:
-    if _args and _args[0] == "-m" and len(_args) >= 2:
-        _mod = _args[1]
-        sys.argv = [_mod] + _args[2:]
-        runpy.run_module(_mod, run_name="__main__", alter_sys=True)
-    elif _args and _args[0] == "-c" and len(_args) >= 2:
-        sys.argv = ["-c"] + _args[2:]
-        exec(compile(_args[1], "<aurasprout-pyw>", "exec"), {{"__name__": "__main__"}})
-    elif _args:
-        sys.argv = list(_args)
-        runpy.run_path(_args[0], run_name="__main__")
+_log_target = {resolved_log!r}
+if _log_target:
+    _desktop_log = Path(_log_target)
+elif os.name == "nt":
+    _desktop_log = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "AuraSprout" / "logs" / "aurasprout-desktop.log"
 else:
-    _eps = list(importlib.metadata.entry_points(group="console_scripts", name={script_stem!r}))
-    if not _eps:
-        _eps = list(importlib.metadata.entry_points(group="gui_scripts", name={script_stem!r}))
-    if _eps:
-        sys.argv = [{exec_bin!r}] + _args
-        _ret = _eps[0].load()()
-        if isinstance(_ret, int) and _ret != 0:
-            raise SystemExit(_ret)
-    else:
+    _desktop_log = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "aurasprout" / "logs" / "aurasprout-desktop.log"
+
+
+def _inline_crash_report(_exc: BaseException) -> None:
+    _ts = datetime.now(timezone.utc).isoformat()
+    _tb = "".join(traceback.format_exception(type(_exc), _exc, _exc.__traceback__))
+    _entry = f"[{{_ts}}] executable={{sys.executable}} prefix={{sys.prefix}} argv={{sys.argv!r}}\\n{{_tb}}\\n"
+    try:
+        _desktop_log.parent.mkdir(parents=True, exist_ok=True)
+        with open(_desktop_log, "a", encoding="utf-8") as _fh:
+            _fh.write(_entry)
+    except OSError:
+        pass
+    _suppressed = (
+        os.name != "nt"
+        or os.environ.get("AURASPROUT_NO_DIALOG", "").strip().lower() in ("1", "true", "yes")
+        or os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no")
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
+    if not _suppressed:
+        try:
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                f"{{type(_exc).__name__}}: {{_exc}}\\n\\nCrash log:\\n{{_desktop_log}}",
+                "AuraSprout Failed to Start",
+                0x10,
+            )
+        except Exception:
+            pass
+
+
+_guarded = False
+try:
+    os.environ["VIRTUAL_ENV"] = {venv_dir!r}
+    _scripts_dir = {scripts_dir!r}
+    _cur_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = _scripts_dir + os.pathsep + _cur_path if _cur_path else _scripts_dir
+    os.environ["AURASPROUT_PORT"] = {str(port)!r}
+    for _k, _v in {extra_defaults!r}.items():
+        os.environ.setdefault(_k, _v)
+
+    if sys.stdout is None or sys.stderr is None:
+        try:
+            if _log_target:
+                _desktop_log.parent.mkdir(parents=True, exist_ok=True)
+                _stream = open(_desktop_log, "a", encoding="utf-8", buffering=1)
+            else:
+                _stream = open(os.devnull, "a", encoding="utf-8")
+        except OSError:
+            _stream = open(os.devnull, "a", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = _stream
+        if sys.stderr is None:
+            sys.stderr = _stream
+
+    # Load stdlib-only preflight directly by filesystem path BEFORE any package import
+    # so broken/missing deps or aurasprout/__init__.py eager imports never swallow errors.
+    _preflight_file = {resolved_preflight!r}
+    _dist_name = {dist_name!r}
+    _extras = {resolved_extras!r}
+    _preflight = None
+    if _preflight_file and os.path.isfile(_preflight_file):
+        _spec = importlib.util.spec_from_file_location("aurasprout_launcher_preflight", _preflight_file)
+        if _spec is not None and _spec.loader is not None:
+            _preflight = importlib.util.module_from_spec(_spec)
+            sys.modules[_spec.name] = _preflight
+            _spec.loader.exec_module(_preflight)
+
+    _args = {arg_list!r} + list(sys.argv[1:])
+
+    def _run_target() -> int:
+        if _preflight is not None and _dist_name:
+            _preflight.ensure_editable_deps_synced(
+                _dist_name,
+                extras=_extras,
+                log_path=_desktop_log,
+            )
+        if {is_python_host!r}:
+            if _args and _args[0] == "-m" and len(_args) >= 2:
+                _mod = _args[1]
+                sys.argv = [_mod] + _args[2:]
+                runpy.run_module(_mod, run_name="__main__", alter_sys=True)
+            elif _args and _args[0] == "-c" and len(_args) >= 2:
+                sys.argv = ["-c"] + _args[2:]
+                exec(compile(_args[1], "<aurasprout-pyw>", "exec"), {{"__name__": "__main__"}})
+            elif _args:
+                sys.argv = list(_args)
+                runpy.run_path(_args[0], run_name="__main__")
+            return 0
+        _eps = list(importlib.metadata.entry_points(group="console_scripts", name={script_stem!r}))
+        if not _eps:
+            _eps = list(importlib.metadata.entry_points(group="gui_scripts", name={script_stem!r}))
+        if _eps:
+            sys.argv = [{exec_bin!r}] + _args
+            _ret = _eps[0].load()()
+            return _ret if isinstance(_ret, int) else 0
         _flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        raise SystemExit(subprocess.call([{exec_bin!r}] + _args, creationflags=_flags))
+        return int(subprocess.call([{exec_bin!r}] + _args, creationflags=_flags))
+
+    if _preflight is not None:
+        _guarded = True
+        _rc = _preflight.run_with_crash_guard(_run_target, app_name="AuraSprout", log_path=_desktop_log)
+    else:
+        _rc = _run_target()
+    if isinstance(_rc, int) and _rc != 0:
+        raise SystemExit(_rc)
+except SystemExit as _se:
+    if not _guarded and _se.code not in (None, 0):
+        _inline_crash_report(_se)
+    raise
+except BaseException as _exc:
+    if not _guarded:
+        _inline_crash_report(_exc)
+    raise SystemExit(1)
 '''
     pyw_target.write_text(pyw_code, encoding="utf-8")
     return pyw_target

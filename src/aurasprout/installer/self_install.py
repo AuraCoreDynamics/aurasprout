@@ -29,6 +29,7 @@ from aurasprout.installer.autostart import (
     write_windowless_pyw_launcher,
 )
 from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
+from aurasprout.launcher_preflight import default_desktop_log_path
 from aurasprout.skills_bundle import stage_aurasprout_bundle
 
 if TYPE_CHECKING:
@@ -680,13 +681,27 @@ def install_standalone(
             "AURASPROUT_HOME": str(resolved_user_root),
             "AURASPROUT_STANDALONE_DIR": str(target_dir),
         }
+        preflight_candidates: List[Optional[Path]] = [
+            (resolved_src / "src" / "aurasprout" / "launcher_preflight.py")
+            if (editable and resolved_src)
+            else None,
+            target_dir / "Lib" / "site-packages" / "aurasprout" / "launcher_preflight.py",
+            (resolved_src / "src" / "aurasprout" / "launcher_preflight.py") if resolved_src else None,
+            Path(__file__).resolve().parents[1] / "launcher_preflight.py",
+        ]
+        sprout_preflight = next(
+            (p.resolve() for p in preflight_candidates if p is not None and p.is_file()),
+            Path(__file__).resolve().parents[1] / "launcher_preflight.py",
+        )
         sprout_pyw = write_windowless_pyw_launcher(
             pyw_path=bin_dir / "launch-aurasprout-desktop.pyw",
             python_exe=venv_py,
             entry_command="-m aurasprout desktop",
             mvenv_root=target_dir,
-            log_path=resolved_user_root / "aurasprout-desktop.log",
+            log_path=default_desktop_log_path(),
             extra_env=env_defaults,
+            preflight_path=sprout_preflight,
+            dist_name="aurasprout",
         )
         seed_pyw = write_windowless_pyw_launcher(
             pyw_path=bin_dir / "launch-auraseed-gui.pyw",
@@ -695,6 +710,7 @@ def install_standalone(
             mvenv_root=target_dir,
             log_path=resolved_user_root / "auraseed-gui.log",
             extra_env=env_defaults,
+            preflight_path=sprout_preflight,
         )
         launchers["pyw"] = str(sprout_pyw)
 
