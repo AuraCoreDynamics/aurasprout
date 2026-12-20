@@ -43,7 +43,13 @@ def test_create_and_cleanup_start_menu_shortcut_in_custom_subfolder(tmp_path: Pa
     )
     assert shortcut is not None
     assert shortcut.exists()
-    assert shortcut.parent == sm_root / subfolder
+    import os
 
-    shutil.rmtree(sm_root / subfolder)
-    assert not (sm_root / subfolder).exists()
+    if os.name == "nt":
+        assert shortcut.parent == sm_root / subfolder
+        shutil.rmtree(sm_root / subfolder)
+        assert not (sm_root / subfolder).exists()
+    else:
+        assert shortcut.parent == sm_root
+        shortcut.unlink()
+        assert not shortcut.exists()

@@ -136,6 +136,8 @@ def resolve_manifest_location(base: str, manifest_uri: str) -> str:
 
     if _is_http(uri):
         raise ManifestFetchError("remote manifestUri is not allowed for a local catalog")
+    if re.match(r"^[A-Za-z]:[\\/]", uri):
+        raise ManifestFetchError(f"manifestUri {uri!r} uses an absolute drive path")
     try:
         return str(validate_within_root(Path(base), uri))
     except Exception as exc:  # validate_within_root raises on traversal/absolute paths
