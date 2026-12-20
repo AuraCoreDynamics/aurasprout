@@ -91,6 +91,22 @@ def test_pyproject_and_ci_python_311_baseline() -> None:
     assert '"3.10"' not in ci_text
 
 
+def test_pyproject_uv_only_in_optional_fast_and_dev_extras() -> None:
+    with open(_REPO_ROOT / "pyproject.toml", "rb") as fh:
+        pyproject = tomllib.load(fh)
+
+    project = pyproject["project"]
+    base_deps = [str(dep).strip() for dep in project["dependencies"]]
+    assert not any(dep.lower().startswith(("uv", "uv ")) or dep.lower() == "uv" for dep in base_deps)
+
+    opt_deps = project["optional-dependencies"]
+    assert opt_deps["fast"] == ["uv>=0.11,<1.0"]
+    assert "uv>=0.11,<1.0" in opt_deps["dev"]
+    for extra_name, items in opt_deps.items():
+        if extra_name not in ("fast", "dev"):
+            assert not any(str(dep).lower().startswith("uv") for dep in items), extra_name
+
+
 # --- 3. Logging, dialogs & crash guard ------------------------------------------- #
 def test_default_desktop_log_path_windows_and_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(lp.sys, "platform", "win32")
@@ -310,18 +326,35 @@ def test_editable_drift_detection_and_latency(monkeypatch: pytest.MonkeyPatch, t
 def test_build_self_heal_command_uv_and_pip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     wh = tmp_path / "wheelhouse"
-    uv_bin = tmp_path / "uv.exe"
+    uv_local = tmp_path / "LocalApp" / "AuraCore" / "tools" / "uv.exe"
+    uv_prefix = tmp_path / "prefix" / "Scripts" / "uv.exe"
+    for f in (uv_local, uv_prefix):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("", encoding="utf-8")
     pyw = tmp_path / "Scripts" / "pythonw.exe"
     py = tmp_path / "Scripts" / "python.exe"
 
-    monkeypatch.setattr(lp, "discover_uv_standalone", lambda: uv_bin)
+    monkeypatch.setattr(lp.sys, "platform", "win32")
+    monkeypatch.setattr(lp.sys, "prefix", str(tmp_path / "prefix"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalApp"))
+    monkeypatch.delenv("AURASPROUT_UV_PATH", raising=False)
+    monkeypatch.delenv("AURASEED_UV_PATH", raising=False)
+
+    # Prefers %LOCALAPPDATA%\AuraCore\tools\uv.exe over <sys.prefix>\Scripts\uv.exe
+    # and passes Windows self-overwrite guard (--excludes <file containing uv>) plus --no-python-downloads.
     cmd_uv = lp.build_self_heal_command(repo, python_exe=pyw, extras=("sftp",), find_links=wh, offline=True)
+    excludes_file = tmp_path / "LocalApp" / "AuraSprout" / "uv-self-heal-excludes.txt"
+    assert excludes_file.is_file()
+    assert excludes_file.read_text(encoding="utf-8") == "uv\n"
     assert cmd_uv == [
-        str(uv_bin),
+        str(uv_local),
         "pip",
         "install",
         "--python",
         str(py),
+        "--no-python-downloads",
+        "--excludes",
+        str(excludes_file),
         "--offline",
         "--no-index",
         "--find-links",
@@ -329,6 +362,15 @@ def test_build_self_heal_command_uv_and_pip(monkeypatch: pytest.MonkeyPatch, tmp
         "-e",
         f"{repo}[sftp]",
     ]
+
+    # POSIX omits Windows --excludes while keeping --no-python-downloads
+    posix_uv = tmp_path / "posix-uv"
+    posix_uv.write_text("", encoding="utf-8")
+    monkeypatch.setattr(lp.sys, "platform", "linux")
+    monkeypatch.setattr(lp, "discover_uv_standalone", lambda: posix_uv)
+    cmd_uv_posix = lp.build_self_heal_command(repo, python_exe=pyw, extras=("sftp",), find_links=wh, offline=True)
+    assert "--no-python-downloads" in cmd_uv_posix
+    assert "--excludes" not in cmd_uv_posix
 
     monkeypatch.setattr(lp, "discover_uv_standalone", lambda: None)
     cmd_pip = lp.build_self_heal_command(repo, python_exe=pyw, index_url="https://example.invalid/simple")
@@ -385,13 +427,14 @@ def test_tee_sync_streams_output_and_writes_stamp_only_on_success(tmp_path: Path
             "--",
             sys.executable,
             "-c",
-            'print("sync-line-ok")',
+            'import os; print("sync-line-ok"); print("UV_DL=" + os.environ.get("UV_PYTHON_DOWNLOADS", ""))',
         ],
         capture_output=True,
         text=True,
     )
     assert res_ok.returncode == 0
     assert "sync-line-ok" in res_ok.stdout
+    assert "UV_DL=never" in res_ok.stdout
     assert "sync-line-ok" in log_file.read_text(encoding="utf-8")
     assert stamp_file.read_text(encoding="utf-8").strip() == digest_ok
 

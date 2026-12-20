@@ -20,6 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+fast = [
+    "uv>=0.11,<1.0",
+]
 grid = [
     "auragrid>=4.3.0",
 ]
@@ -35,6 +38,7 @@ dev = [
     "paramiko>=3.0.0",
     "pip-audit>=2.7.0",
     "jsonschema>=4.20.0",
+    "uv>=0.11,<1.0",
 ]
 
 [project.scripts]

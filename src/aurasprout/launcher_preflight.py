@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 _STAMP_FILENAME = ".aurasprout-deps.sha256"
+_UV_EXCLUDES_FILENAME = "uv-self-heal-excludes.txt"
 _LOG_MAX_BYTES = 2 * 1024 * 1024
 _LOG_BACKUP_COUNT = 3
 _MB_ICONERROR = 0x10
@@ -366,6 +367,26 @@ def _resolve_console_python(python_exe: Optional[Path] = None) -> Path:
     return py
 
 
+def _ensure_uv_self_heal_excludes_file() -> Path:
+    """Return a file listing ``uv`` so Windows ``uv pip install --excludes`` cannot self-overwrite."""
+    content = "uv\n"
+    candidates = [
+        default_desktop_log_path().parent.parent / _UV_EXCLUDES_FILENAME,
+        Path(tempfile.gettempdir()) / f"aurasprout-{_UV_EXCLUDES_FILENAME}",
+    ]
+    last_err: Optional[OSError] = None
+    for target in candidates:
+        try:
+            if target.is_file() and target.read_text(encoding="utf-8") == content:
+                return target
+            return _write_file_atomic(target, content)
+        except OSError as exc:
+            last_err = exc
+    if last_err is not None:
+        raise last_err
+    return candidates[0]
+
+
 def build_self_heal_command(
     repo_root: Path,
     *,
@@ -382,7 +403,11 @@ def build_self_heal_command(
 
     uv = discover_uv_standalone()
     if uv is not None:
-        cmd: List[str] = [str(uv), "pip", "install", "--python", py]
+        cmd: List[str] = [str(uv), "pip", "install", "--python", py, "--no-python-downloads"]
+        # uv 0.14+ has no --no-upgrade-package flag; --excludes omits uv from resolution
+        # so a running <venv>\Scripts\uv.exe cannot fail with WinError 5 / 32 self-overwrite.
+        if _is_windows():
+            cmd.extend(["--excludes", str(_ensure_uv_self_heal_excludes_file())])
         if offline:
             cmd.append("--offline")
         if find_links is not None:
@@ -473,9 +498,12 @@ def run_console_tee_main(argv: Sequence[str]) -> int:
 
     with open(log_file, "a", encoding="utf-8") as log_fh:
         _emit_tee_line(f"[{ts}] AuraSprout self-heal: {' '.join(child_cmd)}\n", log_fh)
+        child_env = os.environ.copy()
+        child_env["UV_PYTHON_DOWNLOADS"] = "never"
         try:
             proc = subprocess.Popen(
                 child_cmd,
+                env=child_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

@@ -26,7 +26,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import httpx
 import pytest
 from auraseed.mvenv.manager import MvenvManager
-from auraseed.provision.backend import IndexSpec, PackageBackendError, PipBackend
+from auraseed.provision.backend import (
+    IndexSpec,
+    PackageBackend,
+    PackageBackendError,
+    PipBackend,
+    UvBackend,
+    discover_uv_binary,
+    probe_uv_binary,
+)
 from auraseed.provision.resolver import IndexResolver
 
 from aurasprout.contracts.paths import SproutPaths
@@ -161,11 +169,31 @@ def _register_app(
     return rec
 
 
-def _make_offline_engine(tmp_path: Path) -> Tuple[SproutInstallerEngine, MvenvManager]:
+def _require_uv_binary() -> Path:
+    uv_bin = discover_uv_binary()
+    assert uv_bin is not None, (
+        "Expected a real runnable uv binary in the test environment (no skip allowed)."
+    )
+    probed, _version, warning = probe_uv_binary(uv_bin)
+    assert probed is not None, f"Discovered uv binary failed execution probe: {warning}"
+    return probed
+
+
+def _make_backend(backend_kind: str, tmp_path: Path, *, cache_name: str = "uv-cache") -> PackageBackend:
+    if backend_kind == "uv":
+        return UvBackend(_require_uv_binary(), cache_dir=tmp_path / cache_name)
+    if backend_kind == "pip":
+        return PipBackend(python_exe=Path(sys.executable))
+    raise AssertionError(f"Unsupported backend_kind: {backend_kind!r}")
+
+
+def _make_offline_engine(
+    tmp_path: Path, backend_kind: str = "pip"
+) -> Tuple[SproutInstallerEngine, MvenvManager]:
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
     mvenv_mgr = MvenvManager(
         tmp_path / "mvenvs",
-        backend=PipBackend(python_exe=Path(sys.executable)),
+        backend=_make_backend(backend_kind, tmp_path),
     )
     engine = SproutInstallerEngine(paths=paths, mvenv_manager=mvenv_mgr)
     return engine, mvenv_mgr
@@ -520,7 +548,10 @@ def test_criterion2_preflight_stdlib_purity_and_sub_10ms_drift_check(tmp_path: P
 # ---------------------------------------------------------------------------
 
 
-def test_criterion3_generational_rebuild_prunes_orphaned_transitives(tmp_path: Path) -> None:
+@pytest.mark.parametrize("backend_kind", ["uv", "pip"])
+def test_criterion3_generational_rebuild_prunes_orphaned_transitives(
+    tmp_path: Path, backend_kind: str
+) -> None:
     wheelhouse = tmp_path / "wheelhouse"
     _build_wheel(wheelhouse, "adv-sprout-a", "0.1.0", marker_value="A1")
     _build_wheel(wheelhouse, "adv-b-only-dep", "0.1.0", marker_value="BDEP")
@@ -532,7 +563,7 @@ def test_criterion3_generational_rebuild_prunes_orphaned_transitives(tmp_path: P
         marker_value="B1",
     )
 
-    engine, mvenv_mgr = _make_offline_engine(tmp_path)
+    engine, mvenv_mgr = _make_offline_engine(tmp_path, backend_kind=backend_kind)
     _register_app(
         engine,
         "adv-sprout-a",
@@ -622,8 +653,9 @@ class _FailingRelinkEngine(SproutInstallerEngine):
         )
 
 
+@pytest.mark.parametrize("backend_kind", ["uv", "pip"])
 def test_criterion4_conflict_smoke_gate_transactional_relink_rollback_and_drift(
-    tmp_path: Path,
+    tmp_path: Path, backend_kind: str
 ) -> None:
     wheelhouse = tmp_path / "wheelhouse"
     _build_wheel(wheelhouse, "adv-core", "1.0.0", marker_value="CORE1")
@@ -631,7 +663,7 @@ def test_criterion4_conflict_smoke_gate_transactional_relink_rollback_and_drift(
     _build_wheel(wheelhouse, "adv-app-x", "1.0.0", requires_dist=["adv-core==1.0.0"])
     _build_wheel(wheelhouse, "adv-app-y", "1.0.0", requires_dist=["adv-core==2.0.0"])
 
-    engine, mvenv_mgr = _make_offline_engine(tmp_path)
+    engine, mvenv_mgr = _make_offline_engine(tmp_path, backend_kind=backend_kind)
     _register_app(
         engine,
         "adv-app-a",
@@ -875,7 +907,10 @@ def test_criterion5_cross_process_lock_contention_and_readonly_tombstone_gc(
 # ---------------------------------------------------------------------------
 
 
-def test_criterion6_loopback_pep503_tampered_wheel_and_stale_gateway(tmp_path: Path) -> None:
+@pytest.mark.parametrize("backend_kind", ["uv", "pip"])
+def test_criterion6_loopback_pep503_tampered_wheel_and_stale_gateway(
+    tmp_path: Path, backend_kind: str
+) -> None:
     whl_dir = tmp_path / "source_wheels"
     whl_path = _build_wheel(whl_dir, "adv-hash-pkg", "1.0.0", marker_value="GENUINE")
     raw_bytes = whl_path.read_bytes()
@@ -892,7 +927,13 @@ def test_criterion6_loopback_pep503_tampered_wheel_and_stale_gateway(tmp_path: P
         def log_message(self, format: str, *args: Any) -> None:
             del format, args
 
+        def do_HEAD(self) -> None:
+            self._handle_request(send_body=False)
+
         def do_GET(self) -> None:
+            self._handle_request(send_body=True)
+
+        def _handle_request(self, *, send_body: bool) -> None:
             wname = state["wheel_name"]
             if self.path in ("/simple", "/simple/"):
                 body = (
@@ -900,7 +941,7 @@ def test_criterion6_loopback_pep503_tampered_wheel_and_stale_gateway(tmp_path: P
                     '<a href="adv-hash-pkg/">adv-hash-pkg</a>'
                     "</body></html>"
                 ).encode("utf-8")
-                self._respond(200, "text/html; charset=utf-8", body)
+                self._respond(200, "text/html; charset=utf-8", body, send_body=send_body)
                 return
             if self.path in ("/simple/adv-hash-pkg", "/simple/adv-hash-pkg/"):
                 frag = f"#sha256={orig_sha}" if state["include_html_hash"] else ""
@@ -909,24 +950,27 @@ def test_criterion6_loopback_pep503_tampered_wheel_and_stale_gateway(tmp_path: P
                     f'<a href="/wheels/{wname}{frag}">{wname}</a>'
                     "</body></html>"
                 ).encode("utf-8")
-                self._respond(200, "text/html; charset=utf-8", body)
+                self._respond(200, "text/html; charset=utf-8", body, send_body=send_body)
                 return
             if self.path == f"/wheels/{wname}":
                 payload = state["wheel_bytes"]
-                self._respond(200, "application/octet-stream", payload)
+                self._respond(200, "application/octet-stream", payload, send_body=send_body)
                 return
             if self.path in ("/plain", "/plain/"):
-                self._respond(200, "text/plain; charset=utf-8", b"not a pep503 index")
+                self._respond(200, "text/plain; charset=utf-8", b"not a pep503 index", send_body=send_body)
                 return
-            self._respond(404, "text/plain; charset=utf-8", b"not found")
+            self._respond(404, "text/plain; charset=utf-8", b"not found", send_body=send_body)
 
-        def _respond(self, code: int, content_type: str, body: bytes) -> None:
+        def _respond(
+            self, code: int, content_type: str, body: bytes, *, send_body: bool = True
+        ) -> None:
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(body)
+            if send_body:
+                self.wfile.write(body)
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Pep503Handler)
     httpd.daemon_threads = True
@@ -940,7 +984,7 @@ def test_criterion6_loopback_pep503_tampered_wheel_and_stale_gateway(tmp_path: P
             index_url=index_url,
             trusted_hosts=("127.0.0.1",),
         )
-        backend = PipBackend(python_exe=Path(sys.executable))
+        backend = _make_backend(backend_kind, tmp_path, cache_name="uv-cache-compile")
         compiled = backend.compile_lock(
             ["adv-hash-pkg==1.0.0"],
             index=index_spec,
@@ -957,10 +1001,11 @@ def test_criterion6_loopback_pep503_tampered_wheel_and_stale_gateway(tmp_path: P
         state["wheel_bytes"] = bytes(tampered)
         state["include_html_hash"] = False
 
+        sync_backend = _make_backend(backend_kind, tmp_path, cache_name="uv-cache-sync")
         fresh_venv = tmp_path / "fresh_venv"
-        venv_py = backend.create_venv(fresh_venv)
+        venv_py = sync_backend.create_venv(fresh_venv)
         with pytest.raises(PackageBackendError):
-            backend.sync_lock(
+            sync_backend.sync_lock(
                 fresh_venv,
                 lock_file,
                 index=index_spec,
@@ -1043,83 +1088,92 @@ def test_criterion7_zero_binaries_doctor_wire_parity_audit_compat_and_no_cdn(
                 cdn_hits.append(f"{asset.name}:{match.group(0)}")
     assert cdn_hits == [], f"External CDN URLs found in ui/static: {cdn_hits}"
 
-    # 3. Build a real generational profile so registry.json / .generation.json have real telemetry
-    wheelhouse = tmp_path / "wheelhouse"
-    _build_wheel(wheelhouse, "adv-doc-pkg", "1.0.0")
-    engine, mvenv_mgr = _make_offline_engine(tmp_path)
-    _register_app(
-        engine,
-        "adv-doc-app",
-        mvenv_name="adv-doc-prof",
-        pyproject_deps=["adv-doc-pkg==1.0.0"],
-    )
-    gen1 = engine.sync_mvenv_generational(
-        "adv-doc-prof",
-        wheelhouse=wheelhouse,
-        offline=True,
-        base_python=sys.executable,
-    )
-    profile_dir = mvenv_mgr.root_path / "adv-doc-prof"
-    registry_doc = json.loads((profile_dir / "registry.json").read_text(encoding="utf-8"))
-    gen_id = gen1["generation_id"]
-    gen_entry = registry_doc["generations"][gen_id]
-    receipt_doc = json.loads(
-        (profile_dir / gen_id / ".generation.json").read_text(encoding="utf-8")
-    )
-    for doc in (gen_entry, receipt_doc):
-        assert _is_full_sha256_hex(doc["lock_sha256"])
-        assert type(doc["created_at_ms"]) is int and doc["created_at_ms"] > 0
-        assert type(doc["promoted_at_ms"]) is int and doc["promoted_at_ms"] > 0
-        assert doc["retired_at_ms"] is None or type(doc["retired_at_ms"]) is int
+    # 3. Build a real generational profile using discovered uv backend so telemetry & doctor match
+    prev_uv_cache_dir = os.environ.get("UV_CACHE_DIR")
+    os.environ["UV_CACHE_DIR"] = str(tmp_path / "uv-cache")
+    try:
+        wheelhouse = tmp_path / "wheelhouse"
+        _build_wheel(wheelhouse, "adv-doc-pkg", "1.0.0")
+        engine, mvenv_mgr = _make_offline_engine(tmp_path, backend_kind="uv")
+        _register_app(
+            engine,
+            "adv-doc-app",
+            mvenv_name="adv-doc-prof",
+            pyproject_deps=["adv-doc-pkg==1.0.0"],
+        )
+        gen1 = engine.sync_mvenv_generational(
+            "adv-doc-prof",
+            wheelhouse=wheelhouse,
+            offline=True,
+            base_python=sys.executable,
+        )
+        profile_dir = mvenv_mgr.root_path / "adv-doc-prof"
+        registry_doc = json.loads((profile_dir / "registry.json").read_text(encoding="utf-8"))
+        gen_id = gen1["generation_id"]
+        gen_entry = registry_doc["generations"][gen_id]
+        receipt_doc = json.loads(
+            (profile_dir / gen_id / ".generation.json").read_text(encoding="utf-8")
+        )
+        for doc in (gen_entry, receipt_doc):
+            assert _is_full_sha256_hex(doc["lock_sha256"])
+            assert type(doc["created_at_ms"]) is int and doc["created_at_ms"] > 0
+            assert type(doc["promoted_at_ms"]) is int and doc["promoted_at_ms"] > 0
+            assert doc["retired_at_ms"] is None or type(doc["retired_at_ms"]) is int
 
-    # 4. Run real CLI `aurasprout doctor --offline --json` and live SproutManagementServer
-    env = _child_env(
-        {
-            "AURASEED_MVENV_ROOT": str(mvenv_mgr.root_path),
-            "AURASPROUT_CELL_ROOT": str(engine.paths.cell_root),
-            "AURASPROUT_HOME": str(engine.paths.user_root),
-        }
-    )
-    cli_proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "aurasprout",
-            "--cell-root",
-            str(engine.paths.cell_root),
-            "--user-root",
-            str(engine.paths.user_root),
-            "doctor",
-            "--offline",
-            "--json",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert cli_proc.returncode in (0, 1), cli_proc.stderr
-    cli_doc = json.loads(cli_proc.stdout)
+        # 4. Run real CLI `aurasprout doctor --offline --json` and live SproutManagementServer
+        env = _child_env(
+            {
+                "AURASEED_MVENV_ROOT": str(mvenv_mgr.root_path),
+                "AURASPROUT_CELL_ROOT": str(engine.paths.cell_root),
+                "AURASPROUT_HOME": str(engine.paths.user_root),
+                "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+            }
+        )
+        cli_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "aurasprout",
+                "--cell-root",
+                str(engine.paths.cell_root),
+                "--user-root",
+                str(engine.paths.user_root),
+                "doctor",
+                "--offline",
+                "--json",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert cli_proc.returncode in (0, 1), cli_proc.stderr
+        cli_doc = json.loads(cli_proc.stdout)
 
-    state = ManagementServerState(
-        paths=engine.paths,
-        mvenv_manager=mvenv_mgr,
-        registry=engine.registry,
-    )
-    with SproutManagementServer(host="127.0.0.1", port=0, state=state) as srv:
-        with httpx.Client(base_url=srv.base_url, timeout=60.0) as client:
-            auth_resp = client.post(
-                "/api/v1/auth/session", json={"token": srv.bootstrap_token}
-            )
-            assert auth_resp.status_code == 200
-            csrf_token = auth_resp.json()["csrfToken"]
-            doc_resp = client.get(
-                "/api/v1/runtimes/doctor?offline=true",
-                headers={"X-CSRF-Token": csrf_token},
-            )
-            assert doc_resp.status_code == 200
-            api_doc = doc_resp.json()
+        state = ManagementServerState(
+            paths=engine.paths,
+            mvenv_manager=mvenv_mgr,
+            registry=engine.registry,
+        )
+        with SproutManagementServer(host="127.0.0.1", port=0, state=state) as srv:
+            with httpx.Client(base_url=srv.base_url, timeout=60.0) as client:
+                auth_resp = client.post(
+                    "/api/v1/auth/session", json={"token": srv.bootstrap_token}
+                )
+                assert auth_resp.status_code == 200
+                csrf_token = auth_resp.json()["csrfToken"]
+                doc_resp = client.get(
+                    "/api/v1/runtimes/doctor?offline=true",
+                    headers={"X-CSRF-Token": csrf_token},
+                )
+                assert doc_resp.status_code == 200
+                api_doc = doc_resp.json()
+    finally:
+        if prev_uv_cache_dir is None:
+            os.environ.pop("UV_CACHE_DIR", None)
+        else:
+            os.environ["UV_CACHE_DIR"] = prev_uv_cache_dir
 
     expected_top_keys = {"schema_version", "runtime", "profiles", "pip_audit"}
     assert set(cli_doc.keys()) == expected_top_keys
@@ -1144,6 +1198,8 @@ def test_criterion7_zero_binaries_doctor_wire_parity_audit_compat_and_no_cdn(
     assert cli_doc["runtime"]["editable_deps_hash_ok"] is None or isinstance(
         cli_doc["runtime"]["editable_deps_hash_ok"], bool
     )
+    assert cli_doc["runtime"]["backend_kind"] == "uv"
+    assert api_doc["runtime"]["backend_kind"] == "uv"
     assert cli_doc["runtime"] == api_doc["runtime"]
 
     assert cli_doc["profiles"] == api_doc["profiles"]
