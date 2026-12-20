@@ -8,6 +8,7 @@ when consolidating environments through `auraseed.mvenv.manager.MvenvManager`.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import shutil
@@ -15,10 +16,16 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from auraseed.mvenv.manager import MvenvManager
-from auraseed.mvenv.models import MvenvCreateRequest, MvenvRecord
+from auraseed.mvenv.models import (
+    GenerationRecord,
+    MvenvCreateRequest,
+    MvenvRecord,
+    ProfileGenerationRegistry,
+)
+from auraseed.provision.backend import IndexSpec, venv_python_path
 
 from aurasprout.catalog.crypto import extract_archive_safely, verify_sha256
 from aurasprout.catalog.git_catalog import clone_or_update_git_app
@@ -1667,26 +1674,63 @@ class SproutInstallerEngine:
 
         return repointed
 
-    def relink_app(self, app_id: str, target_mvenv: str) -> InstalledAppRecord:
+    def _resolve_active_generation_path(self, target_mvenv: str) -> Optional[Path]:
+        list_gens = getattr(self.mvenv_manager, "list_generations", None)
+        if not callable(list_gens):
+            return None
+        gen_reg = list_gens(target_mvenv)
+        if not isinstance(gen_reg, ProfileGenerationRegistry) or not gen_reg.active_generation_id:
+            return None
+        active_gen = gen_reg.generations.get(gen_reg.active_generation_id)
+        if active_gen is None or not active_gen.path:
+            return None
+        return Path(active_gen.path).resolve()
+
+    def relink_app(
+        self,
+        app_id: str,
+        target_mvenv: str,
+        *,
+        generation_path: Optional[Path] = None,
+    ) -> InstalledAppRecord:
         """Relink a single installed application to ``target_mvenv`` and regenerate launchers."""
         safe_id = validate_identifier(app_id, "appId")
         app_rec = self.registry.get(safe_id)
         if app_rec is None:
             raise KeyError(f"Installed application {safe_id!r} not found")
-        target_rec = self.mvenv_manager.get_venv(target_mvenv)
-        if target_rec is None:
-            raise KeyError(f"Target mvenv {target_mvenv!r} not found")
+
+        if generation_path is not None:
+            target_name = target_mvenv
+            target_venv_root = Path(generation_path).resolve()
+            target_py = venv_python_path(target_venv_root).resolve()
+        else:
+            target_rec = self.mvenv_manager.get_venv(target_mvenv)
+            if target_rec is None:
+                raise KeyError(f"Target mvenv {target_mvenv!r} not found")
+            target_name = target_rec.name
+            active_gen_path = self._resolve_active_generation_path(target_name)
+            if active_gen_path is not None:
+                target_venv_root = active_gen_path
+                target_py = venv_python_path(active_gen_path).resolve()
+            else:
+                target_venv_root = Path(target_rec.path).resolve()
+                target_py = Path(target_rec.python_path).resolve()
 
         install_root = Path(app_rec.install_path).resolve()
-        manifest_path = install_root / "versions" / app_rec.version / "app.manifest.json"
+        manifest_candidates = []
+        if app_rec.release_key:
+            manifest_candidates.append(
+                install_root / "versions" / app_rec.release_key / "app.manifest.json"
+            )
+        manifest_candidates.append(install_root / "versions" / app_rec.version / "app.manifest.json")
         entrypoint_cmd = app_rec.app_id
-        if manifest_path.exists():
-            manifest = AppManifest.from_file(manifest_path)
-            entrypoint_cmd = manifest.distribution.entrypoint_command or entrypoint_cmd
+        for manifest_path in manifest_candidates:
+            if manifest_path.exists():
+                manifest = AppManifest.from_file(manifest_path)
+                entrypoint_cmd = manifest.distribution.entrypoint_command or entrypoint_cmd
+                break
 
-        target_py = Path(target_rec.python_path).resolve()
-        target_venv_root = Path(target_rec.path).resolve()
-        app_rec.mvenv_name = target_rec.name
+        app_rec.mvenv_name = target_name
         app_rec.mvenv_path = str(target_venv_root)
         app_rec.python_path = str(target_py)
         if app_rec.launchers:
@@ -1705,6 +1749,172 @@ class SproutInstallerEngine:
         self.registry.register(app_rec)
         return app_rec
 
+    def _collect_profile_smoke_imports(
+        self,
+        profile_name: str,
+        *,
+        profile: Optional[MvenvProfileSpec] = None,
+        extra_smoke_imports: Sequence[str] = (),
+        app_ids: Optional[Sequence[str]] = None,
+    ) -> List[str]:
+        """Aggregate deduplicated, sorted smoke import module names for a profile."""
+        modules: set[str] = set()
+        if profile is not None:
+            for mod in profile.smoke_imports:
+                clean = str(mod).strip()
+                if clean:
+                    modules.add(clean)
+
+        if app_ids is not None:
+            target_apps = {str(a).strip() for a in app_ids if str(a).strip()}
+        else:
+            target_apps = {
+                app_rec.app_id
+                for app_rec in self.registry.list_all()
+                if app_rec.mvenv_name == profile_name
+            }
+
+        for app_id in target_apps:
+            try:
+                manifest = self.get_app_manifest(app_id)
+            except (OSError, ValueError):
+                manifest = None
+            if manifest is None:
+                continue
+            for mod in (*manifest.smoke_imports, *manifest.distribution.smoke_imports):
+                clean = str(mod).strip()
+                if clean:
+                    modules.add(clean)
+
+        for mod in extra_smoke_imports:
+            clean = str(mod).strip()
+            if clean:
+                modules.add(clean)
+
+        return sorted(modules)
+
+    def _collect_profile_requirements(
+        self,
+        profile_name: str,
+        *,
+        profile: Optional[MvenvProfileSpec] = None,
+    ) -> tuple[List[str], List[str], List[str]]:
+        """Return ``(requirements, constraints, app_ids)`` for a profile and its bound apps."""
+        requirements: set[str] = set()
+        constraints: set[str] = set()
+        app_ids: set[str] = set()
+
+        if profile is not None:
+            for req in profile.packages:
+                clean = str(req).strip()
+                if clean:
+                    requirements.add(clean)
+            for con in profile.constraints:
+                clean = str(con).strip()
+                if clean:
+                    constraints.add(clean)
+
+        for app_rec in self.registry.list_all():
+            if app_rec.mvenv_name != profile_name:
+                continue
+            app_ids.add(app_rec.app_id)
+            install_root = Path(app_rec.install_path).resolve()
+            src_candidates: List[Path] = []
+            if app_rec.release_key:
+                src_candidates.append(install_root / "versions" / app_rec.release_key / "src")
+            src_candidates.append(install_root / "versions" / app_rec.version / "src")
+            src_candidates.append(install_root / "active")
+            if app_rec.source_path:
+                src_candidates.append(Path(app_rec.source_path))
+
+            src_root: Optional[Path] = None
+            for cand in src_candidates:
+                if cand.is_dir():
+                    src_root = cand
+                    break
+            if src_root is None:
+                continue
+
+            pyproject = src_root / "pyproject.toml"
+            if pyproject.is_file():
+                try:
+                    import tomllib
+
+                    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+                    proj_deps = data.get("project", {}).get("dependencies")
+                    if isinstance(proj_deps, list):
+                        for dep in proj_deps:
+                            clean = str(dep).strip()
+                            if clean:
+                                requirements.add(clean)
+                except (OSError, ValueError):
+                    pass
+
+            req_txt = src_root / "requirements.txt"
+            if req_txt.is_file():
+                try:
+                    for raw_line in req_txt.read_text(encoding="utf-8").splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith("#") or line.startswith("-"):
+                            continue
+                        requirements.add(line)
+                except OSError:
+                    pass
+
+        return (sorted(requirements), sorted(constraints), sorted(app_ids))
+
+    def _make_transactional_relink_callback(
+        self,
+        app_ids: Sequence[str],
+        target_profile_name: str,
+    ) -> Callable[[GenerationRecord], None]:
+        """Build an idempotent ``on_relink(target_gen)`` callback for transactional promotion/rollback."""
+        bound_ids = sorted({str(a).strip() for a in app_ids if str(a).strip()})
+
+        def _on_relink(target_gen: GenerationRecord) -> None:
+            gen_path = Path(target_gen.path).resolve()
+            for app_id in bound_ids:
+                if self.registry.get(app_id) is None:
+                    continue
+                self.relink_app(
+                    app_id,
+                    target_profile_name,
+                    generation_path=gen_path,
+                )
+
+        return _on_relink
+
+    def _resolve_catalog_mvenv_profile(
+        self,
+        safe_name: str,
+        *,
+        source: Optional[str] = None,
+        profile: Optional[MvenvProfileSpec] = None,
+        branch: Optional[str] = None,
+        offline: Optional[bool] = None,
+    ) -> tuple[Optional[MvenvProfileSpec], Optional[str]]:
+        if profile is not None:
+            return profile, source
+        sources_to_try: List[str] = []
+        if source:
+            sources_to_try.append(source)
+        elif not offline:
+            from aurasprout.catalog.sources import CatalogSourcesRegistry
+
+            src_reg = CatalogSourcesRegistry(paths=self.paths)
+            for src_entry in src_reg.list_enabled():
+                sources_to_try.append(src_entry.url)
+        for cand in sources_to_try:
+            try:
+                prof = self.catalog_manager.resolve_mvenv_profile(
+                    cand, safe_name, branch=branch, refresh=True
+                )
+                if prof is not None:
+                    return prof, cand
+            except (OSError, ValueError, RuntimeError):
+                continue
+        return None, source
+
     def get_mvenv_graph(
         self, catalog_profiles: Optional[Dict[str, MvenvProfileSpec]] = None
     ) -> Dict[str, Any]:
@@ -1712,6 +1922,175 @@ class SproutInstallerEngine:
         return build_app_mvenv_graph(
             self.registry, self.mvenv_manager, catalog_profiles=catalog_profiles
         )
+
+    def sync_mvenv_generational(
+        self,
+        mvenv_name: str,
+        *,
+        requirements: Optional[Sequence[str]] = None,
+        constraints: Optional[Sequence[str]] = None,
+        apps: Optional[Sequence[str]] = None,
+        smoke_imports: Sequence[str] = (),
+        source: Optional[str] = None,
+        profile: Optional[MvenvProfileSpec] = None,
+        precompiled_lock_file: Optional[Path] = None,
+        wheelhouse: Optional[Path] = None,
+        offline: Optional[bool] = None,
+        require_hashes: bool = True,
+        only_binary_all: bool = False,
+        base_python: Optional[str] = None,
+        retain_retired_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Build, smoke-test, and transactionally promote an immutable MVenv generation."""
+        safe_name = validate_identifier(mvenv_name, "mvenv name")
+        resolved_profile = profile
+        if resolved_profile is None and (
+            source is not None or (requirements is None and precompiled_lock_file is None)
+        ):
+            resolved_profile, _ = self._resolve_catalog_mvenv_profile(
+                safe_name, source=source, profile=profile, offline=offline
+            )
+
+        collected_reqs, collected_cons, collected_apps = self._collect_profile_requirements(
+            safe_name, profile=resolved_profile
+        )
+        if (
+            resolved_profile is None
+            and requirements is None
+            and precompiled_lock_file is None
+            and not collected_apps
+            and not collected_reqs
+        ):
+            raise KeyError(f"MVenv profile {safe_name!r} not found in configured catalogs")
+        effective_reqs = (
+            sorted({str(r).strip() for r in requirements if str(r).strip()})
+            if requirements is not None
+            else collected_reqs
+        )
+        effective_cons = (
+            sorted({str(c).strip() for c in constraints if str(c).strip()})
+            if constraints is not None
+            else collected_cons
+        )
+        effective_apps = (
+            sorted({str(a).strip() for a in apps if str(a).strip()})
+            if apps is not None
+            else collected_apps
+        )
+        effective_smoke = self._collect_profile_smoke_imports(
+            safe_name,
+            profile=resolved_profile,
+            extra_smoke_imports=smoke_imports,
+            app_ids=effective_apps if apps is not None else None,
+        )
+
+        index_spec: Optional[IndexSpec] = None
+        if wheelhouse is not None:
+            effective_offline = True if offline is None else bool(offline)
+            index_spec = IndexSpec(
+                source="local_wheelhouse",
+                find_links=Path(wheelhouse).resolve(),
+                offline=effective_offline,
+                only_binary_all=only_binary_all,
+            )
+
+        callback = self._make_transactional_relink_callback(effective_apps, safe_name)
+        result = self.mvenv_manager.build_generation(
+            safe_name,
+            requirements=effective_reqs,
+            apps=effective_apps,
+            constraints=effective_cons,
+            smoke_imports=effective_smoke,
+            index=index_spec,
+            precompiled_lock_file=(
+                Path(precompiled_lock_file).resolve() if precompiled_lock_file is not None else None
+            ),
+            base_python=base_python,
+            require_hashes=require_hashes,
+            only_binary_all=only_binary_all,
+            on_relink=callback,
+            retain_retired_count=retain_retired_count,
+            offline=offline,
+        )
+        return {
+            "mvenv": result.profile_name,
+            "action": result.action,
+            "generation_id": result.generation.generation_id,
+            "lock_sha256": result.lock_sha256,
+            "hash_enforced": result.hash_enforced,
+            "lock_mode": result.lock_mode,
+            "python_path": result.python_path,
+            "affected_apps": list(effective_apps),
+            "warnings": list(result.warnings),
+            "gc_result": (
+                dataclasses.asdict(result.gc_result) if result.gc_result is not None else None
+            ),
+        }
+
+    def rollback_mvenv(
+        self,
+        mvenv_name: str,
+        *,
+        target_generation_id: Optional[str] = None,
+        smoke_imports: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Roll back a generational MVenv profile and atomically relink bound apps."""
+        safe_name = validate_identifier(mvenv_name, "mvenv name")
+        bound_apps = sorted(
+            app_rec.app_id
+            for app_rec in self.registry.list_all()
+            if app_rec.mvenv_name == safe_name
+        )
+        effective_smoke = self._collect_profile_smoke_imports(
+            safe_name, extra_smoke_imports=smoke_imports
+        )
+        callback = self._make_transactional_relink_callback(bound_apps, safe_name)
+        result = self.mvenv_manager.rollback_generation(
+            safe_name,
+            target_generation_id=target_generation_id,
+            smoke_imports=effective_smoke,
+            on_relink=callback,
+        )
+        return {
+            "mvenv": result.profile_name,
+            "action": result.action,
+            "generation_id": result.generation.generation_id,
+            "lock_sha256": result.lock_sha256,
+            "hash_enforced": result.hash_enforced,
+            "lock_mode": result.lock_mode,
+            "python_path": result.python_path,
+            "affected_apps": bound_apps,
+            "warnings": list(result.warnings),
+            "gc_result": (
+                dataclasses.asdict(result.gc_result) if result.gc_result is not None else None
+            ),
+        }
+
+    def gc_mvenvs(
+        self,
+        profile_name: Optional[str] = None,
+        *,
+        retain_retired_count: Optional[int] = None,
+        blocking: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Garbage-collect stale MVenv generations for one profile or all profiles."""
+        safe_profile = (
+            validate_identifier(profile_name, "mvenv name") if profile_name is not None else None
+        )
+        results = self.mvenv_manager.gc_generations(
+            safe_profile,
+            retain_retired_count=retain_retired_count,
+            blocking=blocking,
+        )
+        return [dataclasses.asdict(res) for res in results]
+
+    def sweep_deferred_gc_nonblocking(self) -> List[Dict[str, Any]]:
+        """Best-effort startup sweep for deferred MVenv garbage collection."""
+        try:
+            return self.gc_mvenvs(blocking=False)
+        except OSError as exc:
+            _LOG.debug("Deferred non-blocking MVenv GC sweep failed: %s", exc)
+            return []
 
     def sync_mvenv(
         self,
@@ -1721,35 +2100,48 @@ class SproutInstallerEngine:
         profile: Optional[MvenvProfileSpec] = None,
         branch: Optional[str] = None,
         base_python: Optional[str] = None,
+        generational: bool = False,
+        smoke_imports: Sequence[str] = (),
+        wheelhouse: Optional[Path] = None,
+        offline: Optional[bool] = None,
+        require_hashes: bool = True,
     ) -> Dict[str, Any]:
         """Install or update a version-controlled shared MVenv from a catalog profile."""
         safe_name = validate_identifier(mvenv_name, "mvenv name")
-        resolved_profile = profile
-        resolved_source = source
-        if resolved_profile is None:
-            sources_to_try: List[str] = []
-            if source:
-                sources_to_try.append(source)
-            else:
-                from aurasprout.catalog.sources import CatalogSourcesRegistry
-
-                src_reg = CatalogSourcesRegistry(self.paths)
-                for src_entry in src_reg.list_enabled():
-                    sources_to_try.append(src_entry.url)
-            for cand in sources_to_try:
-                try:
-                    prof = self.catalog_manager.resolve_mvenv_profile(
-                        cand, safe_name, branch=branch, refresh=True
-                    )
-                    if prof is not None:
-                        resolved_profile = prof
-                        resolved_source = cand
-                        break
-                except (OSError, ValueError, RuntimeError):
-                    continue
+        resolved_profile, resolved_source = self._resolve_catalog_mvenv_profile(
+            safe_name, source=source, profile=profile, branch=branch
+        )
 
         if resolved_profile is None:
             raise KeyError(f"MVenv profile {safe_name!r} not found in configured catalogs")
+
+        if generational:
+            gen_res = self.sync_mvenv_generational(
+                safe_name,
+                source=resolved_source,
+                profile=resolved_profile,
+                smoke_imports=smoke_imports,
+                wheelhouse=wheelhouse,
+                offline=offline,
+                require_hashes=require_hashes,
+                base_python=base_python,
+            )
+            relinked = self.resolve_missing_mvenvs(preferred_mvenv=safe_name)
+            return {
+                "mvenv": gen_res["mvenv"],
+                "version": resolved_profile.version,
+                "sha256": resolved_profile.sha256,
+                "action": gen_res["action"],
+                "affectedApps": gen_res["affected_apps"],
+                "relinkedApps": relinked,
+                "pythonPath": gen_res["python_path"],
+                "generation_id": gen_res["generation_id"],
+                "lock_sha256": gen_res["lock_sha256"],
+                "hash_enforced": gen_res["hash_enforced"],
+                "lock_mode": gen_res["lock_mode"],
+                "warnings": gen_res["warnings"],
+                "gc_result": gen_res["gc_result"],
+            }
 
         existing = self.mvenv_manager.get_venv(safe_name)
         meta_updates: Dict[str, Any] = {

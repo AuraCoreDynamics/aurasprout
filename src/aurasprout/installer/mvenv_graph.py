@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from auraseed.mvenv.manager import MvenvManager
-from auraseed.mvenv.models import MvenvRecord
+from auraseed.mvenv.models import (
+    GenerationState,
+    MvenvRecord,
+    ProfileGenerationRegistry,
+    RuntimeDiagnosticsSnapshot,
+)
+from auraseed.provision.backend import venv_python_path
 
 from aurasprout.catalog.models import AppManifest, MvenvProfileSpec
 from aurasprout.contracts.paths import validate_identifier
@@ -166,6 +173,76 @@ def check_delete_mvenv_safety(
     return (plan["safe"], plan["dependents"], relinkable)
 
 
+def _normalize_exe_path(raw_path: str | Path) -> str:
+    return os.path.normcase(os.path.normpath(str(Path(raw_path).resolve(strict=False))))
+
+
+def _safe_list_generations(
+    mvenv_manager: MvenvManager, profile_name: str
+) -> Optional[ProfileGenerationRegistry]:
+    list_gens = getattr(mvenv_manager, "list_generations", None)
+    if not callable(list_gens):
+        return None
+    gen_reg = list_gens(profile_name)
+    return gen_reg if isinstance(gen_reg, ProfileGenerationRegistry) else None
+
+
+def compute_relink_drift(
+    registry: InstalledAppsRegistry,
+    mvenv_manager: MvenvManager,
+    profile_name: str,
+) -> int:
+    """Count installed apps bound to ``profile_name`` whose ``python_path`` lags the active generation."""
+    gen_reg = _safe_list_generations(mvenv_manager, profile_name)
+    if gen_reg is None or not gen_reg.active_generation_id:
+        return 0
+    active_gen = gen_reg.generations.get(gen_reg.active_generation_id)
+    if active_gen is None or not active_gen.path:
+        return 0
+    expected_py = _normalize_exe_path(venv_python_path(Path(active_gen.path)))
+    drift = 0
+    for app_rec in registry.list_all():
+        if app_rec.mvenv_name != profile_name:
+            continue
+        if not app_rec.python_path:
+            drift += 1
+            continue
+        if _normalize_exe_path(app_rec.python_path) != expected_py:
+            drift += 1
+    return drift
+
+
+def build_profile_diagnostics_list(
+    registry: InstalledAppsRegistry,
+    mvenv_manager: MvenvManager,
+) -> List[Dict[str, Any]]:
+    """Build Contract 4.3 ``profiles[*]`` diagnostic entries with live relink drift counts."""
+    get_diag = getattr(mvenv_manager, "get_runtime_diagnostics", None)
+    if not callable(get_diag):
+        return []
+    profile_names = {rec.name for rec in mvenv_manager.list_venvs() if rec.name}
+    for app_rec in registry.list_all():
+        if app_rec.mvenv_name:
+            profile_names.add(app_rec.mvenv_name)
+    root_path = getattr(mvenv_manager, "root_path", None)
+    if isinstance(root_path, Path) and root_path.is_dir():
+        for child in root_path.iterdir():
+            if (
+                child.is_dir()
+                and not child.name.startswith(".")
+                and (child / "registry.json").is_file()
+            ):
+                profile_names.add(child.name)
+    relink_drift_by_profile = {
+        name: compute_relink_drift(registry, mvenv_manager, name)
+        for name in sorted(profile_names)
+    }
+    snapshot = get_diag(relink_drift_by_profile=relink_drift_by_profile)
+    if not isinstance(snapshot, RuntimeDiagnosticsSnapshot):
+        return []
+    return [summary.to_dict() for summary in snapshot.profiles]
+
+
 def build_app_mvenv_graph(
     registry: InstalledAppsRegistry,
     mvenv_manager: MvenvManager,
@@ -200,30 +277,57 @@ def build_app_mvenv_graph(
                 update_available = True
 
         mvenv_update_map[name] = update_available
-        mvenv_nodes.append(
-            {
-                "name": name,
-                "path": rec.path,
-                "pythonPath": rec.python_path,
-                "pythonVersion": rec.python_version,
-                "version": rec_version,
-                "isSovereign": rec.is_sovereign,
-                "packageCount": len(rec.packages),
-                "sizeBytes": rec.size_bytes,
-                "appIds": linked_apps,
-                "shared": len(linked_apps) > 1 or profile is not None,
-                "orphaned": len(linked_apps) == 0 and profile is None,
-                "catalogVersion": profile.version if profile else None,
-                "catalogSha256": catalog_sha or None,
-                "installedProfileSha256": installed_sha or None,
-                "updateAvailable": update_available,
-                "compatibleApps": (
-                    list(profile.compatible_apps)
-                    if profile
-                    else list(rec.metadata.get("compatibleApps") or [])
-                ),
-            }
-        )
+        mvenv_node: Dict[str, Any] = {
+            "name": name,
+            "path": rec.path,
+            "pythonPath": rec.python_path,
+            "pythonVersion": rec.python_version,
+            "version": rec_version,
+            "isSovereign": rec.is_sovereign,
+            "packageCount": len(rec.packages),
+            "sizeBytes": rec.size_bytes,
+            "appIds": linked_apps,
+            "shared": len(linked_apps) > 1 or profile is not None,
+            "orphaned": len(linked_apps) == 0 and profile is None,
+            "catalogVersion": profile.version if profile else None,
+            "catalogSha256": catalog_sha or None,
+            "installedProfileSha256": installed_sha or None,
+            "updateAvailable": update_available,
+            "compatibleApps": (
+                list(profile.compatible_apps)
+                if profile
+                else list(rec.metadata.get("compatibleApps") or [])
+            ),
+        }
+        gen_reg = _safe_list_generations(mvenv_manager, name)
+        if gen_reg is not None:
+            active_gen = (
+                gen_reg.generations.get(gen_reg.active_generation_id)
+                if gen_reg.active_generation_id
+                else None
+            )
+            mvenv_node["activeGenerationId"] = gen_reg.active_generation_id
+            mvenv_node["retiredCount"] = sum(
+                1
+                for g in gen_reg.generations.values()
+                if g.state == GenerationState.RETIRED.value
+            )
+            mvenv_node["tombstonedCount"] = sum(
+                1
+                for g in gen_reg.generations.values()
+                if g.state == GenerationState.TOMBSTONED.value
+            )
+            mvenv_node["gcDeferredCount"] = sum(
+                1 for g in gen_reg.generations.values() if g.gc_deferred
+            )
+            mvenv_node["relinkDrift"] = compute_relink_drift(registry, mvenv_manager, name)
+            mvenv_node["hashEnforced"] = (
+                active_gen.hash_enforced if active_gen is not None else True
+            )
+            mvenv_node["lockMode"] = (
+                active_gen.lock_mode if active_gen is not None else "uv-hashed"
+            )
+        mvenv_nodes.append(mvenv_node)
 
     app_nodes: List[Dict[str, Any]] = []
     edges: List[Dict[str, Any]] = []
