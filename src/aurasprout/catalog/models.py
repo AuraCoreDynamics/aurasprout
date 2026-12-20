@@ -407,6 +407,7 @@ class DistributionConfig:
     managed_venv_name: Optional[str] = None
     compatible_mvenvs: List[str] = field(default_factory=list)
     mvenv_version: Optional[str] = None
+    smoke_imports: List[str] = field(default_factory=list)
     custom: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -455,6 +456,18 @@ class DistributionConfig:
                 if (data.get("mvenvVersion") or data.get("mvenv_version"))
                 else None
             ),
+            smoke_imports=[
+                str(m).strip()
+                for m in (
+                    (
+                        data.get("smokeImports")
+                        if data.get("smokeImports") is not None
+                        else data.get("smoke_imports")
+                    )
+                    or []
+                )
+                if str(m).strip()
+            ],
             custom=dict(data.get("custom") or {}) if isinstance(data.get("custom"), dict) else {},
         )
 
@@ -494,6 +507,8 @@ class DistributionConfig:
             payload["compatibleMvenvs"] = list(self.compatible_mvenvs)
         if self.mvenv_version is not None:
             payload["mvenvVersion"] = self.mvenv_version
+        if self.smoke_imports:
+            payload["smokeImports"] = list(self.smoke_imports)
         if self.custom:
             payload["custom"] = dict(self.custom)
         return payload
@@ -625,6 +640,7 @@ class AppManifest:
     dependencies: List[Dict[str, str]] = field(default_factory=list)
     exclusions: List[str] = field(default_factory=list)
     distribution: DistributionConfig = field(default_factory=DistributionConfig)
+    smoke_imports: List[str] = field(default_factory=list)
     observability: Optional[ObservabilityConfig] = None
     website_url: Optional[str] = None
     repository_url: Optional[str] = None
@@ -683,6 +699,18 @@ class AppManifest:
                 str(x).strip() for x in (data.get("exclusions") or []) if str(x).strip()
             ],
             distribution=dist,
+            smoke_imports=[
+                str(m).strip()
+                for m in (
+                    (
+                        data.get("smokeImports")
+                        if data.get("smokeImports") is not None
+                        else data.get("smoke_imports")
+                    )
+                    or []
+                )
+                if str(m).strip()
+            ],
             observability=obs,
             website_url=data.get("websiteUrl") or data.get("website_url"),
             repository_url=data.get("repositoryUrl") or data.get("repository_url"),
@@ -736,6 +764,8 @@ class AppManifest:
         if self.exclusions:
             payload["exclusions"] = list(self.exclusions)
         payload["distribution"] = self.distribution.to_dict()
+        if self.smoke_imports:
+            payload["smokeImports"] = list(self.smoke_imports)
         if self.observability is not None:
             payload["observability"] = self.observability.to_dict()
         if self.custom:
@@ -1369,6 +1399,7 @@ class MvenvProfileSpec:
     sovereign: bool = True
     constraints: List[str] = field(default_factory=list)
     packages: List[str] = field(default_factory=list)
+    smoke_imports: List[str] = field(default_factory=list)
     compatible_apps: List[str] = field(default_factory=list)
     updated_at: Optional[str] = None
     spec_uri: str = ""
@@ -1394,6 +1425,18 @@ class MvenvProfileSpec:
             sovereign=bool(data.get("sovereign", True)),
             constraints=[str(c) for c in (data.get("constraints") or [])],
             packages=[str(p) for p in (data.get("packages") or [])],
+            smoke_imports=[
+                str(m).strip()
+                for m in (
+                    (
+                        data.get("smokeImports")
+                        if data.get("smokeImports") is not None
+                        else data.get("smoke_imports")
+                    )
+                    or []
+                )
+                if str(m).strip()
+            ],
             compatible_apps=[
                 str(a) for a in (data.get("compatibleApps") or data.get("compatible_apps") or [])
             ],
@@ -1429,6 +1472,8 @@ class MvenvProfileSpec:
             payload["constraints"] = list(self.constraints)
         if self.packages:
             payload["packages"] = list(self.packages)
+        if self.smoke_imports:
+            payload["smokeImports"] = list(self.smoke_imports)
         if self.compatible_apps:
             payload["compatibleApps"] = list(self.compatible_apps)
         if self.updated_at:
