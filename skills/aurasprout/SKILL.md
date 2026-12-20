@@ -66,6 +66,10 @@ aurasprout cleanup app <appId> --json
 | **Audit single catalog app** | `aurasprout audit --app <appId> --json` |
 | **Remove all shadow installs** | `aurasprout audit --remove-shadow --yes --json` |
 | **Remove shadow installs for one app/venv** | `aurasprout audit --app <appId> --remove-venv <venvPath> --yes --json` |
+| **Unified 3-stage diagnostics (`doctor`)** | `aurasprout doctor --json` |
+| **List MVenvs with generational status** | `aurasprout mvenv list --json` |
+| **Rollback generational MVenv** | `aurasprout mvenv rollback <name> --to <gen_id> --json` |
+| **Garbage-collect stale MVenv generations** | `aurasprout mvenv gc [name] --retain-retired <N> --json` |
 | **Start Management Web UI (`ui`)** | `aurasprout ui --port 8765 --json` |
 | **Launch Desktop Hub (`desktop`)** | `aurasprout desktop` |
 | **Launch Legacy Tkinter Hub (`tk`)** | `aurasprout tk` |
@@ -79,6 +83,12 @@ aurasprout cleanup app <appId> --json
 - `cleanup` (`app`, `self`): Clean up an installed `app` (`aurasprout cleanup app <appId>`) or AuraSprout `self` (`aurasprout cleanup self --yes`).
 - `app`: Subcommand under `cleanup` (`aurasprout cleanup app <appId> --json`).
 - `audit`: Read-only scan (by default) of all discovered venvs/MVenvs' `site-packages` (`*.dist-info/METADATA`, `direct_url.json`, `*.egg-link`, editable `.pth`) for shadow/rogue pip installs of catalog apps, with optional safe remediation via `--remove-shadow` / `--remove-venv` / `--yes`.
+- `doctor`: Unified 3-stage read-only diagnostics (`aurasprout doctor [--app <name>] [--offline] [--json]`, mirrored at `GET /api/v1/runtimes/doctor`). Emits Contract 4.3 `schema_version: 1` envelope with:
+  1. `runtime` (`snake_case`: `backend_kind`, `backend_path`, `backend_version`, `uv_cache_dir`, `cache_same_volume`, `active_index_source`, `active_index_url`, nullable `editable_deps_hash_ok` (`null` on wheel/standalone installs), `warnings`),
+  2. `profiles` (`snake_case` per-profile generational counts and `relink_drift`, `hash_enforced`, `lock_mode`), and
+  3. `pip_audit` (untouched `camelCase` payload from `audit_shadow_installs().to_dict()`, including `catalogApps`, `scannedVenvs`, `totalFindings`, `shadowCount`).
+  Exits `0` when shadow installs are zero, `relink_drift` is zero, and `editable_deps_hash_ok` is not `false`; exits `1` otherwise.
+- `mvenv` (`list`, `graph`, `sync`, `relink`, `reconcile`, `define`, `rollback`, `gc`): Manage shared MVenvs. `mvenv list` adds generational summary fields (`active_generation_id`, `retired_count`, `tombstoned_count`, `gc_deferred_count`, `relink_drift`) when `registry.json` exists; `mvenv rollback <name> [--to <gen_id>] [--smoke-import <mod> ...] [--json]` rolls back and atomically relinks bound apps; `mvenv gc [name] [--retain-retired <N>] [--blocking] [--json]` reclaims stale generations.
 - `ui`: Start Tier 3 loopback Management Web UI server (app/catalog management, **Operations** tab for simultaneous install/update jobs via `/api/v1/apps/install-jobs`, installed-app update badges across all attached catalogs, manual MAS launch, process monitor, log tailing, and OS tree-kill).
 - `desktop`: Launch AuraSprout Desktop Hub (`pywebview` with browser fallback; `--tk` for legacy Tkinter).
 - `tk`: Launch legacy AuraSprout Tkinter Desktop Hub.

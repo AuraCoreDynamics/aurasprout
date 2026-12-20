@@ -305,3 +305,181 @@ def test_self_update_via_perform_install_and_list_install_jobs(tmp_path: Path, m
     assert "getAvailableUpdate" in app_js
     assert "loadOperations" in app_js
     assert "showRestartBanner" in app_js
+
+
+def _validate_schema_value(value, schema: dict, schemas: dict, path: str = "$") -> None:
+    if "$ref" in schema:
+        ref_name = schema["$ref"].split("/")[-1]
+        _validate_schema_value(value, schemas[ref_name], schemas, path)
+        return
+    if "anyOf" in schema:
+        errors = []
+        for branch in schema["anyOf"]:
+            try:
+                _validate_schema_value(value, branch, schemas, path)
+                return
+            except AssertionError as exc:
+                errors.append(str(exc))
+        raise AssertionError(f"{path}: value {value!r} matched no anyOf branch: {errors}")
+
+    if "const" in schema:
+        assert value == schema["const"], f"{path}: expected const {schema['const']!r}, got {value!r}"
+
+    expected_type = schema.get("type")
+    if expected_type is not None:
+        allowed = expected_type if isinstance(expected_type, list) else [expected_type]
+        matched = False
+        for t in allowed:
+            if t == "null" and value is None:
+                matched = True
+            elif t == "boolean" and isinstance(value, bool):
+                matched = True
+            elif t == "integer" and isinstance(value, int) and not isinstance(value, bool):
+                matched = True
+            elif t == "number" and isinstance(value, (int, float)) and not isinstance(value, bool):
+                matched = True
+            elif t == "string" and isinstance(value, str):
+                matched = True
+            elif t == "array" and isinstance(value, list):
+                matched = True
+            elif t == "object" and isinstance(value, dict):
+                matched = True
+        assert matched, f"{path}: expected type {allowed}, got {type(value).__name__} ({value!r})"
+
+    if isinstance(value, dict):
+        for req_key in schema.get("required", []):
+            assert req_key in value, f"{path}: missing required key {req_key!r}"
+        props = schema.get("properties", {})
+        for k, prop_schema in props.items():
+            if k in value:
+                _validate_schema_value(value[k], prop_schema, schemas, f"{path}.{k}")
+        addl = schema.get("additionalProperties")
+        if isinstance(addl, dict):
+            for k, v in value.items():
+                if k not in props:
+                    _validate_schema_value(v, addl, schemas, f"{path}.{k}")
+    elif isinstance(value, list) and "items" in schema:
+        for idx, item in enumerate(value):
+            _validate_schema_value(item, schema["items"], schemas, f"{path}[{idx}]")
+
+
+def test_doctor_gc_rollback_openapi_and_ui_parity(tmp_path: Path, monkeypatch) -> None:
+    import aurasprout.installer.doctor as doctor_mod
+    from aurasprout.installer.pip_audit import PipAuditReport
+
+    contract = _load_openapi_contract()
+    paths = contract["paths"]
+    schemas = contract["components"]["schemas"]
+
+    assert "/api/v1/runtimes/doctor" in paths and "get" in paths["/api/v1/runtimes/doctor"]
+    assert "/api/v1/runtimes/mvenvs/gc" in paths and "post" in paths["/api/v1/runtimes/mvenvs/gc"]
+    assert (
+        "/api/v1/runtimes/mvenvs/{name}/rollback" in paths
+        and "post" in paths["/api/v1/runtimes/mvenvs/{name}/rollback"]
+    )
+
+    for schema_name in (
+        "DoctorReport",
+        "DoctorRuntime",
+        "DoctorProfileSummary",
+        "PipAuditReport",
+        "MvenvGcRequest",
+        "MvenvGcResponse",
+        "MvenvRollbackRequest",
+        "MvenvRollbackResponse",
+    ):
+        assert schema_name in schemas
+
+    # editable_deps_hash_ok MUST be explicitly nullable in OpenAPI 3.1
+    editable_schema = schemas["DoctorRuntime"]["properties"]["editable_deps_hash_ok"]
+    assert set(editable_schema["type"]) == {"boolean", "null"}
+
+    # Validate DoctorReport for True, False, and None editable_deps_hash_ok values
+    for flag in (True, False, None):
+        sample = {
+            "schema_version": 1,
+            "runtime": {
+                "backend_kind": "uv",
+                "backend_path": "C:/tools/uv.exe",
+                "backend_version": "0.6.0",
+                "uv_cache_dir": "C:/cache/uv",
+                "cache_same_volume": True,
+                "active_index_source": "local_wheelhouse",
+                "active_index_url": None,
+                "editable_deps_hash_ok": flag,
+                "warnings": [],
+            },
+            "profiles": [
+                {
+                    "profile_name": "auracore",
+                    "active_generation_id": "gen-001",
+                    "retired_count": 1,
+                    "tombstoned_count": 0,
+                    "gc_deferred_count": 0,
+                    "relink_drift": 0,
+                    "hash_enforced": True,
+                    "lock_mode": "uv-hashed",
+                }
+            ],
+            "pip_audit": PipAuditReport(catalog_apps=["demo"], scanned_venvs=["C:/v"]).to_dict(),
+        }
+        _validate_schema_value(sample, schemas["DoctorReport"], schemas)
+
+    # Static UI checks: zero external CDNs + Contract 4.3 identifiers present
+    static_dir = Path(__file__).resolve().parent.parent / "src" / "aurasprout" / "ui" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+    assert "cdn." not in index_html.lower()
+    assert "cdn." not in app_js.lower()
+    assert "https://" not in index_html.lower()
+    for html_id in ("doctor-card", "doctor-panel", "btn-doctor-refresh", "btn-doctor-gc"):
+        assert html_id in index_html
+    for token in (
+        "/api/v1/runtimes/doctor",
+        "/api/v1/runtimes/mvenvs/gc",
+        "/rollback",
+        "backend_kind",
+        "cache_same_volume",
+        "active_index_source",
+        "editable_deps_hash_ok",
+        "relink_drift",
+        "catalogApps",
+        "scannedVenvs",
+        "N/A (wheel/standalone)",
+    ):
+        assert token in app_js
+
+    # Live HTTP parity against OpenAPI schema
+    monkeypatch.setattr(doctor_mod, "check_editable_deps_drift", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        doctor_mod,
+        "audit_shadow_installs",
+        lambda **_kw: PipAuditReport(catalog_apps=["demo-app"], scanned_venvs=[]),
+    )
+
+    sprout_paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    mvenv_mgr = MvenvManager(tmp_path / "mvenvs")
+    state = ManagementServerState(paths=sprout_paths, mvenv_manager=mvenv_mgr)
+
+    with SproutManagementServer(host="127.0.0.1", port=0, state=state) as srv:
+        with httpx.Client(base_url=srv.base_url, timeout=30.0) as client:
+            auth = client.post("/api/v1/auth/session", json={"token": srv.bootstrap_token})
+            assert auth.status_code == 200
+            headers = {"X-CSRF-Token": auth.json()["csrfToken"]}
+
+            doc_resp = client.get("/api/v1/runtimes/doctor?offline=true", headers=headers)
+            assert doc_resp.status_code == 200
+            doc_body = doc_resp.json()
+            assert doc_body["runtime"]["editable_deps_hash_ok"] is None
+            _validate_schema_value(doc_body, schemas["DoctorReport"], schemas)
+
+            gc_resp = client.post("/api/v1/runtimes/mvenvs/gc", json={}, headers=headers)
+            assert gc_resp.status_code == 200
+            _validate_schema_value(gc_resp.json(), schemas["MvenvGcResponse"], schemas)
+
+            rb_missing = client.post(
+                "/api/v1/runtimes/mvenvs/nonexistent/rollback", json={}, headers=headers
+            )
+            assert rb_missing.status_code == 404
+

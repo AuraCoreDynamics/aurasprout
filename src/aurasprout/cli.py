@@ -21,6 +21,7 @@ from aurasprout.cli_volunteer import handle_volunteer_command, register_voluntee
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.logging_setup import configure_logging
 from aurasprout.demo.sandbox.cli import handle_demo_command, register_demo_commands
+from aurasprout.installer.doctor import DoctorReport, doctor_exit_code, run_doctor
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.self_install import (
     check_self_update,
@@ -57,6 +58,27 @@ def _build_parser() -> argparse.ArgumentParser:
     register_mvenv_commands(subparsers)
     register_volunteer_commands(subparsers)
     register_demo_commands(subparsers)
+
+    p_doctor = subparsers.add_parser(
+        "doctor",
+        help="Run unified 3-stage diagnostics (runtime, generational MVenvs, shadow pip audit)",
+    )
+    p_doctor.add_argument(
+        "--app",
+        default=None,
+        dest="app_name",
+        help="Restrict shadow pip audit to a single catalog app name/ID",
+    )
+    p_doctor.add_argument(
+        "--offline",
+        action="store_true",
+        help="Force offline index diagnostics mode",
+    )
+    p_doctor.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable Contract 4.3 JSON envelope",
+    )
 
     p_ui = subparsers.add_parser("ui", help="Start Tier 3 loopback Management Web UI server")
     p_ui.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default 127.0.0.1)")
@@ -203,6 +225,61 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_doctor_report(report: DoctorReport) -> None:
+    rt = report.runtime
+    print("Stage 1: Runtime & Cache")
+    backend_ver = rt.get("backend_version") or "unknown"
+    backend_path = rt.get("backend_path") or "(not resolved)"
+    print(f"  Backend: {rt.get('backend_kind')} ({backend_ver}) -> {backend_path}")
+    same_vol = "same volume" if rt.get("cache_same_volume") else "cross volume"
+    print(f"  UV cache: {rt.get('uv_cache_dir')} [{same_vol}]")
+    idx_url = rt.get("active_index_url") or "(none)"
+    print(f"  Active index: {rt.get('active_index_source')} -> {idx_url}")
+    editable_ok = rt.get("editable_deps_hash_ok")
+    if editable_ok is None:
+        editable_label = "N/A (wheel/standalone)"
+    elif editable_ok:
+        editable_label = "OK"
+    else:
+        editable_label = "DRIFT / missing stamp"
+    print(f"  Editable deps hash: {editable_label}")
+    for warn in rt.get("warnings") or []:
+        print(f"  [warning] {warn}")
+
+    print("\nStage 2: Generational MVenvs & Relink Drift")
+    if not report.profiles:
+        print("  (no generational MVenv profiles found)")
+    else:
+        for prof in report.profiles:
+            active_gen = prof.get("active_generation_id") or "(none)"
+            print(
+                f"  - {prof.get('profile_name')}: active={active_gen} "
+                f"retired={prof.get('retired_count', 0)} "
+                f"tombstoned={prof.get('tombstoned_count', 0)} "
+                f"gc_deferred={prof.get('gc_deferred_count', 0)} "
+                f"relink_drift={prof.get('relink_drift', 0)} "
+                f"hash_enforced={prof.get('hash_enforced')} "
+                f"lock_mode={prof.get('lock_mode')}"
+            )
+
+    print("\nStage 3: Shadow Pip Audit")
+    audit = report.pip_audit or {}
+    summary = audit.get("summary") or {}
+    print(
+        f"  Scanned {summary.get('scannedVenvCount', 0)} env(s) across "
+        f"{summary.get('catalogAppCount', 0)} catalog app(s): "
+        f"shadow={summary.get('shadowCount', 0)}, "
+        f"managed={summary.get('managedCount', 0)}, "
+        f"errors={summary.get('errorCount', 0)}"
+    )
+    for finding in audit.get("findings") or []:
+        if finding.get("classification") == "shadow":
+            print(
+                f"  [SHADOW] {finding.get('appName')} {finding.get('installedVersion')} "
+                f"({finding.get('installType')}) in {finding.get('venvPath')}"
+            )
+
+
 def _wait_forever() -> int:
     stop = False
 
@@ -248,6 +325,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     res = handle_demo_command(args, paths)
     if res is not None:
         return res
+
+    if args.command == "doctor":
+        report = run_doctor(
+            paths=paths,
+            app_name=args.app_name,
+            offline=(True if args.offline else None),
+        )
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2))
+        else:
+            _print_doctor_report(report)
+        return doctor_exit_code(report)
 
     if args.command == "desktop":
         if getattr(args, "tk", False):

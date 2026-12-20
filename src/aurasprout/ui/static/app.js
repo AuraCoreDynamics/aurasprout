@@ -21,6 +21,7 @@
   var cachedProcesses = [];
   var cachedMasRows = [];
   var cachedRuntimes = [];
+  var cachedDoctorReport = null;
   var cachedOperations = [];
   var selectedOperationId = "";
   var opsPollTimer = null;
@@ -646,6 +647,9 @@
     document.querySelectorAll(".page").forEach(function (sec) {
       sec.classList.toggle("active", sec.id === ("page-" + pageName));
     });
+    if (pageName === "runtimes" && cachedDoctorReport === null) {
+      loadDoctor().catch(function () {});
+    }
   }
 
   async function loadTraySettings() {
@@ -2212,6 +2216,131 @@
     });
   }
 
+  function renderDoctorPanel() {
+    var box = document.getElementById("doctor-panel");
+    if (!box) return;
+    if (!cachedDoctorReport) {
+      box.className = "muted";
+      box.textContent = 'Click "Run Doctor" to inspect runtime backend, cache volume, generational MVenvs, and shadow pip installs.';
+      return;
+    }
+    var rt = cachedDoctorReport.runtime || {};
+    var profiles = cachedDoctorReport.profiles || [];
+    var audit = cachedDoctorReport.pip_audit || {};
+    var summary = audit.summary || {};
+    var sameVolBadge = rt.cache_same_volume
+      ? "<span class='tag' style='color:var(--ok-text);'>same volume</span>"
+      : "<span class='tag' style='color:var(--warn-text);'>cross volume</span>";
+
+    var editableHtml = "";
+    if (rt.editable_deps_hash_ok === null || rt.editable_deps_hash_ok === undefined) {
+      editableHtml = "<span class='tag'>N/A (wheel/standalone)</span>";
+    } else if (rt.editable_deps_hash_ok === true) {
+      editableHtml = "<span class='tag' style='color:var(--ok-text);'>OK</span>";
+    } else {
+      editableHtml = "<span class='tag' style='color:var(--danger-text);'>DRIFT / missing stamp</span>";
+    }
+
+    var backendTitle = escapeHtml(rt.backend_path || "");
+    var idxUrl = rt.active_index_url ? escapeHtml(rt.active_index_url) : "-";
+    var html = "<div class='meta-grid'>" +
+      "<div><div class='meta-label'>Backend</div><div class='meta-val' title='" + backendTitle + "'>" +
+      escapeHtml(rt.backend_kind || "pip") + " (" + escapeHtml(rt.backend_version || "unknown") + ")</div></div>" +
+      "<div><div class='meta-label'>UV Cache</div><div class='meta-val' title='" + escapeHtml(rt.uv_cache_dir || "") + "'>" +
+      escapeHtml(rt.uv_cache_dir || "-") + " " + sameVolBadge + "</div></div>" +
+      "<div><div class='meta-label'>Active Index</div><div class='meta-val' title='" + idxUrl + "'>" +
+      escapeHtml(rt.active_index_source || "-") + (rt.active_index_url ? (" · " + idxUrl) : "") + "</div></div>" +
+      "<div><div class='meta-label'>Editable Deps Hash</div><div class='meta-val'>" + editableHtml + "</div></div>" +
+      "</div>";
+
+    var warnings = Array.isArray(rt.warnings) ? rt.warnings : [];
+    if (warnings.length) {
+      html += "<div style='margin:8px 0;padding:8px 10px;border-radius:6px;border:1px solid rgba(245,158,11,0.35);background:var(--warn-soft);color:var(--warn-text);font-size:12px;'>";
+      warnings.forEach(function (w) {
+        html += "<div>" + escapeHtml(w) + "</div>";
+      });
+      html += "</div>";
+    }
+
+    html += "<div style='margin-top:10px;'>";
+    if (!profiles.length) {
+      html += "<div class='muted' style='margin-bottom:8px;'>No generational MVenv profiles found.</div>";
+    } else {
+      html += "<div class='table-wrap'><table><thead><tr>" +
+        "<th>Profile</th><th>Active Gen</th><th class='num'>Retired</th>" +
+        "<th class='num'>Tombstoned</th><th class='num'>GC Deferred</th>" +
+        "<th class='num'>Relink Drift</th><th>Lock</th><th class='actions-head'>Actions</th>" +
+        "</tr></thead><tbody>";
+      profiles.forEach(function (p) {
+        var driftStyle = (p.relink_drift || 0) > 0 ? " style='color:var(--warn-text);font-weight:600;'" : "";
+        var retiredCount = p.retired_count || 0;
+        var canRollback = retiredCount > 0;
+        var hashLabel = p.hash_enforced ? "hashed" : "unhashed";
+        html += "<tr>" +
+          "<td><strong>" + escapeHtml(p.profile_name) + "</strong></td>" +
+          "<td><span class='mono-trunc'>" + escapeHtml(p.active_generation_id || "-") + "</span></td>" +
+          "<td class='num'>" + escapeHtml(retiredCount) + "</td>" +
+          "<td class='num'>" + escapeHtml(p.tombstoned_count || 0) + "</td>" +
+          "<td class='num'>" + escapeHtml(p.gc_deferred_count || 0) + "</td>" +
+          "<td class='num'" + driftStyle + ">" + escapeHtml(p.relink_drift || 0) + "</td>" +
+          "<td><span class='tag'>" + escapeHtml(p.lock_mode || "uv-hashed") + " · " + hashLabel + "</span></td>" +
+          "<td class='actions-cell'><button class='secondary btn-xs' type='button' data-doctor-rollback='" +
+          escapeHtml(p.profile_name) + "'" + (canRollback ? "" : " disabled title='No retired generation available'") +
+          ">Rollback</button></td>" +
+          "</tr>";
+      });
+      html += "</tbody></table></div>";
+    }
+    html += "</div>";
+
+    var catalogAppCount = summary.catalogAppCount != null
+      ? summary.catalogAppCount
+      : ((audit.catalogApps || []).length);
+    var scannedVenvCount = summary.scannedVenvCount != null
+      ? summary.scannedVenvCount
+      : ((audit.scannedVenvs || []).length);
+    var shadowCount = summary.shadowCount || 0;
+    var managedCount = summary.managedCount || 0;
+    var totalFindings = summary.totalFindings || 0;
+    var errorCount = summary.errorCount || 0;
+    var shadowTagColor = shadowCount > 0 ? "var(--danger-text)" : "var(--ok-text)";
+    html += "<div style='margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;'>" +
+      "<span class='muted'>Shadow Pip Audit:</span>" +
+      "<span class='tag' style='color:" + shadowTagColor + ";'>shadow: " + escapeHtml(shadowCount) + "</span>" +
+      "<span class='tag'>managed: " + escapeHtml(managedCount) + "</span>" +
+      "<span class='tag'>findings: " + escapeHtml(totalFindings) + "</span>" +
+      "<span class='tag'>scanned venvs: " + escapeHtml(scannedVenvCount) + "</span>" +
+      "<span class='tag'>catalog apps: " + escapeHtml(catalogAppCount) + "</span>" +
+      (errorCount > 0 ? ("<span class='tag' style='color:var(--warn-text);'>errors: " + escapeHtml(errorCount) + "</span>") : "") +
+      "</div>";
+
+    box.className = "";
+    box.innerHTML = html;
+
+    box.querySelectorAll("[data-doctor-rollback]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var name = btn.dataset.doctorRollback;
+        runAction(async function () {
+          var res = await apiFetch("/api/v1/runtimes/mvenvs/" + encodeURIComponent(name) + "/rollback", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          var apps = (res.affected_apps || []).join(", ") || "none";
+          showToast("Rolled back " + res.mvenv + " -> " + res.generation_id + " (apps: " + apps + ")", false);
+          await loadDoctor();
+          await loadRuntimes();
+        }, { button: btn, label: "Rolling back " + name + "..." });
+      });
+    });
+  }
+
+  async function loadDoctor() {
+    cachedDoctorReport = await apiFetch("/api/v1/runtimes/doctor");
+    renderDoctorPanel();
+    return cachedDoctorReport;
+  }
+
   async function loadRuntimes(catalogSource, forceRefresh) {
     var data = await apiFetch("/api/v1/runtimes");
     cachedRuntimes = data.runtimes || [];
@@ -2289,6 +2418,41 @@
 
     var refreshRuntimesBtn = document.getElementById("btn-refresh-runtimes");
     if (refreshRuntimesBtn) refreshRuntimesBtn.addEventListener("click", function () { runAction(loadRuntimes); });
+
+    var doctorRefreshBtn = document.getElementById("btn-doctor-refresh");
+    if (doctorRefreshBtn) {
+      doctorRefreshBtn.addEventListener("click", function () {
+        runAction(loadDoctor, { button: doctorRefreshBtn, label: "Running doctor diagnostics..." });
+      });
+    }
+    var doctorGcBtn = document.getElementById("btn-doctor-gc");
+    if (doctorGcBtn) {
+      doctorGcBtn.addEventListener("click", function () {
+        runAction(async function () {
+          var res = await apiFetch("/api/v1/runtimes/mvenvs/gc", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          var items = res.results || [];
+          var deleted = 0;
+          var deferred = 0;
+          var skipped = 0;
+          items.forEach(function (it) {
+            deleted += (it.deleted || []).length;
+            deferred += (it.deferred || []).length;
+            if (it.skipped_busy) skipped += 1;
+          });
+          showToast(
+            "GC complete across " + items.length + " profile(s): deleted=" + deleted +
+            ", deferred=" + deferred + (skipped ? (", skipped_busy=" + skipped) : ""),
+            false
+          );
+          await loadDoctor();
+          await loadRuntimes();
+        }, { button: doctorGcBtn, label: "Running MVenv GC..." });
+      });
+    }
 
     var syncSharedBtn = document.getElementById("btn-sync-shared-mvenv");
     if (syncSharedBtn) {
