@@ -174,7 +174,8 @@ def check_delete_mvenv_safety(
 
 
 def _normalize_exe_path(raw_path: str | Path) -> str:
-    return os.path.normcase(os.path.normpath(str(Path(raw_path).resolve(strict=False))))
+    # Use abspath (NOT Path.resolve()) so POSIX venv bin/python symlinks are not dereferenced.
+    return os.path.normcase(os.path.normpath(os.path.abspath(str(raw_path))))
 
 
 def _safe_list_generations(

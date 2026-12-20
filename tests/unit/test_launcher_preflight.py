@@ -386,7 +386,7 @@ def test_trigger_visible_self_heal_windows_contract(monkeypatch: pytest.MonkeyPa
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(lp.sys, "platform", "win32")
-    monkeypatch.setattr(lp.sys, "executable", r"C:\venv\Scripts\pythonw.exe")
+    monkeypatch.setattr(lp.sys, "executable", str(tmp_path / "venv" / "Scripts" / "pythonw.exe"))
     monkeypatch.setattr(lp, "discover_uv_standalone", lambda: None)
     monkeypatch.setattr(subprocess, "run", _fake_run)
 

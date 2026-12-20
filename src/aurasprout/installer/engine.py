@@ -1639,8 +1639,8 @@ class SproutInstallerEngine:
 
         source_set = {s.strip() for s in source_mvenvs}
         repointed: List[str] = []
-        target_py = Path(target_rec.python_path).resolve()
-        target_venv_root = Path(target_rec.path).resolve()
+        target_py = Path(os.path.abspath(str(target_rec.python_path)))
+        target_venv_root = Path(os.path.abspath(str(target_rec.path)))
 
         for app_rec in self.registry.list_all():
             if app_rec.mvenv_name not in source_set:
@@ -1701,8 +1701,8 @@ class SproutInstallerEngine:
 
         if generation_path is not None:
             target_name = target_mvenv
-            target_venv_root = Path(generation_path).resolve()
-            target_py = venv_python_path(target_venv_root).resolve()
+            target_venv_root = Path(os.path.abspath(str(generation_path)))
+            target_py = Path(os.path.abspath(str(venv_python_path(target_venv_root))))
         else:
             target_rec = self.mvenv_manager.get_venv(target_mvenv)
             if target_rec is None:
@@ -1710,11 +1710,11 @@ class SproutInstallerEngine:
             target_name = target_rec.name
             active_gen_path = self._resolve_active_generation_path(target_name)
             if active_gen_path is not None:
-                target_venv_root = active_gen_path
-                target_py = venv_python_path(active_gen_path).resolve()
+                target_venv_root = Path(os.path.abspath(str(active_gen_path)))
+                target_py = Path(os.path.abspath(str(venv_python_path(target_venv_root))))
             else:
-                target_venv_root = Path(target_rec.path).resolve()
-                target_py = Path(target_rec.python_path).resolve()
+                target_venv_root = Path(os.path.abspath(str(target_rec.path)))
+                target_py = Path(os.path.abspath(str(target_rec.python_path)))
 
         install_root = Path(app_rec.install_path).resolve()
         manifest_candidates = []
