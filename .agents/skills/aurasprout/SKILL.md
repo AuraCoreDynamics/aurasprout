@@ -74,6 +74,7 @@ aurasprout cleanup app <appId> --json
 | **Launch Desktop Hub (`desktop`)** | `aurasprout desktop` |
 | **Launch Legacy Tkinter Hub (`tk`)** | `aurasprout tk` |
 | **Start Tier 2 IPC Bridge (`ipc`)** | `aurasprout ipc --port 0` |
+| **Start Tray & Catalog Sync Agent (`tray`)** | `aurasprout tray` |
 
 ### CLI Subcommand Reference
 
@@ -93,6 +94,7 @@ aurasprout cleanup app <appId> --json
 - `desktop`: Launch AuraSprout Desktop Hub (`pywebview` with browser fallback; `--tk` for legacy Tkinter).
 - `tk`: Launch legacy AuraSprout Tkinter Desktop Hub.
 - `ipc`: Start standalone Tier 2 loopback off-grid IPC bridge server and SQLite event store (`ops.logs.error`, `ops.lifecycle.crash`, `ops.perf.anomaly`).
+- `tray`: Start the AuraSprout system tray & background catalog sync agent.
 
 ---
 
