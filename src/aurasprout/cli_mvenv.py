@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from auraseed.mvenv.manager import MvenvManager
+from auraseed.mvenv.models import GenerationState
 
 from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.models import MvenvProfileSpec
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.installer.engine import SproutInstallerEngine
+from aurasprout.installer.mvenv_graph import compute_relink_drift
 
 
 def register_mvenv_commands(subparsers: argparse._SubParsersAction) -> None:
@@ -77,6 +79,51 @@ def register_mvenv_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     p_def.add_argument("--json", action="store_true", help="Emit JSON output")
 
+    p_rollback = mv_sub.add_parser(
+        "rollback",
+        help="Roll back a generational MVenv profile to a previous retired generation",
+    )
+    p_rollback.add_argument("name", help="MVenv profile name")
+    p_rollback.add_argument(
+        "--to",
+        default=None,
+        dest="target_generation_id",
+        help="Target retired generation ID (defaults to most recent retired generation)",
+    )
+    p_rollback.add_argument(
+        "--smoke-import",
+        nargs="+",
+        action="extend",
+        default=[],
+        dest="smoke_imports",
+        help="Module name(s) to smoke-import before promoting the rolled-back generation",
+    )
+    p_rollback.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_gc = mv_sub.add_parser(
+        "gc",
+        help="Garbage-collect stale generational MVenv builds for one profile or all profiles",
+    )
+    p_gc.add_argument(
+        "name",
+        nargs="?",
+        default=None,
+        help="Optional MVenv profile name (defaults to all generational profiles)",
+    )
+    p_gc.add_argument(
+        "--retain-retired",
+        type=int,
+        default=None,
+        dest="retain_retired_count",
+        help="Number of retired generations to keep per profile",
+    )
+    p_gc.add_argument(
+        "--blocking",
+        action="store_true",
+        help="Wait for profile file locks instead of skipping busy profiles",
+    )
+    p_gc.add_argument("--json", action="store_true", help="Emit JSON output")
+
 
 def handle_mvenv_command(args: argparse.Namespace, paths: SproutPaths) -> Optional[int]:
     """Execute ``aurasprout mvenv`` subcommands; returns ``None`` if not an mvenv command."""
@@ -88,15 +135,50 @@ def handle_mvenv_command(args: argparse.Namespace, paths: SproutPaths) -> Option
     cmd = getattr(args, "mvenv_cmd", None)
 
     if cmd == "list":
-        venvs = [r.to_dict() for r in mvenv_mgr.list_venvs()]
+        venvs = []
+        for r in mvenv_mgr.list_venvs():
+            item = r.to_dict()
+            gen_reg = (
+                mvenv_mgr.list_generations(r.name)
+                if callable(getattr(mvenv_mgr, "list_generations", None))
+                else None
+            )
+            if gen_reg is not None:
+                item["active_generation_id"] = gen_reg.active_generation_id
+                item["retired_count"] = sum(
+                    1
+                    for g in gen_reg.generations.values()
+                    if g.state == GenerationState.RETIRED.value
+                )
+                item["tombstoned_count"] = sum(
+                    1
+                    for g in gen_reg.generations.values()
+                    if g.state == GenerationState.TOMBSTONED.value
+                )
+                item["gc_deferred_count"] = sum(
+                    1 for g in gen_reg.generations.values() if g.gc_deferred
+                )
+                item["relink_drift"] = compute_relink_drift(
+                    engine.registry, mvenv_mgr, r.name
+                )
+            venvs.append(item)
         if args.json:
             print(json.dumps({"mvenvs": venvs}, indent=2))
         else:
             for v in venvs:
-                print(
+                base = (
                     f"{v['name']}  v{v.get('version', '1.0.0')}  "
                     f"py={v.get('python_version')}  pkgs={len(v.get('packages', []))}"
                 )
+                if "retired_count" in v:
+                    base += (
+                        f"  gen={v.get('active_generation_id') or '-'}"
+                        f"  retired={v.get('retired_count', 0)}"
+                        f"  tombstoned={v.get('tombstoned_count', 0)}"
+                        f"  gc_deferred={v.get('gc_deferred_count', 0)}"
+                        f"  drift={v.get('relink_drift', 0)}"
+                    )
+                print(base)
         return 0
 
     if cmd == "graph":
@@ -193,6 +275,41 @@ def handle_mvenv_command(args: argparse.Namespace, paths: SproutPaths) -> Option
             print(json.dumps(result, indent=2))
         else:
             print(spec.to_yaml())
+        return 0
+
+    if cmd == "rollback":
+        res = engine.rollback_mvenv(
+            args.name,
+            target_generation_id=args.target_generation_id,
+            smoke_imports=tuple(args.smoke_imports or ()),
+        )
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(
+                f"Rolled back {res['mvenv']} -> {res['generation_id']} "
+                f"(affected apps: {', '.join(res['affected_apps']) or 'none'})"
+            )
+        return 0
+
+    if cmd == "gc":
+        results = engine.gc_mvenvs(
+            args.name,
+            retain_retired_count=args.retain_retired_count,
+            blocking=bool(args.blocking),
+        )
+        if args.json:
+            print(json.dumps({"results": results}, indent=2))
+        else:
+            if not results:
+                print("No generational MVenv profiles found to garbage-collect.")
+            for item in results:
+                print(
+                    f"{item['profile_name']}: deleted={len(item.get('deleted') or [])} "
+                    f"deferred={len(item.get('deferred') or [])} "
+                    f"skipped_busy={item.get('skipped_busy', False)} "
+                    f"errors={len(item.get('errors') or {})}"
+                )
         return 0
 
     return None

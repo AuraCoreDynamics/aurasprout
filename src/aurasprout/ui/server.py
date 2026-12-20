@@ -32,6 +32,7 @@ from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths, split_command_tokens, validate_identifier, validate_within_root
 from aurasprout.coordination.leases import VolunteerLeaseManager
+from aurasprout.installer.doctor import run_doctor
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.pip_audit import (
     CancelToken,
@@ -132,6 +133,10 @@ class ManagementServerState:
             "finishedAt": None,
             "report": None,
         }
+        try:
+            self.installer.sweep_deferred_gc_nonblocking()
+        except Exception as exc:  # pragma: no cover - defensive startup guard
+            _LOG.debug("Deferred non-blocking MVenv GC startup sweep failed: %s", exc)
 
     def get_pip_audit_status(self) -> Dict[str, Any]:
         with self._pip_audit_lock:
@@ -1863,6 +1868,89 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 venv_path=venv_path,
                 allow_managed=allow_managed,
             )
+            self._send_json(200, res)
+            return
+
+        if method == "GET" and path == "/api/v1/runtimes/doctor":
+            raw_app = query.get("app", [None])[0]
+            app_name = str(raw_app).strip() if raw_app and str(raw_app).strip() else None
+            raw_offline = (query.get("offline", [""])[0] or "").strip().lower()
+            offline: Optional[bool]
+            if raw_offline in ("1", "true", "yes"):
+                offline = True
+            elif raw_offline in ("0", "false", "no"):
+                offline = False
+            else:
+                offline = None
+            report = run_doctor(
+                paths=st.paths,
+                mvenv_manager=st.mvenv_manager,
+                catalog_manager=st.catalog_manager,
+                sources_registry=st.sources_registry,
+                registry=st.registry,
+                app_name=app_name,
+                offline=offline,
+            )
+            self._send_json(200, report.to_dict())
+            return
+
+        if method == "POST" and path == "/api/v1/runtimes/mvenvs/gc":
+            body = self._read_json()
+            raw_prof = body.get("profile_name")
+            profile_name = (
+                str(raw_prof).strip()
+                if raw_prof is not None and str(raw_prof).strip()
+                else None
+            )
+            raw_retain = body.get("retain_retired_count")
+            if raw_retain is None:
+                retain_retired: Optional[int] = None
+            elif isinstance(raw_retain, bool):
+                raise ValueError("retain_retired_count must be an integer")
+            else:
+                retain_retired = int(raw_retain)
+            blocking = bool(body.get("blocking", False))
+            results = st.installer.gc_mvenvs(
+                profile_name,
+                retain_retired_count=retain_retired,
+                blocking=blocking,
+            )
+            self._send_json(200, {"results": results})
+            return
+
+        if (
+            method == "POST"
+            and path.startswith("/api/v1/runtimes/mvenvs/")
+            and path.endswith("/rollback")
+        ):
+            from auraseed.mvenv.generations import ProfileLockBusyError
+
+            mvenv_name = validate_identifier(
+                path[len("/api/v1/runtimes/mvenvs/") : -len("/rollback")], "name"
+            )
+            body = self._read_json()
+            raw_target = body.get("target_generation_id")
+            target_gen_id = (
+                str(raw_target).strip()
+                if raw_target is not None and str(raw_target).strip()
+                else None
+            )
+            raw_smoke = body.get("smoke_imports")
+            if raw_smoke is None:
+                smoke_imports: List[str] = []
+            elif isinstance(raw_smoke, list):
+                smoke_imports = [str(m).strip() for m in raw_smoke if str(m).strip()]
+            else:
+                raise ValueError("smoke_imports must be a list of module names")
+            try:
+                res = st.installer.rollback_mvenv(
+                    mvenv_name,
+                    target_generation_id=target_gen_id,
+                    smoke_imports=smoke_imports,
+                )
+            except ProfileLockBusyError as exc:
+                self._send_json(409, {"error": "Conflict", "detail": str(exc)})
+                return
             self._send_json(200, res)
             return
 
