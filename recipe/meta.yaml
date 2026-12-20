@@ -33,9 +33,9 @@ requirements:
 
 test:
   imports:
-    - aurasprout
-    - aurasprout.catalog
-    - aurasprout.installer
+    - aurasprout.launcher_preflight
+  commands:
+    - test -n "$PREFIX"  # [unix]
 
 about:
   home: https://auracoredynamics.com/aurasprout/

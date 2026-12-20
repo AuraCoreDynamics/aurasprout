@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -536,7 +537,7 @@ def test_legacy_adoption_and_nonblocking_gc(tmp_path: Path) -> None:
     active_gen = reg.generations[reg.active_generation_id]
     latest_rec = engine.registry.get("app-legacy")
     assert latest_rec is not None
-    assert latest_rec.python_path == str(venv_python_path(Path(active_gen.path)).resolve())
+    assert latest_rec.python_path == os.path.abspath(str(venv_python_path(Path(active_gen.path))))
     assert compute_relink_drift(engine.registry, mvenv_mgr, "legacy-prof") == 0
 
     # Unexpected OSError inside sweep_deferred_gc_nonblocking is caught cleanly
