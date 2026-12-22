@@ -477,8 +477,10 @@ def test_e2e_live_windows_sandbox_container(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    platform.system().lower() != "windows" or not shutil.which("powershell.exe"),
-    reason="Windows PowerShell required to execute Sandbox bootstrap.ps1",
+    platform.system().lower() != "windows"
+    or not shutil.which("powershell.exe")
+    or not (_REPO_ROOT.parent / "auraseed").is_dir(),
+    reason="Windows PowerShell and sibling auraseed checkout required for Sandbox bootstrap.ps1 zip E2E",
 )
 def test_e2e_sandbox_bootstrap_ps1_zip_installer(tmp_path: Path) -> None:
     """Execute Sandbox bootstrap.ps1 using install_method='zip' end-to-end."""
