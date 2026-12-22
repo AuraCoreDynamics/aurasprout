@@ -519,7 +519,7 @@ def install_standalone(
                         [
                             str(venv_py),
                             "-c",
-                            "import auraseed, pydantic, httpx, setuptools, webview, pystray, PIL",
+                            "import auraseed, pydantic, httpx, setuptools, wheel, webview, pystray, PIL",
                         ],
                         env=venv_env,
                         stdin=subprocess.DEVNULL,
