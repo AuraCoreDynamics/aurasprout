@@ -33,6 +33,7 @@ requirements:
 
 test:
   imports:
+    - aurasprout
     - aurasprout.launcher_preflight
   commands:
     - test -n "$PREFIX"  # [unix]

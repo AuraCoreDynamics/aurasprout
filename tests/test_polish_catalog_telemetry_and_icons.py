@@ -112,7 +112,7 @@ def test_client_telemetry_headers_and_web_catalog_server_tracking(tmp_path: Path
                 "X-Forwarded-For": "203.0.113.42, 10.0.0.1",
                 "X-AuraSprout-Client-Id": "second-machine-hash-0002",
                 "X-AuraSprout-OS": "Linux 6.8.0 (x86_64)",
-                "X-AuraSprout-Python": "3.11.9",
+                "X-AuraSprout-Python": "3.99.9",
                 "X-AuraSprout-Version": "0.1.1",
             },
             timeout=5.0,
@@ -125,7 +125,7 @@ def test_client_telemetry_headers_and_web_catalog_server_tracking(tmp_path: Path
         assert stats["uniqueClients"] == 2
         assert stats["totalChecks"] == 3
         assert stats["byPythonVersion"][platform.python_version()] == 1
-        assert stats["byPythonVersion"]["3.11.9"] == 1
+        assert stats["byPythonVersion"]["3.99.9"] == 1
         assert stats["byOs"]["Linux 6.8.0 (x86_64)"] == 1
         ips = {item["clientId"]: item["ipAddress"] for item in stats["recentChecks"]}
         assert ips["second-machine-hash-0002"] == "203.0.113.42"
@@ -279,7 +279,6 @@ def test_http_web_catalog_full_e2e_auto_sync_download_and_cli_stats(
     # 2. Serve catalog via Python CatalogWebServer with SQLite telemetry DB
     db_path = tmp_path / "e2e_telemetry.db"
     client_paths = SproutPaths(cell_root=tmp_path / "cli_cell", user_root=tmp_path / "cli_user")
-    reg = CatalogSourcesRegistry(paths=client_paths)
 
     with CatalogWebServer(
         cat_dir,
@@ -288,7 +287,8 @@ def test_http_web_catalog_full_e2e_auto_sync_download_and_cli_stats(
         db_path=db_path,
         enable_stats_endpoint=True,
     ) as web_srv:
-        # Attach live HTTP web catalog as default source
+        # Attach live HTTP web catalog as sole default source (no external network dependency)
+        reg = CatalogSourcesRegistry(paths=client_paths, default_source_url=web_srv.base_url)
         reg.attach_source(web_srv.base_url, label="Live E2E Web Catalog", set_default=True)
 
         # 3. Start ManagementServerState with fast auto-sync pointing at CatalogWebServer

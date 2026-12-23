@@ -132,3 +132,44 @@ def test_wheel_build_includes_openapi_static_and_preflight(tmp_path: Path) -> No
             line.lower().startswith("requires-dist: uv") and "; extra ==" not in line
             for line in req_lines
         )
+
+
+def test_package_root_and_preflight_import_without_auraseed() -> None:
+    """Mirror Conda test env: importing aurasprout and launcher_preflight must not need auraseed."""
+    probe = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(_REPO_ROOT / 'src')!r})\n"
+        "class _Block:\n"
+        "  def find_spec(self, name, path, target=None):\n"
+        "    if name == 'auraseed' or name.startswith('auraseed.'):\n"
+        "      raise ModuleNotFoundError('blocked auraseed')\n"
+        "    return None\n"
+        "sys.meta_path.insert(0, _Block())\n"
+        "import aurasprout, aurasprout.launcher_preflight\n"
+        "print('OK')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"lazy root import failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "OK" in proc.stdout
+
+
+def test_engine_never_dereferences_venv_python_symlinks() -> None:
+    """POSIX venv bin/python is a symlink; .resolve() installs packages into host Python."""
+    engine_text = (_REPO_ROOT / "src" / "aurasprout" / "installer" / "engine.py").read_text(
+        encoding="utf-8"
+    )
+    forbidden = (
+        "Path(python_exe).resolve()",
+        "Path(mvenv_rec.python_path).resolve()",
+        "Path(record.python_path).resolve()",
+    )
+    for snippet in forbidden:
+        assert snippet not in engine_text, (
+            f"engine.py must use os.path.abspath(...) instead of {snippet} "
+            f"to avoid dereferencing Linux/macOS venv symlinks"
+        )

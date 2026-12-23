@@ -146,7 +146,7 @@ def test_e2e_git_catalog_push_pull_install_and_api_refresh(
 
     # 2. Consumer node attaches the Git repo (filesystem path & file:// URI) and starts local API
     cons_paths = SproutPaths(cell_root=tmp_path / "cons_cell", user_root=tmp_path / "cons_user")
-    cons_sources = CatalogSourcesRegistry(paths=cons_paths)
+    cons_sources = CatalogSourcesRegistry(paths=cons_paths, default_source_url=str(bare_remote))
     attached = cons_sources.attach_source(
         str(bare_remote), label="Offline GitLab Catalog", branch="main"
     )

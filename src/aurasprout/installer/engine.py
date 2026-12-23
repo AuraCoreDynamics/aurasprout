@@ -278,7 +278,7 @@ class SproutInstallerEngine:
         )
         try:
             res = subprocess.run(
-                [str(Path(python_exe).resolve()), "-c", probe],
+                [os.path.abspath(str(python_exe)), "-c", probe],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -297,7 +297,7 @@ class SproutInstallerEngine:
         cwd: Optional[Path] = None,
         timeout: int = 300,
     ) -> None:
-        cmd = [str(Path(python_exe).resolve()), "-m", "pip", *args]
+        cmd = [os.path.abspath(str(python_exe)), "-m", "pip", *args]
         env = os.environ.copy()
         if not env.get("PIP_CACHE_DIR"):
             local_app = env.get("LOCALAPPDATA", "").strip()
@@ -366,7 +366,7 @@ class SproutInstallerEngine:
             "AURASEED_HOOK": hook_name,
         }
         env.update(hook_env)
-        cmd = [str(Path(python_exe).resolve()), str(Path(hook_script).resolve())]
+        cmd = [os.path.abspath(str(python_exe)), str(Path(hook_script).resolve())]
         try:
             hook_text = hook_script.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -842,7 +842,7 @@ class SproutInstallerEngine:
         mvenv_rec = self._ensure_mvenv(
             manifest, mvenv_name, base_python, sovereign=sovereign, mvenv_profile=mvenv_profile
         )
-        python_exe = Path(mvenv_rec.python_path).resolve()
+        python_exe = Path(os.path.abspath(str(mvenv_rec.python_path)))
         assigned_port = int(port or manifest.distribution.default_port or 8000)
 
         artifacts_target = version_dir / "artifacts"
@@ -1492,9 +1492,9 @@ class SproutInstallerEngine:
         record.previous_versions = updated_prev
         if record.launchers:
             python_exe = (
-                Path(record.python_path).resolve()
+                Path(os.path.abspath(str(record.python_path)))
                 if record.python_path
-                else Path(sys.executable).resolve()
+                else Path(os.path.abspath(str(sys.executable)))
             )
             entrypoint_cmd = manifest.distribution.entrypoint_command or (
                 manifest.gui_entry_points[0].entry_command if manifest.gui_entry_points else safe_id
@@ -2308,7 +2308,7 @@ class SproutInstallerEngine:
         mvenv_rec = self._ensure_mvenv(
             manifest, mvenv_name, base_python, sovereign=True, mvenv_profile=mvenv_profile
         )
-        python_exe = Path(mvenv_rec.python_path).resolve()
+        python_exe = Path(os.path.abspath(str(mvenv_rec.python_path)))
         assigned_port = int(
             port
             or (existing_record.port if existing_record else None)
