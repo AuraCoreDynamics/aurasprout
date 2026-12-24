@@ -17,6 +17,7 @@ from aurasprout.cli_catalog import (
 )
 from aurasprout.cli_contracts import handle_contracts_command, register_contracts_commands
 from aurasprout.cli_mvenv import handle_mvenv_command, register_mvenv_commands
+from aurasprout.cli_secrets import handle_secret_command, register_secret_commands
 from aurasprout.cli_volunteer import handle_volunteer_command, register_volunteer_commands
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.logging_setup import configure_logging
@@ -56,6 +57,7 @@ def _build_parser() -> argparse.ArgumentParser:
     register_audit_commands(subparsers)
     register_contracts_commands(subparsers)
     register_mvenv_commands(subparsers)
+    register_secret_commands(subparsers)
     register_volunteer_commands(subparsers)
     register_demo_commands(subparsers)
 
@@ -315,6 +317,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return res
 
     res = handle_mvenv_command(args, paths)
+    if res is not None:
+        return res
+
+    res = handle_secret_command(args, paths)
     if res is not None:
         return res
 

@@ -43,6 +43,7 @@ from aurasprout.installer.autostart import resolve_entry_point_invocation, windo
 from aurasprout.installer.contract_launch import compose_launch_env, should_compose_contracts
 from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
 from aurasprout.ipc.server import IpcBridgeServer
+from aurasprout.secrets.store import SproutSecretStore
 from aurasprout.storage.mutex import _is_pid_alive
 
 _LOG = logging.getLogger(__name__)
@@ -500,6 +501,7 @@ class ManagedProcessState:
     allow_local_override: bool = False
     persisted_only: bool = False
     _stopping: bool = False
+    _mas_ipc_token: Optional[str] = field(default=None, repr=False)
     _exit_done: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def __post_init__(self) -> None:
@@ -569,14 +571,22 @@ class SproutSupervisor:
         ipc_server: Optional[IpcBridgeServer] = None,
         mvenv_manager: Optional[MvenvManager] = None,
         runtime_log_level: str = "INFO",
+        secret_store: Optional[SproutSecretStore] = None,
     ) -> None:
         self.paths = paths or SproutPaths()
         self.registry = registry or InstalledAppsRegistry(paths=self.paths)
         self._mvenv_manager = mvenv_manager
         self.runtime_log_level = self._normalize_log_level(runtime_log_level)
+        self.secret_store = secret_store or (
+            ipc_server.state.secret_store
+            if ipc_server is not None
+            else SproutSecretStore(paths=self.paths)
+        )
         self._owns_ipc = ipc_server is None
         self.ipc_server = ipc_server or IpcBridgeServer(
-            paths=self.paths, mode_resolver=self._resolve_mas_mode
+            paths=self.paths,
+            mode_resolver=self._resolve_mas_mode,
+            secret_store=self.secret_store,
         )
         self._lock = threading.RLock()
         self._processes: Dict[str, ManagedProcessState] = {}
@@ -962,6 +972,20 @@ class SproutSupervisor:
             if port is not None and "{port}" in raw_args:
                 raw_args = raw_args.replace("{port}", str(int(port)))
             args = split_command_tokens(raw_args) if raw_args else []
+            if py_cfg.service_class:
+                allowed = ",".join(svc.required_secrets or [])
+                return [
+                    target_py,
+                    "-m",
+                    "aurasprout.supervisor.python_proxy_worker",
+                    "--service-class",
+                    py_cfg.service_class,
+                    "--mas-id",
+                    svc.mas_id,
+                    "--allowed-secrets",
+                    allowed,
+                    *args,
+                ], cwd
             if py_cfg.script_path:
                 script = validate_within_root(cwd, py_cfg.script_path)
                 return [target_py, str(script), *args], cwd
@@ -1090,6 +1114,17 @@ class SproutSupervisor:
         svc_env = self._resolve_mas_environment(target_svc)
         if extra_env:
             svc_env.update(extra_env)
+        if (
+            target_svc.runtime == "Python"
+            and target_svc.python_config is not None
+            and target_svc.python_config.service_class
+        ):
+            # Ensure aurasprout's own package root is importable inside isolated app mvenvs
+            # and the app's src_root is importable for the declared serviceClass module.
+            aurasprout_src = str(Path(__file__).resolve().parents[2])
+            existing_pp = svc_env.get("PYTHONPATH") or os.environ.get("PYTHONPATH", "")
+            pp_parts = [p for p in [str(src_root), aurasprout_src, existing_pp] if p]
+            svc_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
         svc_env.setdefault("AURASPROUT_APP_ID", app.app_id)
         svc_env.setdefault("AURASPROUT_INSTALL_DIR", str(Path(app.install_path).resolve()))
         if assigned_port is not None:
@@ -1135,6 +1170,7 @@ class SproutSupervisor:
             port=assigned_port,
             allow_local_override=bool(allow_local_override and not vol_enabled),
             sandbox_no_ipc=(target_svc.runtime == "WrappedTask"),
+            allowed_secrets=list(target_svc.required_secrets or []),
         )
 
     def start_process(
@@ -1155,6 +1191,7 @@ class SproutSupervisor:
         allow_local_override: bool = False,
         instance_id: Optional[str] = None,
         sandbox_no_ipc: bool = False,
+        allowed_secrets: Optional[List[str]] = None,
     ) -> ManagedProcessState:
         safe_mas = validate_identifier(mas_id, "masId")
         safe_app = validate_identifier(app_id, "appId")
@@ -1221,6 +1258,7 @@ class SproutSupervisor:
         env["AURAGRID_MAS_ID"] = safe_mas
         env["AURAGRID_NODE_ID"] = self.ipc_server.state.node_id
         env["AURAGRID_MAS_MODE"] = effective_mode
+        mas_ipc_token: Optional[str] = None
         if sandbox_no_ipc:
             for ipc_var in (
                 "AURAGRID_LOCAL_URL",
@@ -1232,7 +1270,13 @@ class SproutSupervisor:
         else:
             env["AURAGRID_LOCAL_URL"] = self.ipc_server.base_url
             env["AURAGRID_IPC_PORT"] = str(self.ipc_server.port)
-            env["AURAGRID_IPC_TOKEN"] = self.ipc_server.ipc_token
+            if allowed_secrets is not None:
+                mas_ipc_token = self.ipc_server.state.register_mas_token(
+                    safe_mas, allowed_secrets
+                )
+                env["AURAGRID_IPC_TOKEN"] = mas_ipc_token
+            else:
+                env["AURAGRID_IPC_TOKEN"] = self.ipc_server.ipc_token
             if fencing_token is not None:
                 env["AURAGRID_FENCING_TOKEN"] = str(fencing_token)
             else:
@@ -1283,6 +1327,7 @@ class SproutSupervisor:
             cwd=str(resolved_cwd) if resolved_cwd else None,
             extra_args=list(extra_args or []),
             allow_local_override=bool(allow_local_override),
+            _mas_ipc_token=mas_ipc_token,
         )
         with self._lock:
             self._processes[safe_mas] = state
@@ -1413,6 +1458,9 @@ class SproutSupervisor:
         st._stopping = True
         _terminate_pid_or_proc(st.process, st.pid, force=force, timeout=timeout)
         st._exit_done.wait(timeout=2.0)
+        if st._mas_ipc_token:
+            self.ipc_server.state.revoke_mas_token(st._mas_ipc_token)
+            st._mas_ipc_token = None
 
         if st.mode != "LocalOnly" and st.fencing_token is not None:
             self.ipc_server.state.lease_manager.release_lease(

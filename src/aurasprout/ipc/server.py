@@ -17,12 +17,13 @@ import threading
 import urllib.parse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from aurasprout import __version__
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.coordination.batches import CollaborativeBatchCoordinator
 from aurasprout.coordination.leases import VolunteerLeaseManager
+from aurasprout.secrets.store import SecretVaultError, SproutSecretStore
 from aurasprout.storage.cell_state import (
     CellConfigManager,
     FencedStorageManager,
@@ -70,6 +71,7 @@ class IpcBridgeState:
         node_id: Optional[str] = None,
         mode_resolver: Optional[Callable[[str], str]] = None,
         bind_host: str = "localhost",
+        secret_store: Optional[SproutSecretStore] = None,
     ) -> None:
         self.paths = paths or SproutPaths()
         self.ipc_token = (
@@ -95,13 +97,44 @@ class IpcBridgeState:
             paths=self.paths,
             fencing_validator=self.lease_manager.is_valid_fencing_token,
         )
+        self.secret_store = secret_store or SproutSecretStore(paths=self.paths)
 
         self._lock = threading.Lock()
+        self._mas_tokens: Dict[str, Tuple[str, frozenset[str]]] = {}
         self.tattles: List[Dict[str, Any]] = []
         self.local_service_ports: Dict[str, Dict[str, Any]] = {}
         self.chaos_gossip_suspended = False
         self.chaos_storage_fault_enabled = False
         self.chaos_network_faults: Dict[str, Dict[str, Any]] = {}
+
+    def register_mas_token(self, mas_id: str, allowed_secrets: Iterable[str]) -> str:
+        """Mint a per-MAS IPC token scoped strictly to ``allowed_secrets`` (read-only)."""
+        token = secrets.token_urlsafe(32)
+        allowset = frozenset(s.strip() for s in allowed_secrets if s and s.strip())
+        with self._lock:
+            self._mas_tokens[token] = (mas_id, allowset)
+        return token
+
+    def revoke_mas_token(self, token: Optional[str]) -> None:
+        if not token:
+            return
+        with self._lock:
+            self._mas_tokens.pop(token, None)
+
+    def authenticate_token(
+        self, presented: str
+    ) -> Tuple[bool, Optional[str], Optional[frozenset[str]]]:
+        """Validate IPC token; returns ``(ok, mas_id_or_none, allowed_secrets_or_none)``."""
+        if not presented:
+            return False, None, None
+        if hmac.compare_digest(presented, self.ipc_token):
+            return True, None, None
+        with self._lock:
+            snapshot = list(self._mas_tokens.items())
+        for tok, (mas_id, allowset) in snapshot:
+            if hmac.compare_digest(presented, tok):
+                return True, mas_id, allowset
+        return False, None, None
 
     def resolve_mode(self, mas_id: str) -> str:
         if self.mode_resolver is not None:
@@ -211,11 +244,14 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             or self.headers.get("X-AuraGrid-Ipc-Token")
             or ""
         )
-        if not hmac.compare_digest(token, self.bridge.ipc_token):
+        ok, mas_id, allowed = self.bridge.authenticate_token(token)
+        if not ok:
             self._send_json(
                 401, {"error": "Unauthorized", "message": "Missing or invalid X-AuraGrid-IPC-Token"}
             )
             return False
+        self._auth_mas_id = mas_id
+        self._auth_allowed_secrets = allowed
         return True
 
     def _parse_fencing_token(self, query: Dict[str, List[str]]) -> Optional[int]:
@@ -258,6 +294,8 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "NotFound", "message": str(exc), "path": path})
         except FencingError as exc:
             self._send_json(403, {"error": "FencingRejected", "message": str(exc), "path": path})
+        except SecretVaultError as exc:
+            self._send_json(500, {"error": "SecretVaultError", "message": str(exc), "path": path})
         except ValueError as exc:
             self._send_json(400, {"error": "BadRequest", "message": str(exc), "path": path})
         except Exception as exc:
@@ -297,6 +335,79 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
                 removed = b.config_manager.delete(key, node_id=b.node_id)
                 if not removed:
                     self._send_json(404, {"error": "NotFound", "message": f"Key {key!r} not found"})
+                    return
+                self._send_json(200, {"removed": True})
+                return
+
+        # Cell Secrets (install-pinned encrypted vault; never leaks plaintext in list/PUT)
+        if method == "GET" and path == "/cell/secrets":
+            items = b.secret_store.list_metadata()
+            allowed = getattr(self, "_auth_allowed_secrets", None)
+            if allowed is not None:
+                items = [item for item in items if item.get("name") in allowed]
+            self._send_json(200, items)
+            return
+        if path.startswith("/cell/secrets/"):
+            secret_name = path[len("/cell/secrets/") :]
+            if not secret_name:
+                raise ValueError("Secret name must be non-empty")
+            allowed = getattr(self, "_auth_allowed_secrets", None)
+            auth_mas_id = getattr(self, "_auth_mas_id", None)
+            if method == "GET":
+                if allowed is not None and secret_name not in allowed:
+                    self._send_json(
+                        403,
+                        {
+                            "error": "Forbidden",
+                            "message": (
+                                f"MAS {auth_mas_id!r} is not authorized to read secret "
+                                f"{secret_name!r} (declare it in services[].requiredSecrets)"
+                            ),
+                        },
+                    )
+                    return
+                record = b.secret_store.get(secret_name)
+                if record is None:
+                    self._send_json(
+                        404, {"error": "NotFound", "message": f"Secret {secret_name!r} not found"}
+                    )
+                    return
+                self._send_json(200, record)
+                return
+            if method == "PUT":
+                if allowed is not None:
+                    self._send_json(
+                        403,
+                        {
+                            "error": "Forbidden",
+                            "message": "Per-MAS IPC tokens cannot write secrets",
+                        },
+                    )
+                    return
+                body = self._read_json()
+                if "value" not in body or not isinstance(body["value"], str):
+                    raise ValueError("PUT /cell/secrets/{name} requires string field 'value'")
+                existed = any(
+                    item["name"] == secret_name for item in b.secret_store.list_metadata()
+                )
+                meta = b.secret_store.set(secret_name, body["value"])
+                self._send_json(200 if existed else 201, meta)
+                return
+            if method == "DELETE":
+                if allowed is not None:
+                    self._send_json(
+                        403,
+                        {
+                            "error": "Forbidden",
+                            "message": "Per-MAS IPC tokens cannot delete secrets",
+                        },
+                    )
+                    return
+                removed = b.secret_store.delete(secret_name)
+                if not removed:
+                    self._send_json(
+                        404, {"error": "NotFound", "message": f"Secret {secret_name!r} not found"}
+                    )
                     return
                 self._send_json(200, {"removed": True})
                 return
@@ -537,6 +648,20 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/cell/registry/discover":
             svc_name = query.get("serviceName", [""])[0]
             self._send_json(200, {"endpoints": b.registry_manager.discover(svc_name)})
+            return
+        if method == "POST" and path == "/cell/registry/register":
+            body = self._read_json()
+            saved = b.registry_manager.register(body)
+            self._send_json(200, saved)
+            return
+        if method == "POST" and path == "/cell/registry/unregister":
+            body = self._read_json()
+            svc_name = str(body.get("serviceName") or "")
+            node_id = str(body.get("nodeId") or b.node_id)
+            if not svc_name:
+                raise ValueError("POST /cell/registry/unregister requires 'serviceName'")
+            b.registry_manager.unregister_node_service(svc_name, node_id)
+            self._send_json(200, {"removed": True, "serviceName": svc_name, "nodeId": node_id})
             return
         if path == "/cell/registry/services":
             if method == "GET":
@@ -779,6 +904,7 @@ class IpcBridgeServer:
         ipc_token: Optional[str] = None,
         node_id: Optional[str] = None,
         mode_resolver: Optional[Callable[[str], str]] = None,
+        secret_store: Optional[SproutSecretStore] = None,
     ) -> None:
         if host not in ("127.0.0.1", "localhost", "::1"):
             raise ValueError(f"Tier 2 IPC bridge must bind strictly to loopback, got {host!r}")
@@ -789,6 +915,7 @@ class IpcBridgeServer:
             node_id=node_id,
             mode_resolver=mode_resolver,
             bind_host=self.host,
+            secret_store=secret_store,
         )
         self._httpd = ThreadingHTTPServer((self.host, int(port)), _IpcRequestHandler)
         self._httpd.daemon_threads = True

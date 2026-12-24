@@ -114,6 +114,7 @@ class GuiEntryPoint:
 @dataclass
 class PythonMasConfig:
     script_path: Optional[str] = None
+    service_class: Optional[str] = None
     working_directory: Optional[str] = None
     arguments: Optional[str] = None
     python_executable: str = "python"
@@ -125,6 +126,7 @@ class PythonMasConfig:
         raw_env = data.get("environment") or {}
         return cls(
             script_path=data.get("scriptPath") or data.get("script_path"),
+            service_class=data.get("serviceClass") or data.get("service_class"),
             working_directory=data.get("workingDirectory") or data.get("working_directory"),
             arguments=data.get("arguments"),
             python_executable=str(
@@ -145,6 +147,8 @@ class PythonMasConfig:
         payload: Dict[str, Any] = {"pythonExecutable": self.python_executable}
         if self.script_path is not None:
             payload["scriptPath"] = self.script_path
+        if self.service_class is not None:
+            payload["serviceClass"] = self.service_class
         if self.working_directory is not None:
             payload["workingDirectory"] = self.working_directory
         if self.arguments is not None:
@@ -300,6 +304,7 @@ class MasDefinition:
     manifest_directory: Optional[str] = None
     preferred_instruction_sets: List[str] = field(default_factory=list)
     metadata_requirements: Dict[str, str] = field(default_factory=dict)
+    required_secrets: List[str] = field(default_factory=list)
     appraisal_threshold: Optional[float] = None
     remoting: Optional[Dict[str, Any]] = None
     python_config: Optional[PythonMasConfig] = None
@@ -344,6 +349,9 @@ class MasDefinition:
             metadata_requirements={
                 str(k): str(v) for k, v in (data.get("metadataRequirements") or {}).items()
             },
+            required_secrets=[
+                str(s) for s in (data.get("requiredSecrets") or data.get("required_secrets") or [])
+            ],
             appraisal_threshold=data.get("appraisalThreshold"),
             remoting=data.get("remoting"),
             python_config=py_cfg,
@@ -371,6 +379,8 @@ class MasDefinition:
             payload["preferredInstructionSets"] = list(self.preferred_instruction_sets)
         if self.metadata_requirements:
             payload["metadataRequirements"] = dict(self.metadata_requirements)
+        if self.required_secrets:
+            payload["requiredSecrets"] = list(self.required_secrets)
         if self.appraisal_threshold is not None:
             payload["appraisalThreshold"] = float(self.appraisal_threshold)
         if self.remoting is not None:

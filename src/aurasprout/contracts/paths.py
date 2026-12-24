@@ -301,6 +301,18 @@ class SproutPaths:
         return self.user_root / "logs"
 
     @property
+    def secrets_dir(self) -> Path:
+        return self.user_root / "secrets"
+
+    @property
+    def secrets_vault_file(self) -> Path:
+        return self.secrets_dir / "vault.enc"
+
+    @property
+    def secrets_key_file(self) -> Path:
+        return self.secrets_dir / ".vault.key"
+
+    @property
     def app_log_file(self) -> Path:
         return self.logs_dir / "aurasprout.log"
 
