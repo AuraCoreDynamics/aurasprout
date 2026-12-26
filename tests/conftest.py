@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import shutil
 import sys
@@ -26,13 +27,22 @@ os.environ["PYTHONPATH"] = os.pathsep.join(paths_to_add)
 TEST_START_MENU_SUBFOLDER = f"AuraCore-Test-{os.getpid()}"
 os.environ.setdefault("AURASPROUT_START_MENU_SUBFOLDER", TEST_START_MENU_SUBFOLDER)
 
-# If auragrid is not installed, import stub into sys.modules
+# If auragrid is not installed, load the local stub directly to avoid colliding
+# with any unrelated ``tests`` package installed in site-packages.
 try:
     import auragrid  # noqa: F401
 except ImportError:
-    import tests.stubs.auragrid as auragrid_stub
-
+    stub_init = STUBS_DIR / "auragrid" / "__init__.py"
+    spec = importlib.util.spec_from_file_location(
+        "auragrid",
+        stub_init,
+        submodule_search_locations=[str(stub_init.parent)],
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load auragrid stub from {stub_init}")
+    auragrid_stub = importlib.util.module_from_spec(spec)
     sys.modules["auragrid"] = auragrid_stub
+    spec.loader.exec_module(auragrid_stub)
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:

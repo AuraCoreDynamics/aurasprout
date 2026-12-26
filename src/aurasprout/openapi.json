@@ -1,124 +1,206 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "AuraGrid & AuraSprout Loopback IPC Bridge API",
-    "version": "4.4.0",
-    "description": "Canonical OpenAPI 3.1 contract for the loopback HTTP/IPC bridge (/health, /api/health, /ready, /cell/*) shared by AuraGrid (.NET 10), auragrid-py, and AuraSprout."
+    "title": "AuraSprout Local Management Portal API",
+    "version": "0.4.0",
+    "description": "OpenAPI 3.1 contract for AuraSprout's loopback user-space management server consumed by the Tray app, CLI, and Tier-3 browser Web UI."
   },
   "servers": [
     {
       "url": "http://127.0.0.1:0",
-      "description": "Local loopback IPC bridge configured via AURAGRID_IPC_PORT / AURAGRID_LOCAL_URL"
+      "description": "Localhost Tier-3 loopback management HTTP server"
     }
   ],
   "security": [
-    { "IpcTokenHeader": [] }
+    {
+      "SessionCookie": [],
+      "CsrfHeader": []
+    }
   ],
   "paths": {
-    "/health": {
+    "/api/health": {
       "get": {
         "summary": "Liveness check",
         "security": [],
         "responses": {
           "200": {
-            "description": "Process alive",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthStatus" } } }
+            "description": "Healthy management server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementHealthResponse"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/api/health": {
+    "/api/v1/health": {
       "get": {
-        "summary": "Node health status check",
+        "summary": "Versioned health check",
         "security": [],
         "responses": {
           "200": {
-            "description": "Healthy response",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthStatus" } } }
+            "description": "Healthy management server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementHealthResponse"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/ready": {
-      "get": {
-        "summary": "Readiness probe",
+    "/api/v1/auth/session": {
+      "post": {
+        "summary": "Exchange ephemeral #fragment token for HttpOnly SameSite=Strict session cookie and CSRF token",
         "security": [],
-        "responses": {
-          "200": {
-            "description": "Bridge ready to serve MAS requests",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthStatus" } } }
-          }
-        }
-      }
-    },
-    "/cell/config": {
-      "get": {
-        "summary": "Get all cell configuration keys and metadata",
-        "responses": {
-          "200": {
-            "description": "Configuration map and metadata",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellConfigAllResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/config/_metadata": {
-      "get": {
-        "summary": "Get cell configuration metadata",
-        "responses": {
-          "200": {
-            "description": "Configuration state metadata",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellConfigMetadata" } } }
-          }
-        }
-      }
-    },
-    "/cell/config/{key}": {
-      "parameters": [
-        { "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Get cell configuration value by key",
-        "responses": {
-          "200": {
-            "description": "Configuration value",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellConfigValueResponse" } } }
-          },
-          "404": { "description": "Key not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
-        }
-      },
-      "put": {
-        "summary": "Set cell configuration key",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellConfigValueRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionExchangeRequest"
+              }
+            }
+          }
         },
         "responses": {
-          "204": { "description": "Updated" }
+          "200": {
+            "description": "Session initialized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionExchangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps": {
+      "get": {
+        "summary": "List locally installed applications and their services",
+        "responses": {
+          "200": {
+            "description": "Installed application list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledAppsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/install": {
+      "post": {
+        "summary": "Install an application from a local package path or catalog entry",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallAppRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Installed application metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledAppSummary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/install-jobs": {
+      "get": {
+        "summary": "List all asynchronous install/update operations",
+        "responses": {
+          "200": {
+            "description": "List of install/update jobs sorted newest-first"
+          }
+        }
+      }
+    },
+    "/api/v1/self/restart": {
+      "post": {
+        "summary": "Relaunch the AuraSprout Desktop Hub after a standalone self-update",
+        "responses": {
+          "202": {
+            "description": "Restart scheduled"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appId}": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get details of an installed application",
+        "responses": {
+          "200": {
+            "description": "Installed application details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledAppSummary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "App not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
         }
       },
       "delete": {
-        "summary": "Delete cell configuration key",
+        "summary": "Uninstall an application",
         "responses": {
           "200": {
-            "description": "Removed",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RemovedResponse" } } }
-          },
-          "404": { "description": "Key not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
-        }
-      }
-    },
-    "/cell/secrets": {
-      "get": {
-        "summary": "List secret metadata only (never returns secret values)",
-        "responses": {
-          "200": {
-            "description": "Secret metadata list",
+            "description": "Uninstalled",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": { "$ref": "#/components/schemas/SecretMetadata" }
+                  "$ref": "#/components/schemas/UninstallAppResponse"
                 }
               }
             }
@@ -126,73 +208,144 @@
         }
       }
     },
-    "/cell/secrets/{name}": {
+    "/api/v1/apps/{appId}/launch": {
       "parameters": [
-        { "name": "name", "in": "path", "required": true, "schema": { "type": "string", "minLength": 1 } }
-      ],
-      "get": {
-        "summary": "Get secret value and metadata by logical name",
-        "responses": {
-          "200": {
-            "description": "Secret value and metadata",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SecretValueResponse" } } }
-          },
-          "404": {
-            "description": "Secret not found",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
-      },
-      "put": {
-        "summary": "Store or update a secret (returns metadata only; never echoes plaintext value)",
+      ],
+      "post": {
+        "summary": "Launch GUI entrypoint or LocalOnly service for appId",
         "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SecretValueRequest" } } }
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaunchAppRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
-            "description": "Secret updated (metadata only)",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SecretMetadata" } } }
+            "description": "Launch confirmation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchAppResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog": {
+      "get": {
+        "summary": "Query unified application catalog entries across attached sources",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           },
-          "201": {
-            "description": "Secret created (metadata only)",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SecretMetadata" } } }
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stable",
+                "preview",
+                "canary",
+                "nightly"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog query results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogQueryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/sources": {
+      "get": {
+        "summary": "List attached catalog sources",
+        "responses": {
+          "200": {
+            "description": "Attached catalog sources",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSourcesResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Attach or update a catalog source",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogSourceItem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSourceItem"
+                }
+              }
+            }
           }
         }
       },
       "delete": {
-        "summary": "Delete a secret by logical name",
-        "responses": {
-          "200": {
-            "description": "Removed",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RemovedResponse" } } }
-          },
-          "204": {
-            "description": "Removed"
-          },
-          "404": {
-            "description": "Secret not found",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/members": {
-      "get": {
-        "summary": "List cell members",
+        "summary": "Detach a catalog source by URL query parameter or JSON body",
         "parameters": [
-          { "name": "includeUnhealthy", "in": "query", "required": false, "schema": { "type": "boolean", "default": false } }
+          {
+            "name": "url",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
-            "description": "Member list or array of CellMember objects",
+            "description": "Detached source status",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    { "$ref": "#/components/schemas/CellMembersResponse" },
-                    { "type": "array", "items": { "$ref": "#/components/schemas/CellMember" } }
-                  ]
+                  "$ref": "#/components/schemas/RemoveCatalogSourceResponse"
                 }
               }
             }
@@ -200,127 +353,65 @@
         }
       }
     },
-    "/cell/members/_healthy-count": {
-      "get": {
-        "summary": "Get healthy cell member count",
-        "responses": {
-          "200": {
-            "description": "Count payload",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthyCountResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/members/_metadata": {
-      "get": {
-        "summary": "Get cell membership metadata",
-        "responses": {
-          "200": {
-            "description": "Membership metadata",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellMembershipMetadata" } } }
-          }
-        }
-      }
-    },
-    "/cell/members/{nodeId}": {
-      "parameters": [
-        { "name": "nodeId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Get member information by nodeId",
-        "responses": {
-          "200": {
-            "description": "Member details",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellMember" } } }
-          },
-          "404": { "description": "Member not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
-        }
-      }
-    },
-    "/cell/local-node": {
-      "get": {
-        "summary": "Get local node membership record",
-        "responses": {
-          "200": {
-            "description": "Local node details",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellMember" } } }
-          }
-        }
-      }
-    },
-    "/cell/governance/can-deploy": {
+    "/api/v1/catalog/publish": {
       "post": {
-        "summary": "Evaluate deployment permission",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GovernanceAppRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Governance decision",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GovernanceDecision" } } }
-          }
-        }
-      }
-    },
-    "/cell/governance/can-remove": {
-      "post": {
-        "summary": "Evaluate removal permission",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GovernanceAppRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Governance decision",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GovernanceDecision" } } }
-          }
-        }
-      }
-    },
-    "/cell/governance/can-reconfigure": {
-      "post": {
-        "summary": "Evaluate reconfiguration permission",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GovernanceResourceRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Governance decision",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GovernanceDecision" } } }
-          }
-        }
-      }
-    },
-    "/cell/governance/roles/{userId}": {
-      "parameters": [
-        { "name": "userId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Get roles assigned to userId",
-        "responses": {
-          "200": {
-            "description": "Assigned role list",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserRolesResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/governance/audit": {
-      "get": {
-        "summary": "Read governance audit trail (C# ProxyWorker and Python GovernanceClient)",
+        "summary": "Publish a packaged .apkg bundle with SHA-256 verification",
         "parameters": [
-          { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "default": 100, "minimum": 1 } }
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "stable"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPackageRequest"
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "package": {
+                    "type": "string",
+                    "contentMediaType": "application/octet-stream"
+                  },
+                  "channel": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Audit entries",
+            "description": "Published package entry",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": { "$ref": "#/components/schemas/AuditEntry" }
+                  "$ref": "#/components/schemas/CatalogEntrySummary"
                 }
               }
             }
@@ -328,579 +419,667 @@
         }
       }
     },
-    "/cell/events/topics": {
-      "get": {
-        "summary": "List event WAL topics",
-        "responses": {
-          "200": {
-            "description": "Topic list wrapper",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TopicsResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/events/topics/{topicId}/exists": {
-      "parameters": [
-        { "name": "topicId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Check if a WAL topic exists",
-        "responses": {
-          "200": {
-            "description": "Existence flag",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExistsResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/events/markers/{consumerId}/{topicId}": {
-      "parameters": [
-        { "name": "consumerId", "in": "path", "required": true, "schema": { "type": "string" } },
-        { "name": "topicId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Get WAL consumer marker (returns sequenceNumber null when uncommitted)",
-        "responses": {
-          "200": {
-            "description": "Consumer marker",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WalMarker" } } }
-          }
-        }
-      },
-      "put": {
-        "summary": "Commit WAL consumer marker",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SetMarkerRequest" } } }
-        },
-        "responses": {
-          "204": { "description": "Marker committed" }
-        }
-      }
-    },
-    "/cell/events/{topicId}": {
-      "parameters": [
-        { "name": "topicId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
+    "/api/v1/catalog/pull": {
       "post": {
-        "summary": "Publish event to WAL topic",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PublishEventRequest" } } }
-        },
+        "summary": "Pull or clone updates from a Git-backed catalog source",
         "responses": {
           "200": {
-            "description": "Published event record",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuraEventDto" } } }
-          }
-        }
-      },
-      "get": {
-        "summary": "Consume events from WAL topic",
-        "parameters": [
-          { "name": "afterSequence", "in": "query", "required": false, "schema": { "type": "integer", "default": 0 } },
-          { "name": "after", "in": "query", "required": false, "description": "Alias for afterSequence supported by AuraGrid/auragrid-py clients.", "schema": { "type": "integer", "default": 0 } },
-          { "name": "count", "in": "query", "required": false, "schema": { "type": "integer", "default": 100 } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Consumed events wrapper",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConsumeEventsResponse" } } }
+            "description": "Git catalog pull status"
           }
         }
       }
     },
-    "/cell/lease/acquire": {
+    "/api/v1/catalog/git-push": {
       "post": {
-        "summary": "Attempt to acquire CellSingleton lease",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseAcquireRequest" } } }
-        },
+        "summary": "Commit and push local catalog updates to a Git remote",
         "responses": {
           "200": {
-            "description": "Lease acquisition outcome",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseAcquisitionResult" } } }
+            "description": "Git catalog push status"
           }
         }
       }
     },
-    "/cell/lease/renew": {
-      "post": {
-        "summary": "Renew existing lease using fencing token",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseRenewRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Renewal result",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseRenewResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/lease/release": {
-      "post": {
-        "summary": "Release held lease",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseReleaseRequest" } } }
-        },
-        "responses": {
-          "204": { "description": "Released" }
-        }
-      }
-    },
-    "/cell/lease/marker/{masId}": {
-      "parameters": [
-        { "name": "masId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
+    "/api/v1/volunteer": {
       "get": {
-        "summary": "Get last known lease WAL marker",
+        "deprecated": true,
+        "summary": "List opt-in volunteer statuses for all supervised MAS services (legacy grid-emulation API)",
         "responses": {
           "200": {
-            "description": "Marker wrapper",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseMarkerResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/lease/{masId}": {
-      "parameters": [
-        { "name": "masId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Get active lease record or HTTP 404 if released/unheld",
-        "responses": {
-          "200": {
-            "description": "Active lease",
+            "description": "Volunteer status list",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    { "$ref": "#/components/schemas/LeaseRecordDto" },
-                    { "$ref": "#/components/schemas/LeaseInfo" }
-                  ]
+                  "$ref": "#/components/schemas/VolunteerListResponse"
                 }
               }
             }
-          },
-          "404": { "description": "Lease not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
-        }
-      }
-    },
-    "/cell/collaboration/status/{masId}": {
-      "parameters": [
-        { "name": "masId", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Get user-space collaboration lease status",
-        "responses": {
-          "200": {
-            "description": "Collaboration lease record",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseRecordDto" } } }
-          },
-          "404": { "description": "No status/lease found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
-        }
-      }
-    },
-    "/cell/collaboration/volunteer": {
-      "post": {
-        "summary": "Toggle opt-in volunteer execution for a MAS",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VolunteerToggleRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated lease/collaboration state",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseRecordDto" } } }
           }
         }
       }
     },
-    "/cell/collaboration/batches/claim": {
-      "post": {
-        "summary": "Atomically claim a Distributed work batch",
-        "requestBody": {
+    "/api/v1/volunteer/{masId}": {
+      "parameters": [
+        {
+          "name": "masId",
+          "in": "path",
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClaimWorkBatchRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Claimed batch record",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkBatchClaimDto" } } }
+          "schema": {
+            "type": "string"
           }
         }
-      }
-    },
-    "/cell/collaboration/batches/{batchId}/commit": {
-      "parameters": [
-        { "name": "batchId", "in": "path", "required": true, "schema": { "type": "string" } }
       ],
       "post": {
-        "summary": "Commit staged work batch validated by fencingToken",
+        "deprecated": true,
+        "summary": "Enable or disable collaborative volunteering for masId (legacy grid-emulation API)",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommitWorkBatchRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetVolunteerStateRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
-            "description": "Committed batch",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkBatchClaimDto" } } }
-          },
-          "409": {
-            "description": "Stale fencing token conflict",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseConflictDto" } } }
+            "description": "Updated volunteer lease state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolunteerStateItem"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/collaboration/conflicts": {
+    "/api/v1/conflicts": {
       "get": {
-        "summary": "List pending lease/batch conflicts requiring resolution",
-        "parameters": [
-          { "name": "masId", "in": "query", "required": false, "schema": { "type": "string" } }
-        ],
+        "deprecated": true,
+        "summary": "List pending lease/batch conflicts for interactive resolution (legacy grid-emulation API)",
         "responses": {
           "200": {
             "description": "Pending conflicts",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConflictsResponse" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementConflictsResponse"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/collaboration/conflicts/{conflictId}/resolve": {
+    "/api/v1/conflicts/{conflictId}/resolve": {
       "parameters": [
-        { "name": "conflictId", "in": "path", "required": true, "schema": { "type": "string" } }
+        {
+          "name": "conflictId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
       ],
       "post": {
-        "summary": "Resolve a lease/batch conflict with user-selected policy",
+        "deprecated": true,
+        "summary": "Resolve a pending lease/batch conflict (legacy grid-emulation API)",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ResolveConflictRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveManagementConflictRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
-            "description": "Post-resolution lease record",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaseRecordDto" } } }
+            "description": "Updated volunteer state post resolution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolunteerStateItem"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/registry/discover": {
+    "/api/v1/runtimes": {
       "get": {
-        "summary": "Discover endpoints registered for serviceName",
+        "summary": "List discovered Python runtimes and sovereign mvenvs via AuraSeed",
+        "responses": {
+          "200": {
+            "description": "Discovered runtimes and mvenvs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runtimes/doctor": {
+      "get": {
+        "summary": "Run unified 3-stage diagnostics (runtime, generational MVenvs, shadow pip audit)",
         "parameters": [
-          { "name": "serviceName", "in": "query", "required": true, "schema": { "type": "string" } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Discovered endpoints",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DiscoverEndpointsResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/registry/register": {
-      "post": {
-        "summary": "Register a service endpoint with the cell registry (used by Python proxy worker)",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceEndpoint" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Registered endpoint",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceEndpoint" } } }
-          }
-        }
-      }
-    },
-    "/cell/registry/unregister": {
-      "post": {
-        "summary": "Unregister a service endpoint from the cell registry (used by Python proxy worker on shutdown)",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UnregisterServiceRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Unregistered",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UnregisterServiceResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/registry/services": {
-      "get": {
-        "summary": "List all registered services (AuraSprout extension)",
-        "responses": {
-          "200": {
-            "description": "Service endpoint list",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DiscoverEndpointsResponse" } } }
-          }
-        }
-      },
-      "post": {
-        "summary": "Register a service endpoint (AuraSprout extension)",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceEndpoint" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Registered",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceEndpoint" } } }
-          }
-        }
-      }
-    },
-    "/cell/registry/services/{serviceName}": {
-      "parameters": [
-        { "name": "serviceName", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "get": {
-        "summary": "Get registered endpoints for serviceName (AuraSprout extension)",
-        "responses": {
-          "200": {
-            "description": "Service endpoints",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DiscoverEndpointsResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/service-port": {
-      "post": {
-        "summary": "Register local MAS listener port and methods with bridge",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServicePortRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Registration confirmation",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServicePortResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/storage/read": {
-      "get": {
-        "summary": "Read complete object bytes at storage path",
-        "parameters": [
-          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Raw bytes",
-            "content": { "application/octet-stream": { "schema": { "type": "string", "contentMediaType": "application/octet-stream" } } }
+          {
+            "name": "app",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           },
-          "404": { "description": "Not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
-        }
-      }
-    },
-    "/cell/storage/range": {
-      "get": {
-        "summary": "Read byte range from storage path",
-        "parameters": [
-          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } },
-          { "name": "offset", "in": "query", "required": true, "schema": { "type": "integer", "minimum": 0 } },
-          { "name": "count", "in": "query", "required": true, "schema": { "type": "integer", "minimum": 1 } }
+          {
+            "name": "offline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
         ],
         "responses": {
           "200": {
-            "description": "Raw slice bytes",
-            "content": { "application/octet-stream": { "schema": { "type": "string", "contentMediaType": "application/octet-stream" } } }
+            "description": "Contract 4.3 DoctorReport envelope (snake_case runtime/profiles, camelCase pip_audit)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DoctorReport"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/storage/exists": {
-      "get": {
-        "summary": "Check existence of storage path",
-        "parameters": [
-          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Existence response",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExistsResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/storage/metadata": {
-      "get": {
-        "summary": "Get storage object metadata",
-        "parameters": [
-          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Object metadata",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StorageMetadataResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/storage/write": {
+    "/api/v1/runtimes/mvenvs/gc": {
       "post": {
-        "summary": "Write bytes to storage path (optionally fenced)",
-        "parameters": [
-          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } },
-          { "name": "fencingToken", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1 } }
-        ],
+        "summary": "Garbage-collect stale MVenv generations for one profile or all profiles",
         "requestBody": {
-          "required": true,
-          "content": { "application/octet-stream": { "schema": { "type": "string", "contentMediaType": "application/octet-stream" } } }
-        },
-        "responses": {
-          "204": { "description": "Written" },
-          "403": { "description": "Fencing token rejected", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
-        }
-      }
-    },
-    "/cell/storage/append": {
-      "post": {
-        "summary": "Append bytes to storage path (optionally fenced)",
-        "parameters": [
-          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } },
-          { "name": "fencingToken", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1 } }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": { "application/octet-stream": { "schema": { "type": "string", "contentMediaType": "application/octet-stream" } } }
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MvenvGcRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
-            "description": "New byte length",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppendStorageResponse" } } }
+            "description": "Garbage collection results per profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MvenvGcResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid GC request parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/storage/delete": {
-      "delete": {
-        "summary": "Delete file or directory from storage",
-        "parameters": [
-          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } },
-          { "name": "recursive", "in": "query", "required": false, "schema": { "type": "boolean", "default": false } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Deletion result",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeletedResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/storage/list": {
-      "get": {
-        "summary": "List relative paths under storage prefix (AuraSprout extension)",
-        "parameters": [
-          { "name": "prefix", "in": "query", "required": false, "schema": { "type": "string", "default": "" } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Matching relative paths",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StorageListResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/storage/app-base-path": {
-      "get": {
-        "summary": "Resolve grid base path and app-level storage base path",
-        "parameters": [
-          { "name": "appId", "in": "query", "required": false, "schema": { "type": "string" } }
-        ],
-        "responses": {
-          "200": {
-            "description": "Resolved grid and app base paths",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppBasePathResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/apps": {
-      "get": {
-        "summary": "List deployed and deployable applications known to the cell or host",
-        "responses": {
-          "200": {
-            "description": "Discovered applications",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CellAppsResponse" } } }
-          }
-        }
-      }
-    },
-    "/cell/tattle": {
-      "post": {
-        "summary": "Report a peer MAS failure telemetry tattle",
-        "requestBody": {
+    "/api/v1/runtimes/mvenvs/{name}/rollback": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TattleRequest" } } }
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Roll back a generational MVenv profile and atomically relink bound apps",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MvenvRollbackRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
-            "description": "Filed",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TattleResponse" } } }
+            "description": "Rolled-back generation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MvenvRollbackResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid generation target or request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile registry or generation interpreter not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Profile lock busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/chaos/status": {
+    "/api/v1/catalog/apps/{appId}/download": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "get": {
-        "summary": "Get chaos fault injection status",
+        "summary": "Download packaged .apkg bundle for appId",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stable",
+                "preview",
+                "canary",
+                "nightly"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Chaos state",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChaosStatusResponse" } } }
+            "description": "Binary .apkg package stream",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/octet-stream"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bundle not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/chaos/gossip": {
-      "post": {
-        "summary": "Suspend or resume SWIM gossip heartbeats for chaos testing",
+    "/api/v1/processes": {
+      "get": {
+        "summary": "List supervised entrypoints and MAS service processes",
         "parameters": [
-          { "name": "suspended", "in": "query", "required": true, "schema": { "type": "boolean" } }
+          {
+            "name": "appId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
-            "description": "Gossip fault toggle updated",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChaosToggleResponse" } } }
+            "description": "Tracked processes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessesResponse"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/chaos/network": {
+    "/api/v1/processes/clear": {
       "post": {
-        "summary": "Configure simulated network faults for chaos testing",
-        "parameters": [
-          { "name": "nodeId", "in": "query", "required": false, "schema": { "type": "string" } },
-          { "name": "statusCode", "in": "query", "required": false, "schema": { "type": "integer" } },
-          { "name": "latencyMs", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 0 } }
-        ],
+        "summary": "Clear stopped and crashed process records from history",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "appId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Network fault updated",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChaosToggleResponse" } } }
+            "description": "Cleared count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "cleared"
+                  ],
+                  "properties": {
+                    "cleared": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
     },
-    "/cell/chaos/storage": {
-      "post": {
-        "summary": "Enable or disable shared storage faults for chaos testing",
+    "/api/v1/processes/{processId}/logs": {
+      "parameters": [
+        {
+          "name": "processId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Fetch bounded stdout/stderr log tail and metadata for processId",
         "parameters": [
-          { "name": "enabled", "in": "query", "required": true, "schema": { "type": "boolean" } }
+          {
+            "name": "tail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200
+            }
+          }
         ],
         "responses": {
           "200": {
-            "description": "Storage fault toggle updated",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChaosToggleResponse" } } }
+            "description": "Process logs and metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessLogsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/processes/{processId}/stop": {
+      "parameters": [
+        {
+          "name": "processId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Stop or force-kill process tree for processId",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopProcessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stop outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopProcessResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/processes/{processId}/restart": {
+      "parameters": [
+        {
+          "name": "processId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Restart a supervised process or entrypoint",
+        "responses": {
+          "200": {
+            "description": "Restarted process metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessItem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appId}/services/{masId}/start": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "masId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Manually launch an installed MAS service under SproutSupervisor",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Service started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceActionResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appId}/services/{masId}/stop": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "masId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Stop or force-kill a running MAS service",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopProcessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Service stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceActionResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appId}/services/{masId}/restart": {
+      "parameters": [
+        {
+          "name": "appId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "masId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Restart an installed MAS service",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Service restarted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceActionResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -908,357 +1087,475 @@
   },
   "components": {
     "securitySchemes": {
-      "IpcTokenHeader": {
+      "SessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "aurasprout_session"
+      },
+      "CsrfHeader": {
         "type": "apiKey",
         "in": "header",
-        "name": "X-AuraGrid-Ipc-Token"
+        "name": "X-CSRF-Token"
       }
     },
     "schemas": {
-      "ErrorResponse": {
+      "ApiError": {
         "type": "object",
-        "required": ["error"],
+        "required": [
+          "error"
+        ],
         "properties": {
-          "error": { "type": "string" },
-          "message": { "type": ["string", "null"] },
-          "path": { "type": ["string", "null"] }
-        }
-      },
-      "HealthStatus": {
-        "type": "object",
-        "required": ["status"],
-        "properties": {
-          "status": { "type": "string" },
-          "nodeId": { "type": ["string", "null"] },
-          "version": { "type": ["string", "null"] }
-        }
-      },
-      "CellConfigMetadata": {
-        "type": "object",
-        "required": ["keyCount", "maxVersion", "lastModified"],
-        "properties": {
-          "keyCount": { "type": "integer", "minimum": 0 },
-          "maxVersion": { "type": "integer", "minimum": 0 },
-          "lastModified": { "type": "string", "format": "date-time" },
-          "lastModifiedByNodeId": { "type": ["string", "null"] },
-          "synchronizedNodeCount": { "type": "integer", "minimum": 0 },
-          "storagePath": { "type": ["string", "null"] }
-        }
-      },
-      "CellConfigAllResponse": {
-        "type": "object",
-        "required": ["config"],
-        "properties": {
-          "config": { "type": "object", "additionalProperties": true },
-          "metadata": { "$ref": "#/components/schemas/CellConfigMetadata" }
-        }
-      },
-      "CellConfigValueRequest": {
-        "type": "object",
-        "required": ["value"],
-        "properties": {
-          "value": {}
-        }
-      },
-      "CellConfigValueResponse": {
-        "type": "object",
-        "required": ["value"],
-        "properties": {
-          "key": { "type": ["string", "null"] },
-          "value": {}
-        }
-      },
-      "RemovedResponse": {
-        "type": "object",
-        "required": ["removed"],
-        "properties": {
-          "removed": { "type": "boolean" }
-        }
-      },
-      "SecretMetadata": {
-        "type": "object",
-        "required": ["name", "updatedAt", "version"],
-        "additionalProperties": false,
-        "properties": {
-          "name": { "type": "string", "minLength": 1 },
-          "updatedAt": { "type": "string", "format": "date-time" },
-          "version": { "type": "integer", "minimum": 1 }
-        }
-      },
-      "SecretValueRequest": {
-        "type": "object",
-        "required": ["value"],
-        "additionalProperties": false,
-        "properties": {
-          "value": { "type": "string" }
-        }
-      },
-      "SecretValueResponse": {
-        "type": "object",
-        "required": ["name", "value", "updatedAt", "version"],
-        "additionalProperties": false,
-        "properties": {
-          "name": { "type": "string", "minLength": 1 },
-          "value": { "type": "string" },
-          "updatedAt": { "type": "string", "format": "date-time" },
-          "version": { "type": "integer", "minimum": 1 }
-        }
-      },
-      "CellMember": {
-        "type": "object",
-        "required": ["nodeId", "state", "lastHeartbeat"],
-        "properties": {
-          "nodeId": { "type": "string" },
-          "hostName": { "type": ["string", "null"] },
-          "state": { "type": "string" },
-          "address": { "type": ["string", "null"] },
-          "joinedAt": { "type": ["string", "null"], "format": "date-time" },
-          "lastHeartbeat": { "type": "string", "format": "date-time" },
-          "registeredServices": {
-            "type": ["array", "null"],
-            "items": { "type": "string" }
+          "error": {
+            "type": "string"
           },
-          "metadata": {
-            "type": ["object", "null"],
-            "additionalProperties": { "type": "string" }
-          },
-          "incarnation": { "type": "integer", "minimum": 0 }
-        }
-      },
-      "CellMembersResponse": {
-        "type": "object",
-        "required": ["members"],
-        "properties": {
-          "members": {
-            "type": "array",
-            "items": { "$ref": "#/components/schemas/CellMember" }
-          }
-        }
-      },
-      "HealthyCountResponse": {
-        "type": "object",
-        "required": ["count"],
-        "properties": {
-          "count": { "type": "integer", "minimum": 0 }
-        }
-      },
-      "CellMembershipMetadata": {
-        "type": "object",
-        "required": ["healthyCount", "totalCount", "lastUpdated", "incarnationNumber"],
-        "properties": {
-          "healthyCount": { "type": "integer", "minimum": 0 },
-          "totalCount": { "type": "integer", "minimum": 0 },
-          "lastUpdated": { "type": "string", "format": "date-time" },
-          "incarnationNumber": { "type": "integer", "minimum": 0 },
-          "protocol": { "type": ["string", "null"] }
-        }
-      },
-      "GovernanceAppRequest": {
-        "type": "object",
-        "required": ["appId"],
-        "properties": {
-          "appId": { "type": "string" },
-          "userId": { "type": ["string", "null"] }
-        }
-      },
-      "GovernanceResourceRequest": {
-        "type": "object",
-        "required": ["resourceId"],
-        "properties": {
-          "resourceId": { "type": "string" },
-          "userId": { "type": ["string", "null"] }
-        }
-      },
-      "GovernanceDecision": {
-        "type": "object",
-        "required": ["isPermitted"],
-        "properties": {
-          "isPermitted": { "type": "boolean" },
-          "denyReason": { "type": ["string", "null"] },
-          "requiresApproval": { "type": "boolean" },
-          "metadata": {
-            "type": ["object", "null"],
-            "additionalProperties": { "type": "string" }
-          },
-          "expiresAt": { "type": ["string", "null"], "format": "date-time" }
-        }
-      },
-      "UserRolesResponse": {
-        "type": "object",
-        "required": ["roles"],
-        "properties": {
-          "roles": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "AuditEntry": {
-        "type": "object",
-        "required": ["timestamp", "action"],
-        "properties": {
-          "id": { "type": ["string", "null"] },
-          "appId": { "type": ["string", "null"] },
-          "timestamp": { "type": "string", "format": "date-time" },
-          "userId": { "type": ["string", "null"] },
-          "action": { "type": "string" },
-          "resourceId": { "type": ["string", "null"] },
-          "permitted": { "type": "boolean" },
-          "denyReason": { "type": ["string", "null"] },
-          "source": { "type": ["string", "null"] },
-          "entryHash": { "type": ["string", "null"] }
-        }
-      },
-      "TopicsResponse": {
-        "type": "object",
-        "required": ["topics"],
-        "properties": {
-          "topics": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "ExistsResponse": {
-        "type": "object",
-        "required": ["exists"],
-        "properties": {
-          "exists": { "type": "boolean" }
-        }
-      },
-      "WalMarker": {
-        "type": "object",
-        "required": ["topicId", "sequenceNumber"],
-        "properties": {
-          "topicId": { "type": "string" },
-          "sequenceNumber": { "type": ["integer", "null"], "minimum": 0 },
-          "consumerId": { "type": ["string", "null"] },
-          "updatedAtUtc": { "type": ["string", "null"], "format": "date-time" },
-          "customState": { "type": ["string", "null"] }
-        }
-      },
-      "SetMarkerRequest": {
-        "type": "object",
-        "required": ["sequenceNumber"],
-        "properties": {
-          "sequenceNumber": { "type": "integer", "minimum": 0 },
-          "customState": { "type": ["string", "null"] }
-        }
-      },
-      "PublishEventRequest": {
-        "type": "object",
-        "required": ["payload"],
-        "properties": {
-          "payload": { "type": "string", "description": "Base64-encoded payload bytes" },
-          "eventType": { "type": ["string", "null"] }
-        }
-      },
-      "AuraEventDto": {
-        "type": "object",
-        "required": ["eventId", "topicId", "sequenceNumber", "timestamp", "sourceNodeId", "payload"],
-        "properties": {
-          "eventId": { "type": "string" },
-          "topicId": { "type": "string" },
-          "sequenceNumber": { "type": "integer", "minimum": 1 },
-          "timestamp": { "type": "string", "format": "date-time" },
-          "sourceNodeId": { "type": "string" },
-          "eventType": { "type": ["string", "null"] },
-          "payload": { "type": "string" }
-        }
-      },
-      "ConsumeEventsResponse": {
-        "type": "object",
-        "required": ["events"],
-        "properties": {
-          "events": {
-            "type": "array",
-            "items": { "$ref": "#/components/schemas/AuraEventDto" }
-          }
-        }
-      },
-      "ResourceBid": {
-        "type": "object",
-        "properties": {
-          "nodeId": { "type": ["string", "null"] },
-          "score": { "type": "number" },
-          "metadata": {
-            "type": ["object", "null"],
-            "additionalProperties": { "type": "string" }
-          }
-        }
-      },
-      "LeaseAcquireRequest": {
-        "type": "object",
-        "required": ["masId", "bid"],
-        "properties": {
-          "masId": { "type": "string" },
-          "bid": { "$ref": "#/components/schemas/ResourceBid" }
-        }
-      },
-      "LeaseInfo": {
-        "type": "object",
-        "required": ["masId", "holderNodeId", "fencingToken", "acquiredAt", "expiresAt"],
-        "properties": {
-          "masId": { "type": "string" },
-          "holderNodeId": { "type": "string" },
-          "fencingToken": { "type": "integer", "minimum": 1 },
-          "acquiredAt": { "type": "string", "format": "date-time" },
-          "expiresAt": { "type": "string", "format": "date-time" },
-          "lastKnownMarker": {
-            "oneOf": [
-              { "$ref": "#/components/schemas/WalMarker" },
-              { "type": "null" }
+          "detail": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
       },
-      "LeaseRecordDto": {
-        "allOf": [
-          { "$ref": "#/components/schemas/LeaseInfo" },
-          {
-            "type": "object",
-            "required": ["mode", "holderUser", "holderHostName", "volunteerEnabled", "state"],
-            "properties": {
-              "mode": { "type": "string", "enum": ["LocalOnly", "CellSingleton", "Distributed"] },
-              "holderUser": { "type": "string" },
-              "holderHostName": { "type": "string" },
-              "pid": { "type": ["integer", "null"] },
-              "volunteerEnabled": { "type": "boolean" },
-              "activitySummary": { "type": ["string", "null"] },
-              "progressPct": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
-              "lastCheckpointUtc": { "type": ["string", "null"], "format": "date-time" },
-              "state": {
-                "type": "string",
-                "enum": ["Active", "Standby", "Released", "ConflictPending", "Stale"]
-              }
+      "ManagementHealthResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "nodeId"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionExchangeRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "SessionExchangeResponse": {
+        "type": "object",
+        "required": [
+          "authenticated",
+          "csrfToken"
+        ],
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "csrfToken": {
+            "type": "string"
+          }
+        }
+      },
+      "InstalledServiceSummary": {
+        "type": "object",
+        "required": [
+          "masId",
+          "mode",
+          "runtime",
+          "volunteerEnabled",
+          "state"
+        ],
+        "properties": {
+          "masId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "LocalOnly",
+              "CellSingleton",
+              "Distributed"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "volunteerEnabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      },
+      "InstalledAppSummary": {
+        "type": "object",
+        "required": [
+          "appId",
+          "name",
+          "version",
+          "installPath",
+          "services"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "installPath": {
+            "type": "string"
+          },
+          "mvenvName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "channel": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstalledServiceSummary"
             }
           }
-        ]
-      },
-      "LeaseAcquisitionResult": {
-        "type": "object",
-        "required": ["acquired"],
-        "properties": {
-          "acquired": { "type": "boolean" },
-          "lease": {
-            "oneOf": [
-              { "$ref": "#/components/schemas/LeaseRecordDto" },
-              { "$ref": "#/components/schemas/LeaseInfo" },
-              { "type": "null" }
-            ]
-          },
-          "reason": { "type": ["string", "null"] }
         }
       },
-      "LeaseRenewRequest": {
+      "InstalledAppsResponse": {
         "type": "object",
-        "required": ["masId", "fencingToken"],
+        "required": [
+          "apps"
+        ],
         "properties": {
-          "masId": { "type": "string" },
-          "fencingToken": { "type": "integer", "minimum": 1 },
-          "marker": {
-            "oneOf": [
-              { "$ref": "#/components/schemas/WalMarker" },
-              { "type": "null" }
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstalledAppSummary"
+            }
+          }
+        }
+      },
+      "InstallAppRequest": {
+        "type": "object",
+        "properties": {
+          "packagePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "appId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "channel": {
+            "type": "string",
+            "default": "stable"
+          },
+          "destDir": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
       },
-      "LeaseConflictDto": {
+      "UninstallAppResponse": {
+        "type": "object",
+        "required": [
+          "appId",
+          "uninstalled"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "uninstalled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LaunchAppRequest": {
+        "type": "object",
+        "properties": {
+          "entrypointName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "extraArgs": {
+            "type": [
+              "array",
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LaunchAppResponse": {
+        "type": "object",
+        "required": [
+          "appId",
+          "launched",
+          "pid"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "launched": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "processId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CatalogEntrySummary": {
+        "type": "object",
+        "required": [
+          "appId",
+          "name",
+          "displayName",
+          "latestVersion",
+          "channel"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "latestVersion": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "stable",
+              "preview",
+              "canary",
+              "nightly"
+            ]
+          },
+          "bundleSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CatalogQueryResponse": {
+        "type": "object",
+        "required": [
+          "apps"
+        ],
+        "properties": {
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntrySummary"
+            }
+          }
+        }
+      },
+      "CatalogSourceItem": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "local",
+              "http",
+              "git"
+            ]
+          },
+          "branch": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogSourcesResponse": {
+        "type": "object",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSourceItem"
+            }
+          }
+        }
+      },
+      "PublishPackageRequest": {
+        "type": "object",
+        "required": [
+          "packagePath"
+        ],
+        "properties": {
+          "packagePath": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "default": "stable"
+          }
+        }
+      },
+      "SetVolunteerStateRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VolunteerStateItem": {
+        "type": "object",
+        "required": [
+          "masId",
+          "mode",
+          "volunteerEnabled",
+          "state"
+        ],
+        "properties": {
+          "masId": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "LocalOnly",
+              "CellSingleton",
+              "Distributed"
+            ]
+          },
+          "volunteerEnabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "holderNodeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "holderUser": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fencingToken": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "activitySummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progressPct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "VolunteerListResponse": {
+        "type": "object",
+        "required": [
+          "services"
+        ],
+        "properties": {
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VolunteerStateItem"
+            }
+          }
+        }
+      },
+      "ConflictItem": {
         "type": "object",
         "required": [
           "conflictId",
@@ -1273,305 +1570,801 @@
           "availableResolutions"
         ],
         "properties": {
-          "conflictId": { "type": "string" },
-          "masId": { "type": "string" },
-          "localNodeId": { "type": "string" },
-          "localFencingToken": { "type": "integer" },
-          "remoteHolderNodeId": { "type": "string" },
-          "remoteHolderUser": { "type": "string" },
-          "remoteFencingToken": { "type": "integer" },
-          "uncommittedItemCount": { "type": "integer" },
-          "detectedAtUtc": { "type": "string", "format": "date-time" },
+          "conflictId": {
+            "type": "string"
+          },
+          "masId": {
+            "type": "string"
+          },
+          "localNodeId": {
+            "type": "string"
+          },
+          "localFencingToken": {
+            "type": "integer"
+          },
+          "remoteHolderNodeId": {
+            "type": "string"
+          },
+          "remoteHolderUser": {
+            "type": "string"
+          },
+          "remoteFencingToken": {
+            "type": "integer"
+          },
+          "uncommittedItemCount": {
+            "type": "integer"
+          },
+          "detectedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
           "availableResolutions": {
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["DiscardLocalAndSync", "KeepLocalAndStageMerge", "TakeOverStaleLock", "YieldToPeer"]
+              "enum": [
+                "DiscardLocalAndSync",
+                "KeepLocalAndStageMerge",
+                "TakeOverStaleLock",
+                "YieldToPeer"
+              ]
             }
           }
         }
       },
-      "LeaseRenewResponse": {
-        "type": "object",
-        "required": ["extended"],
-        "properties": {
-          "extended": { "type": "boolean" },
-          "conflict": {
-            "oneOf": [
-              { "$ref": "#/components/schemas/LeaseConflictDto" },
-              { "type": "null" }
-            ]
-          }
-        }
-      },
-      "LeaseReleaseRequest": {
-        "type": "object",
-        "required": ["masId", "fencingToken"],
-        "properties": {
-          "masId": { "type": "string" },
-          "fencingToken": { "type": "integer", "minimum": 1 }
-        }
-      },
-      "LeaseMarkerResponse": {
-        "type": "object",
-        "required": ["marker"],
-        "properties": {
-          "marker": {
-            "oneOf": [
-              { "$ref": "#/components/schemas/WalMarker" },
-              { "type": "null" }
-            ]
-          }
-        }
-      },
-      "VolunteerToggleRequest": {
-        "type": "object",
-        "required": ["masId", "enabled"],
-        "properties": {
-          "masId": { "type": "string" },
-          "enabled": { "type": "boolean" },
-          "user": { "type": ["string", "null"] }
-        }
-      },
-      "ClaimWorkBatchRequest": {
-        "type": "object",
-        "required": ["masId", "itemIds"],
-        "properties": {
-          "masId": { "type": "string" },
-          "itemIds": { "type": "array", "items": { "type": "string" } },
-          "ttlSeconds": { "type": "number", "default": 60.0 }
-        }
-      },
-      "CommitWorkBatchRequest": {
-        "type": "object",
-        "required": ["fencingToken"],
-        "properties": {
-          "fencingToken": { "type": "integer", "minimum": 1 },
-          "checkpointMetadata": {
-            "type": ["object", "null"],
-            "additionalProperties": { "type": "string" }
-          }
-        }
-      },
-      "WorkBatchClaimDto": {
+      "ManagementConflictsResponse": {
         "type": "object",
         "required": [
-          "batchId",
-          "masId",
-          "claimedByNodeId",
-          "claimedByUser",
-          "claimedAtUtc",
-          "expiresAtUtc",
-          "itemIds",
-          "status"
+          "conflicts"
         ],
-        "properties": {
-          "batchId": { "type": "string" },
-          "masId": { "type": "string" },
-          "claimedByNodeId": { "type": "string" },
-          "claimedByUser": { "type": "string" },
-          "claimedAtUtc": { "type": "string", "format": "date-time" },
-          "expiresAtUtc": { "type": "string", "format": "date-time" },
-          "itemIds": { "type": "array", "items": { "type": "string" } },
-          "status": {
-            "type": "string",
-            "enum": ["Claimed", "Staged", "Committed", "Abandoned"]
-          },
-          "fencingToken": { "type": ["integer", "null"] },
-          "checkpointMetadata": {
-            "type": ["object", "null"],
-            "additionalProperties": { "type": "string" }
-          }
-        }
-      },
-      "ConflictsResponse": {
-        "type": "object",
-        "required": ["conflicts"],
         "properties": {
           "conflicts": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/LeaseConflictDto" }
+            "items": {
+              "$ref": "#/components/schemas/ConflictItem"
+            }
           }
         }
       },
-      "ResolveConflictRequest": {
+      "ResolveManagementConflictRequest": {
         "type": "object",
-        "required": ["action"],
+        "required": [
+          "action"
+        ],
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["DiscardLocalAndSync", "KeepLocalAndStageMerge", "TakeOverStaleLock", "YieldToPeer"]
+            "enum": [
+              "DiscardLocalAndSync",
+              "KeepLocalAndStageMerge",
+              "TakeOverStaleLock",
+              "YieldToPeer"
+            ]
           }
         }
       },
-      "ServiceEndpoint": {
+      "RuntimeItem": {
         "type": "object",
-        "required": ["serviceId", "serviceName", "nodeId"],
+        "required": [
+          "name",
+          "pythonExecutable",
+          "version"
+        ],
         "properties": {
-          "serviceId": { "type": "string" },
-          "serviceName": { "type": "string" },
-          "nodeId": { "type": "string" },
-          "endpointUrl": { "type": ["string", "null"] },
-          "grpcEndpoint": { "type": ["string", "null"] },
-          "openApiEndpoint": { "type": ["string", "null"] },
-          "mcpEndpoint": { "type": ["string", "null"] },
-          "capabilities": { "type": "array", "items": { "type": "string" } },
-          "metadata": {
-            "type": "object",
-            "additionalProperties": { "type": "string" }
-          }
-        }
-      },
-      "DiscoverEndpointsResponse": {
-        "type": "object",
-        "required": ["endpoints"],
-        "properties": {
-          "endpoints": {
-            "type": "array",
-            "items": { "$ref": "#/components/schemas/ServiceEndpoint" }
-          }
-        }
-      },
-      "UnregisterServiceRequest": {
-        "type": "object",
-        "required": ["serviceName"],
-        "properties": {
-          "serviceName": { "type": "string", "minLength": 1 },
-          "nodeId": { "type": ["string", "null"] }
-        }
-      },
-      "UnregisterServiceResponse": {
-        "type": "object",
-        "required": ["removed", "serviceName"],
-        "properties": {
-          "removed": { "type": "boolean" },
-          "serviceName": { "type": "string" },
-          "nodeId": { "type": ["string", "null"] }
-        }
-      },
-      "ServicePortRequest": {
-        "type": "object",
-        "required": ["serviceName", "port"],
-        "properties": {
-          "serviceName": { "type": "string" },
-          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-          "grpcPort": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
-          "scheme": { "type": "string", "default": "http" },
-          "ipcToken": { "type": ["string", "null"] },
-          "methods": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "ServicePortResponse": {
-        "type": "object",
-        "required": ["registered", "serviceName", "port"],
-        "properties": {
-          "registered": { "type": "boolean" },
-          "serviceName": { "type": "string" },
-          "port": { "type": "integer" }
-        }
-      },
-      "StorageMetadataResponse": {
-        "type": "object",
-        "required": ["isDirectory", "size", "lastModified"],
-        "properties": {
-          "isDirectory": { "type": "boolean" },
-          "size": { "type": "integer", "minimum": 0 },
-          "lastModified": { "type": "string", "format": "date-time" }
-        }
-      },
-      "AppendStorageResponse": {
-        "type": "object",
-        "required": ["length"],
-        "properties": {
-          "length": { "type": "integer", "minimum": 0 }
-        }
-      },
-      "DeletedResponse": {
-        "type": "object",
-        "required": ["deleted"],
-        "properties": {
-          "deleted": { "type": "boolean" }
-        }
-      },
-      "StorageListResponse": {
-        "type": "object",
-        "required": ["files"],
-        "properties": {
-          "files": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "AppBasePathResponse": {
-        "type": "object",
-        "required": ["gridBasePath", "appsRoot"],
-        "properties": {
-          "gridBasePath": { "type": "string" },
-          "appsRoot": { "type": "string" },
-          "appId": { "type": ["string", "null"] },
-          "appBasePath": { "type": ["string", "null"] }
-        }
-      },
-      "CellAppEntry": {
-        "type": "object",
-        "required": ["appId", "deploymentState"],
-        "properties": {
-          "appId": { "type": "string" },
-          "name": { "type": ["string", "null"] },
-          "version": { "type": ["string", "null"] },
-          "repositoryUrl": { "type": ["string", "null"] },
-          "sourcePath": { "type": ["string", "null"] },
-          "installPath": { "type": ["string", "null"] },
-          "deploymentState": { "type": "string", "enum": ["deployed", "deployable"] },
-          "services": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
-        }
-      },
-      "CellAppsResponse": {
-        "type": "object",
-        "required": ["apps"],
-        "properties": {
-          "apps": { "type": "array", "items": { "$ref": "#/components/schemas/CellAppEntry" } }
-        }
-      },
-      "TattleRequest": {
-        "type": "object",
-        "required": ["masId"],
-        "properties": {
-          "masId": { "type": "string" },
-          "detail": { "type": ["string", "null"] }
-        }
-      },
-      "TattleResponse": {
-        "type": "object",
-        "required": ["filed"],
-        "properties": {
-          "filed": { "type": "boolean" }
-        }
-      },
-      "ChaosStatusResponse": {
-        "type": "object",
-        "required": ["gossipSuspended", "storageFaultEnabled"],
-        "properties": {
-          "gossipSuspended": { "type": "boolean" },
-          "storageFaultEnabled": { "type": "boolean" },
-          "faultedNodes": {
-            "type": "array",
-            "items": { "type": "string" }
+          "name": {
+            "type": "string"
           },
-          "networkFaults": {
+          "pythonExecutable": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "isMvenv": {
+            "type": "boolean"
+          },
+          "capabilities": {
             "type": "object",
-            "additionalProperties": { "type": "object" }
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         }
       },
-      "ChaosToggleResponse": {
+      "RuntimesResponse": {
         "type": "object",
-        "required": ["success"],
+        "required": [
+          "runtimes"
+        ],
         "properties": {
-          "success": { "type": "boolean" },
-          "suspended": { "type": ["boolean", "null"] },
-          "enabled": { "type": ["boolean", "null"] },
-          "nodeId": { "type": ["string", "null"] },
-          "statusCode": { "type": ["integer", "null"] },
-          "latencyMs": { "type": ["integer", "null"] }
+          "runtimes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuntimeItem"
+            }
+          }
+        }
+      },
+      "DoctorRuntime": {
+        "type": "object",
+        "required": [
+          "backend_kind",
+          "backend_path",
+          "backend_version",
+          "uv_cache_dir",
+          "cache_same_volume",
+          "active_index_source",
+          "active_index_url",
+          "editable_deps_hash_ok",
+          "warnings"
+        ],
+        "properties": {
+          "backend_kind": {
+            "type": "string"
+          },
+          "backend_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backend_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uv_cache_dir": {
+            "type": "string"
+          },
+          "cache_same_volume": {
+            "type": "boolean"
+          },
+          "active_index_source": {
+            "type": "string"
+          },
+          "active_index_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "editable_deps_hash_ok": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True if editable deps SHA-256 matches pyproject.toml, false if drifted/missing stamp, null on non-editable wheel/standalone installs."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "DoctorProfileSummary": {
+        "type": "object",
+        "required": [
+          "profile_name",
+          "active_generation_id",
+          "retired_count",
+          "tombstoned_count",
+          "gc_deferred_count",
+          "relink_drift",
+          "hash_enforced",
+          "lock_mode"
+        ],
+        "properties": {
+          "profile_name": {
+            "type": "string"
+          },
+          "active_generation_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retired_count": {
+            "type": "integer"
+          },
+          "tombstoned_count": {
+            "type": "integer"
+          },
+          "gc_deferred_count": {
+            "type": "integer"
+          },
+          "relink_drift": {
+            "type": "integer"
+          },
+          "hash_enforced": {
+            "type": "boolean"
+          },
+          "lock_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "PipAuditFinding": {
+        "type": "object",
+        "required": [
+          "appName",
+          "packageName",
+          "installedVersion",
+          "venvPath",
+          "sitePackagesPath",
+          "installType",
+          "classification",
+          "isActiveInterpreter",
+          "reason",
+          "source"
+        ],
+        "properties": {
+          "appName": {
+            "type": "string"
+          },
+          "packageName": {
+            "type": "string"
+          },
+          "installedVersion": {
+            "type": "string"
+          },
+          "venvPath": {
+            "type": "string"
+          },
+          "sitePackagesPath": {
+            "type": "string"
+          },
+          "installType": {
+            "type": "string"
+          },
+          "targetPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "classification": {
+            "type": "string"
+          },
+          "pythonPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isActiveInterpreter": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "PipAuditSummary": {
+        "type": "object",
+        "required": [
+          "totalFindings",
+          "shadowCount",
+          "managedCount",
+          "scannedVenvCount",
+          "catalogAppCount",
+          "errorCount"
+        ],
+        "properties": {
+          "totalFindings": {
+            "type": "integer"
+          },
+          "shadowCount": {
+            "type": "integer"
+          },
+          "managedCount": {
+            "type": "integer"
+          },
+          "scannedVenvCount": {
+            "type": "integer"
+          },
+          "catalogAppCount": {
+            "type": "integer"
+          },
+          "errorCount": {
+            "type": "integer"
+          }
+        }
+      },
+      "PipAuditReport": {
+        "type": "object",
+        "required": [
+          "findings",
+          "catalogApps",
+          "scannedVenvs",
+          "errors",
+          "cancelled",
+          "summary"
+        ],
+        "properties": {
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipAuditFinding"
+            }
+          },
+          "catalogApps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scannedVenvs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cancelled": {
+            "type": "boolean"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PipAuditSummary"
+          }
+        }
+      },
+      "DoctorReport": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "runtime",
+          "profiles",
+          "pip_audit"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "const": 1
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/DoctorRuntime"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DoctorProfileSummary"
+            }
+          },
+          "pip_audit": {
+            "$ref": "#/components/schemas/PipAuditReport"
+          }
+        }
+      },
+      "MvenvGcRequest": {
+        "type": "object",
+        "properties": {
+          "profile_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retain_retired_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "blocking": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "MvenvGcItem": {
+        "type": "object",
+        "required": [
+          "profile_name",
+          "deleted",
+          "deferred",
+          "skipped_busy",
+          "errors"
+        ],
+        "properties": {
+          "profile_name": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "deferred": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skipped_busy": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "MvenvGcResponse": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MvenvGcItem"
+            }
+          }
+        }
+      },
+      "MvenvRollbackRequest": {
+        "type": "object",
+        "properties": {
+          "target_generation_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "smoke_imports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "MvenvRollbackResponse": {
+        "type": "object",
+        "required": [
+          "mvenv",
+          "action",
+          "generation_id",
+          "lock_sha256",
+          "hash_enforced",
+          "lock_mode",
+          "python_path",
+          "affected_apps",
+          "warnings",
+          "gc_result"
+        ],
+        "properties": {
+          "mvenv": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "generation_id": {
+            "type": "string"
+          },
+          "lock_sha256": {
+            "type": "string"
+          },
+          "hash_enforced": {
+            "type": "boolean"
+          },
+          "lock_mode": {
+            "type": "string"
+          },
+          "python_path": {
+            "type": "string"
+          },
+          "affected_apps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "gc_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MvenvGcItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "RemoveCatalogSourceResponse": {
+        "type": "object",
+        "required": [
+          "url",
+          "removed"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProcessItem": {
+        "type": "object",
+        "required": [
+          "processId",
+          "kind",
+          "appId",
+          "masId",
+          "state"
+        ],
+        "properties": {
+          "processId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "service",
+              "entrypoint"
+            ]
+          },
+          "appId": {
+            "type": "string"
+          },
+          "masId": {
+            "type": "string"
+          },
+          "entryPoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fencingToken": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "restartCount": {
+            "type": "integer"
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "stoppedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uptimeSeconds": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rssMb": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "command": {
+            "type": "string"
+          },
+          "hasLivePipes": {
+            "type": "boolean"
+          },
+          "logLineCount": {
+            "type": "integer"
+          },
+          "allowLocalOverride": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProcessesResponse": {
+        "type": "object",
+        "required": [
+          "processes"
+        ],
+        "properties": {
+          "processes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProcessItem"
+            }
+          }
+        }
+      },
+      "ProcessLogsResponse": {
+        "type": "object",
+        "required": [
+          "processId",
+          "stdout",
+          "stderr"
+        ],
+        "properties": {
+          "processId": {
+            "type": "string"
+          },
+          "appId": {
+            "type": "string"
+          },
+          "masId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "uptimeSeconds": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stdout": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "stderr": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "StopProcessRequest": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "StopProcessResponse": {
+        "type": "object",
+        "required": [
+          "processId",
+          "stopped",
+          "state"
+        ],
+        "properties": {
+          "processId": {
+            "type": "string"
+          },
+          "masId": {
+            "type": "string"
+          },
+          "appId": {
+            "type": "string"
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "ServiceStartRequest": {
+        "type": "object",
+        "properties": {
+          "allowLocalOverride": {
+            "type": "boolean",
+            "default": false
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "ServiceActionResponse": {
+        "type": "object",
+        "required": [
+          "appId",
+          "masId"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "masId": {
+            "type": "string"
+          },
+          "started": {
+            "type": "boolean"
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "process": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProcessItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
         }
       }
     }
