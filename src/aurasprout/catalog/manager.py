@@ -23,7 +23,7 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 try:
     __version__ = _pkg_version("aurasprout")
 except PackageNotFoundError:
-    __version__ = "0.4.0"
+    __version__ = "0.4.1"
 
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
 from aurasprout.catalog.git_catalog import (

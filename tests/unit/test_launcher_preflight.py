@@ -80,7 +80,7 @@ def test_pyproject_and_ci_python_311_baseline() -> None:
         pyproject = tomllib.load(fh)
 
     project = pyproject["project"]
-    assert project["version"] == "0.4.0"
+    assert project["version"] == "0.4.1"
     assert project["requires-python"] == ">=3.11"
     assert "auraseed>=1.3.0" in project["dependencies"]
     assert not any("tomli" in dep.lower() for dep in project["dependencies"])
