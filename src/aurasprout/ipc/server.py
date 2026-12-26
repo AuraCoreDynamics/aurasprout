@@ -361,7 +361,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
                             "error": "Forbidden",
                             "message": (
                                 f"MAS {auth_mas_id!r} is not authorized to read secret "
-                                f"{secret_name!r} (declare it in services[].requiredSecrets)"
+                                f"{secret_name!r} (declare it in services[].requiredSecrets or services[].optionalSecrets)"
                             ),
                         },
                     )

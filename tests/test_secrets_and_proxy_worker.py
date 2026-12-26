@@ -441,3 +441,124 @@ class ConsumerService:
         # Clean deregistration on exit
         assert bridge.state.registry_manager.discover("RankerService") == []
         assert bridge.state.registry_manager.discover("ConsumerService") == []
+
+
+def test_optional_secrets_manifest_acl_and_proxy_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aurasprout.catalog.models import MasDefinition
+    from aurasprout.supervisor.runner import SproutSupervisor
+
+    raw_svc = {
+        "masId": "opt-svc",
+        "mode": "LocalOnly",
+        "runtime": "Python",
+        "requiredSecrets": [],
+        "optionalSecrets": ["OPTIONAL_KEY", "OPTIONAL_SET_KEY", "OPTIONAL_KEY"],
+        "pythonConfig": {
+            "serviceClass": "sample_opt_mas:OptionalSecretService",
+        },
+    }
+    svc = MasDefinition.from_dict(raw_svc)
+    assert svc.required_secrets == []
+    assert svc.optional_secrets == ["OPTIONAL_KEY", "OPTIONAL_SET_KEY", "OPTIONAL_KEY"]
+    assert svc.all_allowed_secrets == ["OPTIONAL_KEY", "OPTIONAL_SET_KEY"]
+    dumped = svc.to_dict()
+    assert "requiredSecrets" not in dumped
+    assert dumped["optionalSecrets"] == ["OPTIONAL_KEY", "OPTIONAL_SET_KEY", "OPTIONAL_KEY"]
+
+    # Deduplicated union preserves required-first ordering
+    mixed = MasDefinition.from_dict(
+        {
+            "masId": "mixed-svc",
+            "requiredSecrets": ["REQ_A", "SHARED"],
+            "optionalSecrets": ["SHARED", "OPT_B"],
+        }
+    )
+    assert mixed.all_allowed_secrets == ["REQ_A", "SHARED", "OPT_B"]
+
+    # runner._build_mas_command passes required U optional in --allowed-secrets
+    paths = _make_paths(tmp_path)
+    sup = SproutSupervisor(paths=paths)
+    cmd, _cwd = sup._build_mas_command(svc, tmp_path, Path(sys.executable))
+    idx = cmd.index("--allowed-secrets")
+    assert cmd[idx + 1] == "OPTIONAL_KEY,OPTIONAL_SET_KEY"
+
+    # Worker module
+    mod_file = tmp_path / "sample_opt_mas.py"
+    mod_file.write_text(
+        '''
+class OptionalSecretService:
+    def __init__(self, host):
+        self._host = host
+
+    def read_secret(self, name):
+        return self._host.get_secret(name)
+''',
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    with IpcBridgeServer(paths=paths, ipc_token="opt-admin-token") as bridge:
+        bridge.state.secret_store.set("OPTIONAL_SET_KEY", "opt-stored-value")
+        bridge.state.secret_store.set("UNDECLARED_KEY", "secret-never-allowed")
+
+        mas_tok = bridge.state.register_mas_token("opt-svc", svc.all_allowed_secrets)
+        mas_headers = {"X-AuraGrid-IPC-Token": mas_tok}
+
+        # Allowed optional secret when unset -> 404 (not 403)
+        r_unset = httpx.get(
+            f"{bridge.base_url}/cell/secrets/OPTIONAL_KEY", headers=mas_headers
+        )
+        assert r_unset.status_code == 404
+
+        # Allowed optional secret when set -> 200
+        r_set = httpx.get(
+            f"{bridge.base_url}/cell/secrets/OPTIONAL_SET_KEY", headers=mas_headers
+        )
+        assert r_set.status_code == 200
+        assert r_set.json()["value"] == "opt-stored-value"
+
+        # Undeclared secret -> 403 with updated message referencing optionalSecrets
+        r_deny = httpx.get(
+            f"{bridge.base_url}/cell/secrets/UNDECLARED_KEY", headers=mas_headers
+        )
+        assert r_deny.status_code == 403
+        assert "optionalSecrets" in r_deny.json()["message"]
+
+        # Proxy worker boots cleanly with requiredSecrets=[] and unpopulated optionalSecrets
+        with PythonProxyWorkerServer(
+            service_class="sample_opt_mas:OptionalSecretService",
+            mas_id="opt-svc",
+            service_name="OptionalSecretService",
+            ipc_base_url=bridge.base_url,
+            ipc_token=mas_tok,
+            node_id="node-local",
+            allowed_secrets=svc.all_allowed_secrets,
+        ) as worker:
+            # Unset optional secret -> None cleanly
+            assert worker.host.get_secret("OPTIONAL_KEY") is None
+            # Set optional secret -> stored value
+            assert worker.host.get_secret("OPTIONAL_SET_KEY") == "opt-stored-value"
+            # Undeclared secret -> PermissionError referencing optionalSecrets
+            with pytest.raises(PermissionError, match="optionalSecrets"):
+                worker.host.get_secret("UNDECLARED_KEY")
+
+            # Also verify over RPC dispatch
+            resp_none = httpx.post(
+                f"{worker.endpoint_url}/read_secret",
+                headers={"X-AuraGrid-IPC-Token": mas_tok},
+                json={"name": "OPTIONAL_KEY"},
+                timeout=10.0,
+            )
+            assert resp_none.status_code == 200
+            assert resp_none.json()["result"] is None
+
+            resp_val = httpx.post(
+                f"{worker.endpoint_url}/read_secret",
+                headers={"X-AuraGrid-IPC-Token": mas_tok},
+                json={"name": "OPTIONAL_SET_KEY"},
+                timeout=10.0,
+            )
+            assert resp_val.status_code == 200
+            assert resp_val.json()["result"] == "opt-stored-value"

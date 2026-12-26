@@ -97,7 +97,8 @@ def test_e2e_benchwarmer_and_aurarouter_service_class_mesh(
 
                     # Secret allowlist enforcement on real worker context
                     assert ar_worker.host.get_secret("NVIDIA_API_KEY") == nv_secret
-                    with pytest.raises(PermissionError):
+                    assert ar_worker.host.get_secret("GEMINI_API_KEY") is None
+                    with pytest.raises(PermissionError, match="optionalSecrets"):
                         ar_worker.host.get_secret("UNDECLARED_SECRET")
 
                     # Real recommend() call across proxy worker -> BenchWarmerService

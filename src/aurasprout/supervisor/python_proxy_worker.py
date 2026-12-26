@@ -197,7 +197,7 @@ class HostRuntimeContext:
         if self._allowed_secrets is not None and name not in self._allowed_secrets:
             raise PermissionError(
                 f"MAS '{self.mas_id}' is not authorized to read secret '{name}' "
-                "(declare it in services[].requiredSecrets)"
+                "(declare it in services[].requiredSecrets or services[].optionalSecrets)"
             )
         encoded = urllib.parse.quote(name, safe="")
         status, data = self._ipc_request("GET", f"/cell/secrets/{encoded}")
@@ -274,11 +274,12 @@ def _make_dispatch_handler(
             if status >= 400:
                 # Drain small unread request bodies before closing so Windows TCP
                 # does not abort the 401/403 response with WinError 10053.
-                if status != 413:
+                if status != 413 and not getattr(self, "_body_consumed", False):
                     try:
                         rem = int(self.headers.get("Content-Length") or "0")
                         if 0 < rem <= 65536:
                             self.rfile.read(rem)
+                            self._body_consumed = True
                     except (ValueError, OSError):
                         pass
                 self.send_header("Connection", "close")
@@ -376,6 +377,7 @@ def _make_dispatch_handler(
                     return
 
             raw_body = self.rfile.read(raw_len) if raw_len > 0 else b""
+            self._body_consumed = True
             call_args: List[Any] = []
             call_kwargs: Dict[str, Any] = {}
             if raw_body:
@@ -547,7 +549,7 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--allowed-secrets",
         default=None,
-        help="Comma-separated allowlist of logical secret names from services[].requiredSecrets",
+        help="Comma-separated allowlist of logical secret names from services[].requiredSecrets or services[].optionalSecrets",
     )
     return parser.parse_args(argv)
 

@@ -973,7 +973,7 @@ class SproutSupervisor:
                 raw_args = raw_args.replace("{port}", str(int(port)))
             args = split_command_tokens(raw_args) if raw_args else []
             if py_cfg.service_class:
-                allowed = ",".join(svc.required_secrets or [])
+                allowed = ",".join(svc.all_allowed_secrets)
                 return [
                     target_py,
                     "-m",
@@ -1170,7 +1170,7 @@ class SproutSupervisor:
             port=assigned_port,
             allow_local_override=bool(allow_local_override and not vol_enabled),
             sandbox_no_ipc=(target_svc.runtime == "WrappedTask"),
-            allowed_secrets=list(target_svc.required_secrets or []),
+            allowed_secrets=list(target_svc.all_allowed_secrets),
         )
 
     def start_process(

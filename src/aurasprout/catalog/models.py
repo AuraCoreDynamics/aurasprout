@@ -305,6 +305,7 @@ class MasDefinition:
     preferred_instruction_sets: List[str] = field(default_factory=list)
     metadata_requirements: Dict[str, str] = field(default_factory=dict)
     required_secrets: List[str] = field(default_factory=list)
+    optional_secrets: List[str] = field(default_factory=list)
     appraisal_threshold: Optional[float] = None
     remoting: Optional[Dict[str, Any]] = None
     python_config: Optional[PythonMasConfig] = None
@@ -313,6 +314,10 @@ class MasDefinition:
     powershell_config: Optional[PowerShellMasConfig] = None
     csharp_config_key: str = "csharpConfig"
     extra_configs: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def all_allowed_secrets(self) -> List[str]:
+        return list(dict.fromkeys([*(self.required_secrets or []), *(self.optional_secrets or [])]))
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MasDefinition":
@@ -352,6 +357,9 @@ class MasDefinition:
             required_secrets=[
                 str(s) for s in (data.get("requiredSecrets") or data.get("required_secrets") or [])
             ],
+            optional_secrets=[
+                str(s) for s in (data.get("optionalSecrets") or data.get("optional_secrets") or [])
+            ],
             appraisal_threshold=data.get("appraisalThreshold"),
             remoting=data.get("remoting"),
             python_config=py_cfg,
@@ -381,6 +389,8 @@ class MasDefinition:
             payload["metadataRequirements"] = dict(self.metadata_requirements)
         if self.required_secrets:
             payload["requiredSecrets"] = list(self.required_secrets)
+        if self.optional_secrets:
+            payload["optionalSecrets"] = list(self.optional_secrets)
         if self.appraisal_threshold is not None:
             payload["appraisalThreshold"] = float(self.appraisal_threshold)
         if self.remoting is not None:
