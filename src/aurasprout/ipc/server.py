@@ -175,8 +175,30 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         _LOG.debug("IPC: " + format, *args)
 
+    def _drain_unread_body(self, max_bytes: int = 65536) -> None:
+        if getattr(self, "_body_read", False):
+            return
+        if (self.headers.get("Expect") or "").lower() == "100-continue":
+            return
+        raw_len = self.headers.get("Content-Length") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return
+        if length <= 0 or length > max_bytes:
+            return
+        try:
+            self.rfile.read(length)
+            self._body_read = True
+        except OSError:
+            pass
+
     def _send_json(self, status: int, payload: Any) -> None:
         body = json.dumps(payload).encode("utf-8")
+        if status >= 400:
+            # Drain small unread request bodies before closing so Windows loopback
+            # sends a graceful FIN instead of a TCP RST (WinError 10053) to clients.
+            self._drain_unread_body()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -201,6 +223,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _read_body(self) -> bytes:
+        self._body_read = True
         raw_len = self.headers.get("Content-Length") or "0"
         try:
             length = int(raw_len)
@@ -279,6 +302,7 @@ class _IpcRequestHandler(BaseHTTPRequestHandler):
         self._send_json(403, {"error": "Forbidden", "message": "CORS not permitted on IPC bridge"})
 
     def _dispatch(self, method: str) -> None:
+        self._body_read = False
         parsed = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
