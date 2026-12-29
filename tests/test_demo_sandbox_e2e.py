@@ -382,7 +382,7 @@ def test_e2e_generated_windows_sandbox_bootstrap_script(tmp_path: Path) -> None:
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
     env["AURASEED_DISABLE_SHORTCUTS"] = "1"
-    env["PIP_CACHE_DIR"] = str(tmp_path / "pip_cache")
+    # Reuse the ambient pip cache so cleanroom venv tests do not re-download ~17 MB cold each run.
 
     cmd = [
         "powershell.exe",
@@ -514,7 +514,7 @@ def test_e2e_sandbox_bootstrap_ps1_zip_installer(tmp_path: Path) -> None:
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
     env["AURASEED_DISABLE_SHORTCUTS"] = "1"
-    env["PIP_CACHE_DIR"] = str(tmp_path / "pip_cache")
+    # Reuse the ambient pip cache so cleanroom venv tests do not re-download ~17 MB cold each run.
 
     cmd = [
         "powershell.exe",
