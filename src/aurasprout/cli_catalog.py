@@ -180,6 +180,7 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     p_csrc_add.add_argument("--label", default=None, help="Friendly label")
     p_csrc_add.add_argument("--branch", default=None, help="Optional Git branch/ref")
     p_csrc_add.add_argument("--default", action="store_true", help="Mark as default source")
+    p_csrc_add.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_cpull = cat_sub.add_parser(
         "pull", help="Clone or pull updates for a Git-backed catalog directory"

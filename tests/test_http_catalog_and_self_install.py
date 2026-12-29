@@ -824,3 +824,31 @@ def test_can_skip_build_isolation_returns_false_on_timeout(tmp_path: Path, monke
 
     monkeypatch.setattr(subprocess, "run", _raise_timeout)
     assert SproutInstallerEngine._can_skip_build_isolation(Path(sys.executable), proj) is False
+
+
+def test_catalog_add_source_accepts_json_flag(tmp_path: Path, capsys) -> None:
+    """`aurasprout catalog add-source --json` must succeed and emit valid JSON."""
+    from aurasprout.cli import main as sprout_main
+
+    user_root = tmp_path / "user"
+    cell_root = tmp_path / "cell"
+    rc = sprout_main(
+        [
+            "--user-root",
+            str(user_root),
+            "--cell-root",
+            str(cell_root),
+            "catalog",
+            "add-source",
+            "https://example.invalid/catalog",
+            "--label",
+            "Test Catalog",
+            "--default",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["url"] == "https://example.invalid/catalog"
+    assert payload["label"] == "Test Catalog"
+    assert payload["isDefault"] is True
