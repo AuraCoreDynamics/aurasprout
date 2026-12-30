@@ -616,6 +616,8 @@ def test_native_installer_zip_scripts_syntax_and_checks(tmp_path: Path) -> None:
     assert "Include_tcltk=1" in ps1
     assert "--add-to-path" in ps1 and "--no-add-to-path" in ps1
     assert "import venv, ensurepip" in sh
+    assert "function Test-PythonProbe" in ps1
+    assert '2>$null' not in ps1
 
     ps_exe = shutil.which("powershell.exe") or shutil.which("pwsh")
     if ps_exe:
@@ -628,6 +630,24 @@ def test_native_installer_zip_scripts_syntax_and_checks(tmp_path: Path) -> None:
         )
         res = subprocess.run([ps_exe, "-NoProfile", "-Command", parse_cmd], capture_output=True, text=True)
         assert res.returncode == 0, res.stderr or res.stdout
+
+        # Verify Test-PythonProbe returns $false (never throws NativeCommandError) on stderr+exit 1
+        # even under Windows PowerShell 5.1 with $ErrorActionPreference = 'Stop'.
+        probe_start = ps1.index("function Test-PythonProbe")
+        probe_end = ps1.index("\n$ValidPython", probe_start)
+        probe_fn = ps1[probe_start:probe_end]
+        probe_cmd = (
+            "$ErrorActionPreference = 'Stop'\n"
+            + probe_fn
+            + f"\n$r = Test-PythonProbe -ExePath {sys.executable!r} -Code \"import sys; sys.stderr.write('boom\\n'); sys.exit(1)\"\n"
+            + "if ($r -ne $false) { Write-Error ('Expected False, got ' + $r); exit 2 }\n"
+            + f"$ok = Test-PythonProbe -ExePath {sys.executable!r} -Code \"import sys; sys.exit(0)\"\n"
+            + "if ($ok -ne $true) { Write-Error ('Expected True, got ' + $ok); exit 3 }\n"
+        )
+        probe_res = subprocess.run(
+            [ps_exe, "-NoProfile", "-Command", probe_cmd], capture_output=True, text=True
+        )
+        assert probe_res.returncode == 0, probe_res.stderr or probe_res.stdout
 
 
 def test_install_standalone_upgrades_inplace_when_target_locked(

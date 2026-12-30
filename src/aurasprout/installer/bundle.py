@@ -163,6 +163,25 @@ $PythonCandidates = @(
     "$env:LOCALAPPDATA\\AuraSeed\\base_python\\python.exe"
 )
 
+function Test-PythonProbe {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExePath,
+        [Parameter(Mandatory = $true)][string]$Code
+    )
+    # In Windows PowerShell 5.1, redirecting native stderr with $ErrorActionPreference='Stop'
+    # raises a terminating NativeCommandError before $LASTEXITCODE can be inspected.
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $null = & $ExePath -c $Code 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+}
+
 $ValidPython = $null
 $FallbackPythonNoTk = $null
 foreach ($cand in $PythonCandidates) {
@@ -170,10 +189,8 @@ foreach ($cand in $PythonCandidates) {
         $cmd = Get-Command $cand -ErrorAction SilentlyContinue
         $p = if ($cmd) { $cmd.Source } else { $cand }
         if (Test-Path $p) {
-            $null = & $p -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
-            if ($LASTEXITCODE -eq 0) {
-                $null = & $p -c "import tkinter" 2>$null
-                if ($LASTEXITCODE -eq 0) {
+            if (Test-PythonProbe -ExePath $p -Code "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)") {
+                if (Test-PythonProbe -ExePath $p -Code "import tkinter") {
                     $ValidPython = $p
                     break
                 } elseif (-not $FallbackPythonNoTk) {
@@ -207,12 +224,14 @@ if (-not $ValidPython) {
         $PyInstallerExe = "$ExtractStage\\python-$PyVer-amd64.exe"
         Write-Host "[AuraSprout] Downloading user-space Python $PyVer (with pip & Tcl/Tk)..." -ForegroundColor Gray
         Invoke-WebRequest -Uri $PyInstallerUrl -OutFile $PyInstallerExe -UseBasicParsing
-        $proc = Start-Process -FilePath $PyInstallerExe -ArgumentList '/quiet','InstallAllUsers=0','PrependPath=0','Include_pip=1','Include_tcltk=1','Include_launcher=0',"TargetDir=$BootstrapTarget" -Wait -PassThru
+        $proc = Start-Process -FilePath $PyInstallerExe -ArgumentList '/quiet','InstallAllUsers=0','PrependPath=0','Include_pip=1','Include_tcltk=1','Include_launcher=0',('"TargetDir=' + $BootstrapTarget + '"') -Wait -PassThru
         if ($proc.ExitCode -eq 0 -and (Test-Path "$BootstrapTarget\\python.exe")) {
             $BootstrappedOk = $true
+        } else {
+            Write-Host "[AuraSprout] Official Python installer exited with code $($proc.ExitCode); falling back to NuGet package..." -ForegroundColor Yellow
         }
     } catch {
-        Write-Host "[AuraSprout] Official Python installer bootstrap failed, falling back to NuGet package..." -ForegroundColor Yellow
+        Write-Host "[AuraSprout] Official Python installer bootstrap failed ($_); falling back to NuGet package..." -ForegroundColor Yellow
     }
 
     if (-not $BootstrappedOk) {
@@ -230,8 +249,7 @@ if (-not $ValidPython) {
     Remove-Item -Path $ExtractStage -Recurse -Force -ErrorAction SilentlyContinue
     $ValidPython = "$BootstrapTarget\\python.exe"
 
-    $null = & $ValidPython -c "import tkinter" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    if (-not (Test-PythonProbe -ExePath $ValidPython -Code "import tkinter")) {
         Write-Host "[AuraSprout Warning] Bootstrapped Python lacks tkinter; CLI and Web UI will work, Desktop Hub GUI requires Tcl/Tk." -ForegroundColor Yellow
     }
 }
