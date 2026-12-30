@@ -112,6 +112,42 @@ class GuiEntryPoint:
 
 
 @dataclass
+class CliEntryPoint:
+    name: str
+    context: str = "Python"
+    entry_command: str = ""
+    description: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "CliEntryPoint":
+        ctx = str(data.get("context", "Python"))
+        if ctx not in EXECUTION_RUNTIMES:
+            raise ValueError(f"Unsupported CLI execution runtime: {ctx!r}")
+        name = str(data.get("name", "")).strip()
+        if not name:
+            raise ValueError("CLI entrypoint requires a non-empty 'name'")
+        entry_cmd = str(data.get("entryCommand") or data.get("entry_command") or "").strip()
+        if not entry_cmd:
+            raise ValueError(f"CLI entrypoint {name!r} requires a non-empty 'entryCommand'")
+        return cls(
+            name=name,
+            context=ctx,
+            entry_command=entry_cmd,
+            description=data.get("description"),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "name": self.name,
+            "context": self.context,
+            "entryCommand": self.entry_command,
+        }
+        if self.description is not None:
+            payload["description"] = self.description
+        return payload
+
+
+@dataclass
 class PythonMasConfig:
     script_path: Optional[str] = None
     service_class: Optional[str] = None
@@ -652,6 +688,7 @@ class AppManifest:
     description: str = ""
     services: List[MasDefinition] = field(default_factory=list)
     gui_entry_points: List[GuiEntryPoint] = field(default_factory=list)
+    cli_entry_points: List[CliEntryPoint] = field(default_factory=list)
     installer: Optional[ExecutableDefinition] = None
     startup: Optional[ExecutableDefinition] = None
     shutdown: Optional[ExecutableDefinition] = None
@@ -686,6 +723,7 @@ class AppManifest:
         else:
             raise ValueError("app.manifest.json requires 'services' array or map")
         gui_eps = [GuiEntryPoint.from_dict(g) for g in (data.get("guiEntryPoints") or [])]
+        cli_eps = [CliEntryPoint.from_dict(c) for c in (data.get("cliEntryPoints") or [])]
         dist_raw = data.get("distribution")
         dist = (
             DistributionConfig.from_dict(dist_raw)
@@ -701,6 +739,7 @@ class AppManifest:
             description=str(data.get("description") or ""),
             services=services,
             gui_entry_points=gui_eps,
+            cli_entry_points=cli_eps,
             installer=ExecutableDefinition.from_dict(data["installer"])
             if isinstance(data.get("installer"), dict)
             else None,
@@ -777,6 +816,8 @@ class AppManifest:
             payload["uninstall"] = self.uninstall.to_dict()
         if self.gui_entry_points:
             payload["guiEntryPoints"] = [g.to_dict() for g in self.gui_entry_points]
+        if self.cli_entry_points:
+            payload["cliEntryPoints"] = [c.to_dict() for c in self.cli_entry_points]
         if self.provides_contracts:
             payload["providesContracts"] = list(self.provides_contracts)
         if self.dependencies:

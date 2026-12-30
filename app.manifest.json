@@ -55,6 +55,14 @@
       "description": "Launch AuraSprout Management Web UI server"
     }
   ],
+  "cliEntryPoints": [
+    {
+      "name": "aurasprout",
+      "context": "Python",
+      "entryCommand": "-m aurasprout",
+      "description": "AuraSprout CLI for packaging, catalogs, installs, and MVenvs"
+    }
+  ],
   "distribution": {
     "channels": [
       "stable"

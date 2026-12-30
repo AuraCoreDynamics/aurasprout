@@ -198,6 +198,23 @@ def _win_add_path_dir(bin_dir: Path, env_subkey: str = "Environment") -> bool:
                 else winreg.REG_EXPAND_SZ
             )
             winreg.SetValueEx(key, "Path", 0, reg_type, ";".join(parts))
+            try:
+                import ctypes
+
+                HWND_BROADCAST = 0xFFFF
+                WM_SETTINGCHANGE = 0x001A
+                SMTO_ABORTIFHUNG = 0x0002
+                ctypes.windll.user32.SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    0,
+                    "Environment",
+                    SMTO_ABORTIFHUNG,
+                    1000,
+                    ctypes.byref(ctypes.c_ulong()),
+                )
+            except Exception:
+                pass
             return True
     except OSError:
         return False
@@ -579,6 +596,26 @@ def install_standalone(
             encoding="utf-8",
         )
         launchers["ps1"] = str(ps1_path)
+
+        seed_bat_path = bin_dir / "auraseed.bat"
+        seed_bat_path.write_text(
+            "@echo off\r\n"
+            "setlocal\r\n"
+            f'set "AURASPROUT_HOME={resolved_user_root}"\r\n'
+            f'set "AURASPROUT_CELL_ROOT={resolved_cell_root}"\r\n'
+            f'"{venv_py}" -m auraseed %*\r\n',
+            encoding="utf-8",
+        )
+        launchers["auraseed_bat"] = str(seed_bat_path)
+
+        seed_ps1_path = bin_dir / "auraseed.ps1"
+        seed_ps1_path.write_text(
+            f'$env:AURASPROUT_HOME = "{resolved_user_root}"\n'
+            f'$env:AURASPROUT_CELL_ROOT = "{resolved_cell_root}"\n'
+            f'& "{venv_py}" -m auraseed @args\n',
+            encoding="utf-8",
+        )
+        launchers["auraseed_ps1"] = str(seed_ps1_path)
 
         uninstall_bat_content = (
             "@echo off\r\n"

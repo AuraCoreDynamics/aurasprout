@@ -67,6 +67,7 @@ class InstalledAppRecord:
     port: int = 8000
     services: List[InstalledServiceState] = field(default_factory=list)
     launchers: Dict[str, str] = field(default_factory=dict)
+    cli_shims: List[str] = field(default_factory=list)
     registered_skills: List[str] = field(default_factory=list)
     previous_versions: List[str] = field(default_factory=list)
     installed_at: str = field(default_factory=_now_utc_iso)
@@ -93,6 +94,7 @@ class InstalledAppRecord:
             port=int(data.get("port") or 8000),
             services=[InstalledServiceState.from_dict(s) for s in (data.get("services") or [])],
             launchers=dict(data.get("launchers") or {}),
+            cli_shims=list(data.get("cliShims") or data.get("cli_shims") or []),
             registered_skills=list(
                 data.get("registeredSkills") or data.get("registered_skills") or []
             ),
@@ -142,6 +144,7 @@ class InstalledAppRecord:
             "pythonPath": self.python_path,
             "port": self.port,
             "launchers": dict(self.launchers),
+            "cliShims": list(self.cli_shims),
             "registeredSkills": list(self.registered_skills),
             "previousVersions": list(self.previous_versions),
             "installedAt": self.installed_at,

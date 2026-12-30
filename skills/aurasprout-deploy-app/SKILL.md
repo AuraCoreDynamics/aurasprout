@@ -42,6 +42,7 @@ aurasprout uninstall my-app --remove-mvenv --json
 ## 2. Canonical Manifest (`app.manifest.json`)
 
 - Canonical `app.manifest.json` follows `auragrid-api/schemas/app.manifest.schema.json` using placement modes `LocalOnly`, `CellSingleton`, and `Distributed`.
+- Optional top-level `cliEntryPoints` registers user-space command shims (`.bat`/`.ps1` on Windows, executable shell scripts on POSIX) into `standalone/bin` (on `PATH`) at install/attach time and cleans them up on uninstall, independent of Python `project.scripts`. Self-install registers both `aurasprout` and `auraseed` shims and broadcasts `WM_SETTINGCHANGE` on Windows.
 - Cross-platform non-admin version activation uses atomic `active_version.json` pointers alongside `app_data/` preservation across updates and rollbacks.
 - Lifecycle hooks (`preInstall`, `postInstall`, `preUninstall`, `postUninstall`) and `postInstallCommands` run inside the app's sovereign `auraseed` MVenv with `shell=False` and validated paths.
 

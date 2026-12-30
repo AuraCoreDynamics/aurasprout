@@ -48,6 +48,10 @@ from aurasprout.installer.autostart import (
     resolve_user_desktop_dir,
     windowless_creationflags,
 )
+from aurasprout.installer.cli_shims import (
+    register_cli_entrypoints,
+    remove_cli_entrypoints,
+)
 from aurasprout.installer.mvenv_graph import (
     build_app_mvenv_graph,
     can_delete_mvenv,
@@ -1113,6 +1117,16 @@ class SproutInstallerEngine:
                         except (ImportError, OSError):
                             pass
 
+        cli_shims = register_cli_entrypoints(
+            manifest.cli_entry_points,
+            app_root=src_copy_target,
+            python_exe=python_exe,
+            paths=self.paths,
+            env_overrides={
+                "AURASPROUT_HOME": str(self.paths.user_root),
+                "AURASPROUT_CELL_ROOT": str(self.paths.cell_root),
+            },
+        )
         record = InstalledAppRecord(
             app_id=app_id,
             name=manifest.name,
@@ -1125,6 +1139,7 @@ class SproutInstallerEngine:
             port=assigned_port,
             services=service_states,
             launchers=launchers,
+            cli_shims=cli_shims,
             registered_skills=registered_skills,
             previous_versions=prev_versions,
             repository_url=manifest.repository_url,
@@ -1555,6 +1570,9 @@ class SproutInstallerEngine:
                 refresh_os_shell_cache(sm_path.parent)
 
         configure_user_autostart(safe_id, [], enabled=False)
+
+        if record.cli_shims:
+            remove_cli_entrypoints(record.cli_shims)
 
         for skill_path_str in record.registered_skills:
             skill_path = Path(skill_path_str)
@@ -2470,6 +2488,16 @@ class SproutInstallerEngine:
             for svc in manifest.services
         ]
 
+        cli_shims = register_cli_entrypoints(
+            manifest.cli_entry_points,
+            app_root=ws_root,
+            python_exe=python_exe,
+            paths=self.paths,
+            env_overrides={
+                "AURASPROUT_HOME": str(self.paths.user_root),
+                "AURASPROUT_CELL_ROOT": str(self.paths.cell_root),
+            },
+        )
         record = InstalledAppRecord(
             app_id=resolved_app_id,
             name=manifest.name,
@@ -2482,6 +2510,7 @@ class SproutInstallerEngine:
             port=assigned_port,
             services=service_states,
             launchers=launchers,
+            cli_shims=cli_shims,
             registered_skills=registered_skills,
             previous_versions=prev_versions,
             repository_url=resolved_repo_url,

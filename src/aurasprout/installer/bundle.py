@@ -264,6 +264,13 @@ if ($PassThroughArgs) { $ArgsList += $PassThroughArgs }
 
 & $ValidPython @ArgsList
 if ($LASTEXITCODE -eq 0) {
+    $BinDir = Join-Path $Dest "bin"
+    if (-not ($NoAddToPath -and -not $AddToPath) -and (Test-Path $BinDir)) {
+        $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $MachinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $env:Path = (@($MachinePath, $UserPath) | Where-Object { $_ }) -join ";"
+        Write-Host "[AuraSprout] CLI shims registered in $BinDir (available: aurasprout, auraseed)." -ForegroundColor Gray
+    }
     Write-Host "`n[AuraSprout] Installation completed successfully!" -ForegroundColor Green
 } else {
     Write-Host "`n[AuraSprout Error] Installation failed with exit code $LASTEXITCODE" -ForegroundColor Red
