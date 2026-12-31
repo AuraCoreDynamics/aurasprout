@@ -1,19 +1,28 @@
-"""Centralized rotating file logging setup for AuraSprout."""
+"""Centralized per-role rotating file logging and retention pruning for AuraSprout."""
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import threading
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 from aurasprout.contracts.paths import SproutPaths
 
 _HANDLER_ATTR = "_aurasprout_log_path"
 _HOOKS_INSTALLED = False
+_ROLE_SANITIZE_RE = re.compile(r"[^a-z0-9_-]+")
+_ID_SANITIZE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
+DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 5
+DEFAULT_LOG_MAX_AGE_DAYS = 14
+DEFAULT_LOG_MAX_TOTAL_BYTES = 100 * 1024 * 1024
 
 
 def _resolve_log_level() -> int:
@@ -21,26 +30,113 @@ def _resolve_log_level() -> int:
     return getattr(logging, raw, logging.INFO)
 
 
+def sanitize_log_role(role: Optional[str]) -> str:
+    """Normalize a process role token (e.g. desktop, tray, ui, cli) for safe filenames."""
+    cleaned = _ROLE_SANITIZE_RE.sub("-", (role or "cli").strip().lower()).strip("-_")
+    return cleaned or "cli"
+
+
+def resolve_role_log_file(paths: SproutPaths, role: Optional[str] = None) -> Path:
+    """Return ``<logs_dir>/system/aurasprout-<role>.log``."""
+    safe_role = sanitize_log_role(role)
+    return paths.logs_dir / "system" / f"aurasprout-{safe_role}.log"
+
+
+def resolve_app_log_file(paths: SproutPaths, app_id: str, mas_id: str) -> Path:
+    """Return ``<logs_dir>/apps/<appId>/<masId>.log``."""
+    safe_app = _ID_SANITIZE_RE.sub("-", (app_id or "app").strip()).strip("-.") or "app"
+    safe_mas = _ID_SANITIZE_RE.sub("-", (mas_id or "service").strip()).strip("-.") or "service"
+    return paths.logs_dir / "apps" / safe_app / f"{safe_mas}.log"
+
+
+def prune_logs(
+    logs_dir: Path,
+    *,
+    max_age_days: int = DEFAULT_LOG_MAX_AGE_DAYS,
+    max_total_bytes: int = DEFAULT_LOG_MAX_TOTAL_BYTES,
+) -> Dict[str, int]:
+    """Prune stale or oversized log files under ``logs_dir``.
+
+    Never raises if a file is locked by another process (e.g. on Windows).
+    """
+    removed_files = 0
+    reclaimed_bytes = 0
+    if not logs_dir.is_dir():
+        return {"removedFiles": 0, "reclaimedBytes": 0}
+
+    now = time.time()
+    max_age_sec = max(1, int(max_age_days)) * 86400
+    candidates = []
+    for p in logs_dir.rglob("*"):
+        if not p.is_file():
+            continue
+        name = p.name.lower()
+        if not (name.endswith(".log") or ".log." in name):
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        candidates.append((st.st_mtime, st.st_size, p))
+
+    kept = []
+    for mtime, size, path in candidates:
+        if (now - mtime) > max_age_sec:
+            try:
+                path.unlink()
+                removed_files += 1
+                reclaimed_bytes += size
+                continue
+            except OSError:
+                pass
+        kept.append((mtime, size, path))
+
+    total_size = sum(item[1] for item in kept)
+    if max_total_bytes > 0 and total_size > max_total_bytes:
+        kept.sort(key=lambda item: item[0])  # oldest first
+        for _, size, path in kept:
+            if total_size <= max_total_bytes:
+                break
+            try:
+                path.unlink()
+                removed_files += 1
+                reclaimed_bytes += size
+                total_size -= size
+            except OSError:
+                continue
+
+    return {"removedFiles": removed_files, "reclaimedBytes": reclaimed_bytes}
+
+
 def configure_logging(
     paths: Optional[SproutPaths] = None,
     *,
-    max_bytes: int = 5 * 1024 * 1024,
-    backup_count: int = 5,
+    role: Optional[str] = None,
+    max_bytes: int = DEFAULT_LOG_MAX_BYTES,
+    backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
+    max_age_days: int = DEFAULT_LOG_MAX_AGE_DAYS,
+    max_total_bytes: int = DEFAULT_LOG_MAX_TOTAL_BYTES,
 ) -> Optional[Path]:
-    """Attach a rotating file handler at ``paths.app_log_file`` and global excepthooks.
+    """Attach a per-role rotating file handler and global excepthooks.
 
-    Idempotent: calling multiple times for the same log path will not attach
-    duplicate handlers. Returns the active log file path, or ``None`` if the
-    log directory could not be created/opened.
+    Files are placed in ``<logs_dir>/system/aurasprout-<role>.log`` so multiple
+    AuraSprout processes (Desktop GUI, Web UI, Tray, CLI) never contend on the
+    same rotating file handle. Idempotent for the same target log path.
     """
     global _HOOKS_INSTALLED
 
     resolved_paths = paths or SproutPaths()
-    log_file = resolved_paths.app_log_file.resolve()
+    log_file = resolve_role_log_file(resolved_paths, role=role).resolve()
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         return None
+
+    prune_logs(
+        resolved_paths.logs_dir,
+        max_age_days=max_age_days,
+        max_total_bytes=max_total_bytes,
+    )
 
     level = _resolve_log_level()
     root_logger = logging.getLogger()
@@ -53,7 +149,6 @@ def configure_logging(
         if existing_path == target_norm:
             return log_file
         if existing_path is not None:
-            # User root changed (e.g. across tests or --user-root override); replace old file handler
             root_logger.removeHandler(existing)
             try:
                 existing.close()
@@ -73,7 +168,7 @@ def configure_logging(
     handler.setLevel(level)
     handler.setFormatter(
         logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(name)s (%(threadName)s): %(message)s",
+            "%(asctime)s [%(levelname)s] [pid=%(process)d] %(name)s (%(threadName)s): %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
     )
@@ -85,8 +180,8 @@ def configure_logging(
             level=logging.INFO,
             pathname=__file__,
             lineno=0,
-            msg="AuraSprout logging initialized -> %s",
-            args=(str(log_file),),
+            msg="AuraSprout logging initialized (role=%s, pid=%d) -> %s",
+            args=(sanitize_log_role(role), os.getpid(), str(log_file)),
             exc_info=None,
         )
     )

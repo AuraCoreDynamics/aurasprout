@@ -1118,6 +1118,7 @@
         (canUpdate ? "<button id='btn-app-update' class='ok btn-xs'>Update to v" + escapeHtml(catEntry.latestVersion) + "</button>" : "") +
         (hasPrev ? "<button id='btn-app-rollback' class='secondary btn-xs'>Rollback</button>" : "") +
         "<button id='btn-app-open-dir' class='ghost btn-xs'>Open Folder</button>" +
+        "<button id='btn-app-open-logs' class='ghost btn-xs'>Open Logs</button>" +
         "<button id='btn-app-uninstall' class='danger btn-xs'>Uninstall</button>" +
         "</div>" +
         "</div>";
@@ -1266,6 +1267,17 @@
         });
       }
 
+      var openLogsBtn = document.getElementById("btn-app-open-logs");
+      if (openLogsBtn) {
+        openLogsBtn.addEventListener("click", function () {
+          runAction(async function () {
+            await apiFetch("/api/v1/logs/open", {
+              method: "POST",
+              body: JSON.stringify({ appId: appId }),
+            });
+          });
+        });
+      }
       var openDirBtn = document.getElementById("btn-app-open-dir");
       if (openDirBtn) {
         openDirBtn.addEventListener("click", function () {

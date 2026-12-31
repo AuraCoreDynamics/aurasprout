@@ -307,7 +307,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     paths = SproutPaths(cell_root=args.cell_root, user_root=args.user_root)
-    configure_logging(paths)
+    configure_logging(paths, role=args.command or "cli")
 
     res = handle_catalog_and_install_command(args, paths)
     if res is not None:

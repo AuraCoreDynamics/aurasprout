@@ -76,7 +76,7 @@ class ManagementServerState:
         auto_sync_interval: Optional[float] = None,
     ) -> None:
         self.paths = paths or SproutPaths()
-        configure_logging(self.paths)
+        configure_logging(self.paths, role="ui")
         self.mvenv_manager = mvenv_manager or MvenvManager()
         self.catalog_manager = catalog_manager or SproutCatalogManager(paths=self.paths)
         self.sources_registry = sources_registry or CatalogSourcesRegistry(paths=self.paths)
@@ -1961,6 +1961,36 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(409, {"error": "Conflict", "detail": str(exc)})
                 return
             self._send_json(200, res)
+            return
+
+        if method == "POST" and path == "/api/v1/logs/open":
+            body = self._read_json()
+            app_id_raw = str(body.get("appId") or "").strip()
+            base_logs = st.paths.logs_dir.resolve()
+            if app_id_raw:
+                safe_app = validate_identifier(app_id_raw, "appId")
+                target_dir = validate_within_root(base_logs, base_logs / "apps" / safe_app)
+            else:
+                target_dir = base_logs
+            target_dir.mkdir(parents=True, exist_ok=True)
+            opened = False
+            try:
+                import subprocess as _sp
+                import sys as _sys
+
+                if _sys.platform == "win32":
+                    os.startfile(str(target_dir))  # type: ignore[attr-defined]
+                    opened = True
+                elif _sys.platform == "darwin":
+                    _sp.Popen(["open", str(target_dir)], shell=False)
+                    opened = True
+                else:
+                    _sp.Popen(["xdg-open", str(target_dir)], shell=False)
+                    opened = True
+            except OSError as exc:
+                self._send_json(500, {"error": "OpenFailed", "detail": str(exc)})
+                return
+            self._send_json(200, {"opened": opened, "path": str(target_dir)})
             return
 
         if method == "POST" and path == "/api/v1/runtimes/mvenvs/reconcile":

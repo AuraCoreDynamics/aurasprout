@@ -2221,7 +2221,7 @@ class SproutDesktopHub:
 
 
 def launch_desktop_hub(paths: Optional[SproutPaths] = None) -> int:
-    configure_logging(paths)
+    configure_logging(paths, role="desktop")
     if not HAS_TK:
         print(
             "[AuraSprout GUI] Tkinter is not available in this Python environment. "

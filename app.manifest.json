@@ -14,9 +14,7 @@
       "runtime": "Python",
       "pythonConfig": {
         "pythonExecutable": "python",
-        "arguments": "-m aurasprout ui --port 8770",
-        "managedVenv": "auracore",
-        "managedVenvName": "auracore"
+        "arguments": "-m aurasprout ui --port 8770"
       }
     },
     {
@@ -26,9 +24,7 @@
       "runtime": "Python",
       "pythonConfig": {
         "pythonExecutable": "python",
-        "arguments": "-m aurasprout tray",
-        "managedVenv": "auracore",
-        "managedVenvName": "auracore"
+        "arguments": "-m aurasprout tray"
       }
     }
   ],
@@ -79,11 +75,6 @@
     ],
     "entrypointCommand": "-m aurasprout desktop",
     "defaultPort": 8770,
-    "managedVenvName": "auracore",
-    "compatibleMvenvs": [
-      "auracore"
-    ],
-    "mvenvVersion": "1.0.0",
     "createDesktopShortcut": true,
     "createLaunchers": true,
     "tags": [

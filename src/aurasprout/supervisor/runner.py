@@ -817,20 +817,25 @@ class SproutSupervisor:
         )
         log_file_handle = None
         try:
-            log_dir = self.paths.apps_dir / state.app_id / "logs"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            log_file_handle = (log_dir / f"{state.mas_id}.log").open(
-                "a", encoding="utf-8", errors="replace"
-            )
+            from aurasprout.logging_setup import resolve_app_log_file
+
+            app_log_path = resolve_app_log_file(self.paths, state.app_id, state.mas_id)
+            app_log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_file_handle = app_log_path.open("a", encoding="utf-8", errors="replace")
         except Exception as exc:
-            _LOG.debug("Could not open runtime log file for %s/%s: %s", state.app_id, state.mas_id, exc)
+            _LOG.debug(
+                "Could not open runtime log file for %s/%s: %s", state.app_id, state.mas_id, exc
+            )
         try:
             for raw_line in iter(pipe.readline, b""):
                 text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                 ring.append(text)
                 if log_file_handle is not None:
                     try:
-                        log_file_handle.write(f"[{datetime.now(timezone.utc).isoformat()}] [{stream_name}] {text}\n")
+                        log_file_handle.write(
+                            f"[{datetime.now(timezone.utc).isoformat()}] "
+                            f"[pid={state.pid}] [{stream_name}] {text}\n"
+                        )
                         log_file_handle.flush()
                     except Exception:
                         pass
