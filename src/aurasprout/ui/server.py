@@ -2195,7 +2195,13 @@ class _InProcessRequestAdapter:
                 if isinstance(data, dict)
                 else data
             )
-            log_fn("API (in-process) %s %s -> %s: %s", self.command, self.path, self.status, detail)
+            log_fn(
+                "API (in-process) %s %s -> %s: %s",
+                getattr(self, "command", "?"),
+                getattr(self, "path", "?"),
+                self.status,
+                detail,
+            )
 
     def _send_bytes(
         self, status: int, data: bytes, content_type: str, headers: Optional[Dict[str, str]] = None
