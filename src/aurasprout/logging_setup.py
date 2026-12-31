@@ -16,6 +16,8 @@ from aurasprout.contracts.paths import SproutPaths
 
 _HANDLER_ATTR = "_aurasprout_log_path"
 _HOOKS_INSTALLED = False
+_PRUNE_STARTED = False
+_PRUNE_LOCK = threading.Lock()
 _ROLE_SANITIZE_RE = re.compile(r"[^a-z0-9_-]+")
 _ID_SANITIZE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
@@ -132,11 +134,20 @@ def configure_logging(
     except OSError:
         return None
 
-    prune_logs(
-        resolved_paths.logs_dir,
-        max_age_days=max_age_days,
-        max_total_bytes=max_total_bytes,
-    )
+    global _PRUNE_STARTED
+    with _PRUNE_LOCK:
+        if not _PRUNE_STARTED:
+            _PRUNE_STARTED = True
+            threading.Thread(
+                target=prune_logs,
+                args=(resolved_paths.logs_dir,),
+                kwargs={
+                    "max_age_days": max_age_days,
+                    "max_total_bytes": max_total_bytes,
+                },
+                name="aurasprout-log-prune",
+                daemon=True,
+            ).start()
 
     level = _resolve_log_level()
     root_logger = logging.getLogger()
