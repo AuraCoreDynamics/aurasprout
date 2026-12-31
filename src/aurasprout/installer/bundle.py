@@ -117,6 +117,7 @@ param(
     [switch]$NoShortcut,
     [switch]$AddToPath,
     [switch]$NoAddToPath,
+    [switch]$Offline,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ExtraArgs
 )
@@ -141,6 +142,8 @@ if ($ExtraArgs) {
             $NoAddToPath = $true
         } elseif ($tok -eq "--add-to-path") {
             $AddToPath = $true
+        } elseif ($tok -eq "--offline") {
+            $Offline = $true
         } else {
             $PassThroughArgs += $tok
         }
@@ -260,6 +263,7 @@ $SetupPy = Join-Path $ScriptDir "setup.py"
 $ArgsList = @($SetupPy, "--dest", $Dest)
 if ($NoShortcut) { $ArgsList += "--no-shortcut" } else { $ArgsList += "--shortcut" }
 if ($NoAddToPath -and -not $AddToPath) { $ArgsList += "--no-add-to-path" } else { $ArgsList += "--add-to-path" }
+if ($Offline) { $ArgsList += "--offline" }
 if ($PassThroughArgs) { $ArgsList += $PassThroughArgs }
 
 & $ValidPython @ArgsList
@@ -342,6 +346,12 @@ def main() -> int:
     parser.add_argument("--add-to-path", action="store_true", default=True, help="Add to user PATH")
     parser.add_argument("--no-add-to-path", dest="add_to_path", action="store_false")
     parser.add_argument("--no-register-os", dest="register_os", action="store_false", default=True)
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        default=False,
+        help="Skip seeding default remote catalogs when catalogs.json does not exist yet",
+    )
     args = parser.parse_args()
 
     sprout_src = BUNDLED_DIR / "aurasprout"
@@ -355,6 +365,7 @@ def main() -> int:
         add_to_path=args.add_to_path,
         create_shortcut=args.shortcut,
         register_os=args.register_os,
+        offline=args.offline,
     )
 
     print(f"[AuraSprout] Installed to: {result.get('install_dir')}")

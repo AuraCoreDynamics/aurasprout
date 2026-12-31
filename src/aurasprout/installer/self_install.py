@@ -343,6 +343,7 @@ def install_standalone(
     create_start_menu: bool = True,
     start_menu_dir: Optional[Path] = None,
     start_menu_subfolder: Optional[str] = None,
+    offline: bool = False,
     registry_root_key: str = r"Software\AuraCore\AuraSprout",
     uninstall_reg_key: str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraSprout",
     env_reg_subkey: str = "Environment",
@@ -574,6 +575,19 @@ def install_standalone(
     bin_dir = target_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     resolved_user_root.mkdir(parents=True, exist_ok=True)
+
+    if offline:
+        resolved_paths_offline = SproutPaths(
+            cell_root=resolved_cell_root,
+            user_root=resolved_user_root,
+        )
+        if not resolved_paths_offline.sources_file.exists():
+            from aurasprout.catalog.sources import CatalogSourcesRegistry
+
+            CatalogSourcesRegistry(
+                paths=resolved_paths_offline,
+                default_source_url=str(resolved_paths_offline.catalog_dir),
+            )
 
     launchers: Dict[str, str] = {}
     if is_win:

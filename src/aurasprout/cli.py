@@ -138,6 +138,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--add-to-path", action="store_true", help="Add standalone bin directory to HKCU PATH"
     )
     p_si.add_argument("--shortcut", action="store_true", help="Create user desktop shortcut")
+    p_si.add_argument(
+        "--offline",
+        action="store_true",
+        help="Skip seeding default remote catalog sources when catalogs.json does not exist yet",
+    )
     p_si.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_supd = subparsers.add_parser(
@@ -399,6 +404,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             register_os=not args.no_register,
             add_to_path=bool(args.add_to_path),
             create_shortcut=bool(args.shortcut),
+            offline=bool(args.offline),
         )
         if args.json:
             print(json.dumps(report, indent=2))

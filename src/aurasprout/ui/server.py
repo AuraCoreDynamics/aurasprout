@@ -659,6 +659,15 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> None:
         if status >= 400 and not getattr(self, "_body_consumed", False):
+            log_fn = _LOG.error if status >= 500 else _LOG.warning
+            detail = (
+                payload.get("detail")
+                or payload.get("error")
+                or payload.get("message")
+                if isinstance(payload, dict)
+                else payload
+            )
+            log_fn("API %s %s -> %s: %s", self.command, self.path, status, detail)
             try:
                 content_len = int(self.headers.get("Content-Length") or "0")
             except ValueError:
@@ -2149,6 +2158,14 @@ class _InProcessRequestAdapter:
     def _send_json(self, status: int, data: Dict[str, Any]) -> None:
         self.status = int(status)
         self.payload = data
+        if self.status >= 400:
+            log_fn = _LOG.error if self.status >= 500 else _LOG.warning
+            detail = (
+                data.get("detail") or data.get("error") or data.get("message")
+                if isinstance(data, dict)
+                else data
+            )
+            log_fn("API (in-process) %s %s -> %s: %s", self.command, self.path, self.status, detail)
 
     def _send_bytes(
         self, status: int, data: bytes, content_type: str, headers: Optional[Dict[str, str]] = None
