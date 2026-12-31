@@ -60,6 +60,16 @@ def register_catalog_and_install_commands(subparsers: argparse._SubParsersAction
     )
     p_inst.add_argument("--shortcut", action="store_true", help="Create user desktop shortcut")
     p_inst.add_argument("--port", type=int, default=None, help="Override default service port")
+    p_inst.add_argument(
+        "--with-deps",
+        action="store_true",
+        help="Also install or upgrade compatible companion apps declared in dependencies",
+    )
+    p_inst.add_argument(
+        "--no-deps",
+        action="store_true",
+        help="Skip pre-flight companion app dependency resolution",
+    )
     p_inst.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # attach
@@ -305,6 +315,61 @@ def handle_catalog_and_install_command(
         engine = SproutInstallerEngine(paths=paths)
         dest = Path(args.dest) if args.dest else None
         if args.from_catalog:
+            installed_deps = []
+            linked_deps = []
+            if not getattr(args, "no_deps", False):
+                from aurasprout.ui.server import ManagementServerState
+
+                st = ManagementServerState(paths=paths, installer=engine)
+                plan = st.preflight_install(
+                    {
+                        "appId": args.target,
+                        "version": args.version,
+                        "channel": args.channel,
+                        "source": args.from_catalog,
+                    }
+                )
+                for entry in plan.get("entries") or []:
+                    dep_id = str(entry.get("appId") or "")
+                    status = str(entry.get("status") or "")
+                    if not dep_id or dep_id == args.target:
+                        continue
+                    if status == "installed":
+                        linked_deps.append(
+                            {
+                                "appId": dep_id,
+                                "version": entry.get("installedVersion") or "",
+                                "status": "linked",
+                            }
+                        )
+                    elif getattr(args, "with_deps", False) and status in (
+                        "install_available",
+                        "upgrade_available",
+                    ):
+                        dep_src = str(entry.get("sourceUrl") or args.from_catalog)
+                        dep_rec = engine.install_from_catalog(
+                            source=dep_src,
+                            app_id=dep_id,
+                            version=entry.get("availableVersion") or None,
+                            channel=args.channel,
+                            mvenv_name=args.mvenv,
+                            editable=args.editable,
+                            create_shortcut=args.shortcut,
+                        )
+                        installed_deps.append(
+                            {
+                                "appId": dep_rec.app_id,
+                                "version": dep_rec.version,
+                                "status": "upgraded" if status == "upgrade_available" else "installed",
+                            }
+                        )
+                    elif status in ("install_available", "upgrade_available") and not args.json:
+                        opt_lbl = "optional " if entry.get("optional") else ""
+                        print(
+                            f"Hint: {opt_lbl}companion app '{dep_id}' "
+                            f"({entry.get('availableVersion') or ''}) is available; "
+                            "re-run with --with-deps to install it."
+                        )
             rec = engine.install_from_catalog(
                 source=args.from_catalog,
                 app_id=args.target,
@@ -317,6 +382,20 @@ def handle_catalog_and_install_command(
                 port=args.port,
                 track=getattr(args, "track", None),
             )
+            if args.json:
+                out_payload = rec.to_dict()
+                if installed_deps:
+                    out_payload["installedDependencies"] = installed_deps
+                if linked_deps:
+                    out_payload["linkedDependencies"] = linked_deps
+                print(json.dumps(out_payload, indent=2))
+            else:
+                print(f"Installed {rec.app_id}@{rec.version} -> {rec.install_path}")
+                for ld in linked_deps:
+                    print(f"  Linked existing companion: {ld['appId']}@{ld['version']}")
+                for idp in installed_deps:
+                    print(f"  Companion {idp['status']}: {idp['appId']}@{idp['version']}")
+            return 0
         else:
             target_path = Path(args.target)
             if target_path.is_dir():

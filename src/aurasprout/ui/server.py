@@ -32,6 +32,10 @@ from aurasprout.catalog.manager import SproutCatalogManager
 from aurasprout.catalog.sources import CatalogSourcesRegistry
 from aurasprout.contracts.paths import SproutPaths, split_command_tokens, validate_identifier, validate_within_root
 from aurasprout.coordination.leases import VolunteerLeaseManager
+from aurasprout.installer.contract_resolver import (
+    DependencyInstallPlan,
+    plan_app_dependencies,
+)
 from aurasprout.installer.doctor import run_doctor
 from aurasprout.installer.engine import SproutInstallerEngine
 from aurasprout.installer.pip_audit import (
@@ -42,7 +46,7 @@ from aurasprout.installer.pip_audit import (
     remove_pip_installs,
 )
 from aurasprout.installer.registry import InstalledAppsRegistry
-from aurasprout.logging_setup import configure_logging
+from aurasprout.logging_setup import configure_logging, resolve_role_log_file
 from aurasprout.supervisor.runner import SproutSupervisor
 
 import re
@@ -370,6 +374,192 @@ class ManagementServerState:
         if self._sync_thread is not None and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=2.0)
 
+    def _fetch_manifest_for_catalog_version(
+        self,
+        source_url: str,
+        catalog_manifest: Any,
+        app_entry: Any,
+        ver_entry: Any,
+    ) -> Dict[str, Any]:
+        """Resolve an `app.manifest.json`-shaped payload for a catalog app version."""
+        custom = getattr(ver_entry, "custom", None) or {}
+        if isinstance(custom, dict) and (
+            "providesContracts" in custom or "dependencies" in custom
+        ):
+            return {
+                "appId": app_entry.app_id,
+                "name": app_entry.name,
+                "version": ver_entry.version,
+                "description": app_entry.description,
+                "providesContracts": list(custom.get("providesContracts") or []),
+                "dependencies": list(custom.get("dependencies") or []),
+            }
+
+        manifest_uri = str(getattr(ver_entry, "manifest_uri", "") or "").strip()
+        if manifest_uri:
+            # Local filesystem catalog
+            local_dir: Optional[Path] = None
+            if source_url in ("", "local"):
+                local_dir = self.catalog_manager.catalog_dir
+            else:
+                cand = Path(source_url)
+                if cand.is_dir():
+                    local_dir = cand
+            if local_dir is not None:
+                try:
+                    m_path = validate_within_root(local_dir, manifest_uri)
+                    if m_path.is_file():
+                        data = json.loads(m_path.read_text(encoding="utf-8"))
+                        if isinstance(data, dict):
+                            return data
+                except (OSError, ValueError):
+                    pass
+            elif source_url.startswith(("http://", "https://")):
+                try:
+                    import httpx
+
+                    base = (getattr(catalog_manifest, "base_url", "") or source_url).rstrip("/")
+                    url = f"{base}/{manifest_uri.lstrip('/')}"
+                    resp = httpx.get(url, timeout=8.0, follow_redirects=True)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if isinstance(data, dict):
+                            return data
+                except Exception as exc:
+                    _LOG.debug(
+                        "Preflight failed fetching manifest %s from %s: %s",
+                        manifest_uri,
+                        source_url,
+                        exc,
+                    )
+
+        return {
+            "appId": app_entry.app_id,
+            "name": app_entry.name,
+            "version": ver_entry.version,
+            "description": app_entry.description,
+            "providesContracts": [],
+            "dependencies": [],
+        }
+
+    def _collect_catalog_preflight_entries(
+        self,
+        *,
+        preferred_source: Optional[str] = None,
+        channel: str = "stable",
+    ) -> List[Dict[str, Any]]:
+        """Collect app manifests across local and attached catalogs for pre-flight."""
+        sources: List[tuple[str, Any]] = []
+        seen_urls: set[str] = set()
+
+        def _add_source(src_url: str, manifest_obj: Any) -> None:
+            key = src_url.rstrip("/")
+            if key in seen_urls or manifest_obj is None:
+                return
+            seen_urls.add(key)
+            sources.append((src_url, manifest_obj))
+
+        if preferred_source and preferred_source != "local":
+            try:
+                man = self.catalog_manager.fetch_remote_manifest(preferred_source)
+                _add_source(preferred_source, man)
+            except Exception as exc:
+                _LOG.debug("Preflight could not load preferred source %s: %s", preferred_source, exc)
+
+        try:
+            self.catalog_manager.reload()
+            _add_source(str(self.catalog_manager.catalog_dir), self.catalog_manager.manifest)
+        except Exception:
+            pass
+
+        for src_item in self.sources_registry.list_sources():
+            url = str(src_item.get("url") or "").strip()
+            if not url or url.rstrip("/") in seen_urls:
+                continue
+            try:
+                man = self.catalog_manager.fetch_remote_manifest(url)
+                _add_source(url, man)
+            except Exception as exc:
+                _LOG.debug("Preflight could not load attached source %s: %s", url, exc)
+
+        entries: List[Dict[str, Any]] = []
+        for src_url, man in sources:
+            for app_entry in man.apps.values():
+                ver_entry = app_entry.get_version(None, channel=channel)
+                if ver_entry is None:
+                    continue
+                payload = self._fetch_manifest_for_catalog_version(
+                    src_url, man, app_entry, ver_entry
+                )
+                entries.append(
+                    {
+                        "appId": app_entry.app_id,
+                        "version": ver_entry.version,
+                        "sourceUrl": src_url,
+                        "name": app_entry.name or app_entry.app_id,
+                        "description": app_entry.description or "",
+                        "manifest": payload,
+                    }
+                )
+        return entries
+
+    def preflight_install(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Compute direct and transitive companion app dependencies for an install request."""
+        pkg_path = body.get("packagePath")
+        app_id = str(body.get("appId") or "").strip()
+        version = body.get("version")
+        channel = str(body.get("channel") or "stable")
+        source_hint = body.get("source")
+        src_str = str(source_hint) if source_hint else None
+
+        root_manifest: Optional[Dict[str, Any]] = None
+        if pkg_path:
+            src = Path(str(pkg_path)).resolve()
+            if src.is_dir() and (src / "app.manifest.json").is_file():
+                root_manifest = json.loads((src / "app.manifest.json").read_text(encoding="utf-8"))
+            else:
+                from aurasprout.catalog.manager import _read_manifest_from_archive
+
+                m_obj = _read_manifest_from_archive(src)
+                root_manifest = m_obj.to_dict()
+            catalog_entries = self._collect_catalog_preflight_entries(
+                preferred_source=src_str, channel=channel
+            )
+        elif app_id:
+            catalog_entries = self._collect_catalog_preflight_entries(
+                preferred_source=src_str, channel=channel
+            )
+            match = None
+            if src_str and src_str != "local":
+                match = next(
+                    (
+                        e
+                        for e in catalog_entries
+                        if e["appId"] == app_id and e["sourceUrl"].rstrip("/") == src_str.rstrip("/")
+                    ),
+                    None,
+                )
+            if match is None:
+                match = next((e for e in catalog_entries if e["appId"] == app_id), None)
+            if match is not None:
+                root_manifest = dict(match["manifest"])
+                if version:
+                    root_manifest["version"] = str(version)
+            else:
+                # Fallback empty plan if not found in catalog (install itself will report 404)
+                return DependencyInstallPlan(
+                    root_app_id=app_id, root_version=str(version or "")
+                ).to_dict()
+        else:
+            raise ValueError("Provide either 'packagePath' or 'appId' for preflight")
+
+        plan = plan_app_dependencies(
+            root_manifest or {"appId": app_id, "version": str(version or "")},
+            self.registry,
+            catalog_entries=catalog_entries,
+        )
+        return plan.to_dict()
+
     def _perform_install(
         self,
         body: Dict[str, Any],
@@ -382,6 +572,66 @@ class ManagementServerState:
         source_hint = body.get("source")
         editable = bool(body.get("editable", False))
         dest_dir = Path(body["destDir"]) if body.get("destDir") else None
+        requested_deps = [
+            str(d).strip()
+            for d in (body.get("installDeps") or [])
+            if str(d).strip()
+        ]
+        installed_deps: List[Dict[str, Any]] = []
+        linked_deps: List[Dict[str, Any]] = []
+
+        if requested_deps and ((app_id and str(app_id) != "aurasprout") or pkg_path):
+            try:
+                preflight = self.preflight_install(body)
+            except Exception as exc:
+                _LOG.debug("Preflight during install skipped: %s", exc)
+                preflight = {"entries": []}
+            plan_entries = preflight.get("entries") or []
+            req_set = set(requested_deps)
+            for entry in plan_entries:
+                dep_id = str(entry.get("appId") or "")
+                if not dep_id or (app_id and dep_id == str(app_id)):
+                    continue
+                status = str(entry.get("status") or "")
+                if status == "installed":
+                    # Already installed & compatible: link only, never reinstall via pip
+                    linked_deps.append(
+                        {
+                            "appId": dep_id,
+                            "version": entry.get("installedVersion") or "",
+                            "contractId": entry.get("contractId") or "",
+                            "status": "linked",
+                        }
+                    )
+                    continue
+                if dep_id in req_set and status in ("install_available", "upgrade_available"):
+                    dep_source = str(entry.get("sourceUrl") or source_hint or "").strip()
+                    if dep_source and dep_source != "local":
+                        dep_rec = self.installer.install_from_catalog(
+                            source=dep_source,
+                            app_id=dep_id,
+                            version=entry.get("availableVersion") or None,
+                            channel=channel,
+                            editable=editable,
+                            progress_cb=progress_cb,
+                        )
+                    else:
+                        dep_rec = self.installer.install_from_catalog(
+                            source=str(self.catalog_manager.catalog_dir),
+                            app_id=dep_id,
+                            version=entry.get("availableVersion") or None,
+                            channel=channel,
+                            editable=editable,
+                            progress_cb=progress_cb,
+                        )
+                    installed_deps.append(
+                        {
+                            "appId": dep_rec.app_id,
+                            "version": dep_rec.version,
+                            "contractId": entry.get("contractId") or "",
+                            "status": "upgraded" if status == "upgrade_available" else "installed",
+                        }
+                    )
 
         if pkg_path:
             src = Path(str(pkg_path)).resolve()
@@ -484,7 +734,12 @@ class ManagementServerState:
             rec = installed_rec
         else:
             raise ValueError("Provide either 'packagePath' or 'appId' to install")
-        return rec.to_summary_dict()
+        summary = rec.to_summary_dict()
+        if installed_deps:
+            summary["installedDependencies"] = installed_deps
+        if linked_deps:
+            summary["linkedDependencies"] = linked_deps
+        return summary
 
     def _apply_install_progress(self, job_id: str, event: Dict[str, Any]) -> None:
         now = time.time()
@@ -554,7 +809,7 @@ class ManagementServerState:
             "message": f"Installing {label_target}...",
             "currentStep": "Initializing",
             "steps": [],
-            "logFile": str(self.paths.app_log_file),
+            "logFile": str(resolve_role_log_file(self.paths, role="ui")),
             "startedAt": time.time(),
             "finishedAt": None,
             "result": None,
@@ -922,7 +1177,7 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
                     "status": "Healthy",
                     "version": __version__,
                     "nodeId": self.ui_state.node_id,
-                    "logFile": str(self.ui_state.paths.app_log_file),
+                    "logFile": str(resolve_role_log_file(self.ui_state.paths, role="ui")),
                 },
             )
             return
@@ -1031,6 +1286,12 @@ class _ManagementRequestHandler(BaseHTTPRequestHandler):
 
                 threading.Thread(target=_delayed_exit, daemon=True).start()
             self._send_json(202, {"restarting": True, "dryRun": dry_run})
+            return
+
+        if method == "POST" and path == "/api/v1/apps/install/preflight":
+            body = self._read_json()
+            plan = st.preflight_install(body)
+            self._send_json(200, plan)
             return
 
         if method == "POST" and path == "/api/v1/apps/install":
@@ -2227,7 +2488,7 @@ def dispatch_api_json(
             "status": "Healthy",
             "version": __version__,
             "nodeId": ui_state.node_id,
-            "logFile": str(ui_state.paths.app_log_file),
+            "logFile": str(resolve_role_log_file(ui_state.paths, role="ui")),
         }
 
     adapter = _InProcessRequestAdapter(ui_state=ui_state, body=body)

@@ -444,6 +444,105 @@
     ensureOperationsPolling();
   }
 
+  async function promptDependencyPreflight(payload, label) {
+    var plan = null;
+    try {
+      plan = await apiFetch("/api/v1/apps/install/preflight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {})
+      });
+    } catch (_) {
+      return { proceed: true, installDeps: [] };
+    }
+    var entries = (plan && Array.isArray(plan.entries)) ? plan.entries : [];
+    if (!entries.length) {
+      return { proceed: true, installDeps: [] };
+    }
+    var modal = document.getElementById("dep-preflight-modal");
+    var titleEl = document.getElementById("dep-preflight-title");
+    var badgeEl = document.getElementById("dep-preflight-badge");
+    var descEl = document.getElementById("dep-preflight-desc");
+    var listEl = document.getElementById("dep-preflight-list");
+    var okBtn = document.getElementById("btn-ok-dep-preflight");
+    var cancelBtn = document.getElementById("btn-cancel-dep-preflight");
+    var closeBtn = document.getElementById("btn-close-dep-preflight");
+    if (!modal || !listEl || !okBtn || !cancelBtn) {
+      return { proceed: true, installDeps: [] };
+    }
+    if (titleEl) titleEl.textContent = "Install " + (plan.appId || label || "App") + " — Companion Apps";
+    if (badgeEl) badgeEl.textContent = entries.length + " companion" + (entries.length === 1 ? "" : "s");
+    if (descEl) {
+      descEl.textContent = "Optional companion apps are never installed by pip. Select which AuraSprout companion apps to install or upgrade alongside this app; already-installed compatible apps will be linked automatically.";
+    }
+    var html = "";
+    entries.forEach(function (e, idx) {
+      var status = e.status || "missing";
+      var isInstalled = status === "installed";
+      var isUpgrade = status === "upgrade_available";
+      var isInstall = status === "install_available";
+      var isMissing = status === "missing";
+      var isRequired = !e.optional;
+      var checked = isInstalled || (isRequired && (isInstall || isUpgrade && !e.compatible));
+      var disabled = isInstalled || isMissing || (isRequired && (isInstall || isUpgrade && !e.compatible));
+      var badgeText = isInstalled
+        ? "Installed v" + (e.installedVersion || "?") + " — will link"
+        : isUpgrade
+          ? "Upgrade v" + (e.installedVersion || "?") + " → v" + (e.availableVersion || "?")
+          : isInstall
+            ? "Install v" + (e.availableVersion || "?")
+            : "Not found in catalogs";
+      var badgeCls = isInstalled ? "badge ok" : (isMissing ? "badge warn" : "badge");
+      var reqLabel = isRequired ? "Required" : "Optional";
+      var viaLabel = (e.requiredBy && e.requiredBy !== plan.appId) ? (" (via " + escapeHtml(e.requiredBy) + ")") : "";
+      html += "<label style='display:flex; align-items:flex-start; gap:10px; padding:10px; border:1px solid var(--border); border-radius:6px; background:var(--surface-2,rgba(255,255,255,0.03)); cursor:" + (disabled ? "default" : "pointer") + ";'>" +
+        "<input type='checkbox' data-dep-idx='" + idx + "' data-dep-app='" + escapeHtml(e.appId) + "'" +
+        " data-dep-action='" + escapeHtml(status) + "'" +
+        (checked ? " checked" : "") + (disabled ? " disabled" : "") + " style='margin-top:3px;' />" +
+        "<div style='flex:1; min-width:0;'>" +
+          "<div style='display:flex; align-items:center; gap:6px; flex-wrap:wrap;'>" +
+            "<strong>" + escapeHtml(e.name || e.appId) + "</strong>" +
+            "<span class='muted' style='font-size:11px;'>" + escapeHtml(e.contractId || "") + " " + escapeHtml(e.specifier || "") + viaLabel + "</span>" +
+            "<span class='" + badgeCls + "' style='font-size:10px;'>" + escapeHtml(badgeText) + "</span>" +
+            "<span class='badge' style='font-size:10px;'>" + escapeHtml(reqLabel) + "</span>" +
+          "</div>" +
+          (e.description ? "<div class='muted' style='font-size:11px; margin-top:3px;'>" + escapeHtml(e.description) + "</div>" : "") +
+        "</div>" +
+      "</label>";
+    });
+    listEl.innerHTML = html;
+    modal.classList.add("open");
+
+    return await new Promise(function (resolve) {
+      function finish(proceed) {
+        modal.classList.remove("open");
+        okBtn.removeEventListener("click", onOk);
+        cancelBtn.removeEventListener("click", onCancel);
+        if (closeBtn) closeBtn.removeEventListener("click", onCancel);
+        modal.removeEventListener("click", onBackdrop);
+        if (!proceed) {
+          resolve({ proceed: false, installDeps: [] });
+          return;
+        }
+        var picked = [];
+        listEl.querySelectorAll("input[type='checkbox'][data-dep-app]").forEach(function (chk) {
+          var act = chk.dataset.depAction || "";
+          if (chk.checked && (act === "install_available" || act === "upgrade_available")) {
+            picked.push(chk.dataset.depApp);
+          }
+        });
+        resolve({ proceed: true, installDeps: picked });
+      }
+      function onOk() { finish(true); }
+      function onCancel() { finish(false); }
+      function onBackdrop(ev) { if (ev.target === modal) finish(false); }
+      okBtn.addEventListener("click", onOk);
+      cancelBtn.addEventListener("click", onCancel);
+      if (closeBtn) closeBtn.addEventListener("click", onCancel);
+      modal.addEventListener("click", onBackdrop);
+    });
+  }
+
   async function installAppAsync(payload, label) {
     var started = Date.now();
     var reqBody = Object.assign({}, payload || {}, { async: true });
@@ -1555,11 +1654,15 @@
       latestBtn.addEventListener("click", function () {
         var lbl = "Installing " + app.appId + "...";
         runAction(async function () {
-          var rec = await installAppAsync({
+          var instPayload = {
             appId: app.appId,
             source: app.source,
             editable: Boolean(edChk && edChk.checked)
-          }, lbl);
+          };
+          var pre = await promptDependencyPreflight(instPayload, app.appId);
+          if (!pre.proceed) return;
+          if (pre.installDeps.length) instPayload.installDeps = pre.installDeps;
+          var rec = await installAppAsync(instPayload, lbl);
           if (rec.restartRecommended) showRestartBanner(rec.version);
           selectedAppId = rec.appId;
           showToast(
@@ -1580,12 +1683,16 @@
           if (!hasPywebview()) return;
           var dest = await window.pywebview.api.pick_directory("Select target install folder");
           if (!dest) return;
-          var rec = await installAppAsync({
+          var instPayload = {
             appId: app.appId,
             source: app.source,
             destDir: dest,
             editable: Boolean(edChk && edChk.checked)
-          }, lbl);
+          };
+          var pre = await promptDependencyPreflight(instPayload, app.appId);
+          if (!pre.proceed) return;
+          if (pre.installDeps.length) instPayload.installDeps = pre.installDeps;
+          var rec = await installAppAsync(instPayload, lbl);
           if (rec.restartRecommended) showRestartBanner(rec.version);
           selectedAppId = rec.appId;
           showToast("Installed " + rec.appId + " v" + rec.version + " into " + dest, false);
@@ -1611,13 +1718,17 @@
         var ver = btn.dataset.catInstallVer;
         var lbl = "Installing " + app.appId + " v" + ver + "...";
         runAction(async function () {
-          var rec = await installAppAsync({
+          var instPayload = {
             appId: app.appId,
             version: ver,
             channel: btn.dataset.catInstallCh,
             source: app.source,
             editable: Boolean(edChk && edChk.checked)
-          }, lbl);
+          };
+          var pre = await promptDependencyPreflight(instPayload, app.appId);
+          if (!pre.proceed) return;
+          if (pre.installDeps.length) instPayload.installDeps = pre.installDeps;
+          var rec = await installAppAsync(instPayload, lbl);
           if (rec.restartRecommended) showRestartBanner(rec.version);
           selectedAppId = rec.appId;
           showToast(

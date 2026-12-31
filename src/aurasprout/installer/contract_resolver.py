@@ -58,6 +58,7 @@ class ContractRequirement:
     contract_id: str
     specifier: str
     preferred_app_id: Optional[str] = None
+    optional: bool = False
 
 
 @dataclass
@@ -182,6 +183,7 @@ class RuntimeComposition:
                             "contractId": r.contract_id,
                             "version": r.specifier,
                             "preferredImplementationAppId": r.preferred_app_id,
+                            "optional": r.optional,
                         }
                         for r in n.requires
                     ],
@@ -250,6 +252,7 @@ def _required(items: Iterable[Any]) -> List[ContractRequirement]:
                     str(item["contractId"]),
                     str(item.get("version", "")),
                     str(pref) if pref else None,
+                    bool(item.get("optional", False)),
                 )
             )
     return out
@@ -498,6 +501,7 @@ def resolve_contract_graph(
                             cid,
                             f"{requirer} needs '{req.specifier}' but already-selected provider "
                             f"{chosen} offers {prov.version if prov else '?'}",
+                            severity="warning" if req.optional else "error",
                         )
                     )
             return list(already)
@@ -519,6 +523,17 @@ def resolve_contract_graph(
                 continue
             cands.append((pc, app_id))
         if not cands:
+            if req.optional:
+                comp.conflicts.append(
+                    ContractConflict(
+                        "optional-unsatisfied",
+                        cid,
+                        f"{requirer} optionally uses {cid} '{req.specifier}'"
+                        + (f"; rejected: {'; '.join(rejected)}" if rejected else "; no provider known"),
+                        severity="warning",
+                    )
+                )
+                return []
             if cid not in comp.unresolved_contracts:
                 comp.unresolved_contracts.append(cid)
             comp.conflicts.append(
@@ -639,3 +654,287 @@ def resolve_contract_graph(
 
     comp.conflicts.extend(check_requirement_pins(n for n in comp.nodes if not n.excluded))
     return comp
+
+
+# --------------------------------------------------------------------------- #
+# Install pre-flight dependency planning
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class DependencyPlanEntry:
+    """One companion app resolved during install pre-flight."""
+
+    app_id: str
+    contract_id: str
+    specifier: str
+    optional: bool
+    status: str  # "installed" | "upgrade_available" | "install_available" | "missing"
+    required_by: str
+    installed_version: Optional[str] = None
+    available_version: Optional[str] = None
+    source_url: Optional[str] = None
+    compatible: bool = False
+    recommended: bool = False
+    name: str = ""
+    description: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "appId": self.app_id,
+            "contractId": self.contract_id,
+            "specifier": self.specifier,
+            "optional": self.optional,
+            "status": self.status,
+            "requiredBy": self.required_by,
+            "installedVersion": self.installed_version,
+            "availableVersion": self.available_version,
+            "sourceUrl": self.source_url,
+            "compatible": self.compatible,
+            "recommended": self.recommended,
+            "name": self.name,
+            "description": self.description,
+        }
+
+
+@dataclass
+class DependencyInstallPlan:
+    """Pre-flight companion app dependency plan for installing one root app."""
+
+    root_app_id: str
+    root_version: str
+    entries: List[DependencyPlanEntry] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+
+    @property
+    def has_actionable(self) -> bool:
+        return any(
+            e.status in ("install_available", "upgrade_available", "installed")
+            for e in self.entries
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "appId": self.root_app_id,
+            "version": self.root_version,
+            "hasActionable": self.has_actionable,
+            "entries": [e.to_dict() for e in self.entries],
+            "warnings": list(self.warnings),
+        }
+
+
+def plan_app_dependencies(
+    root_manifest: Mapping[str, Any],
+    registry: InstalledAppsRegistry,
+    *,
+    catalog_entries: Optional[Iterable[Mapping[str, Any]]] = None,
+) -> DependencyInstallPlan:
+    """Plan direct and transitive companion app dependencies prior to installation.
+
+    Each item in ``catalog_entries`` is a mapping containing:
+    ``appId``, ``version``, ``sourceUrl``, optional ``name``, ``description``,
+    and ``manifest`` (an ``app.manifest.json``-shaped mapping).
+    """
+    root_id = str(root_manifest.get("appId") or "")
+    root_ver = str(root_manifest.get("version") or "")
+    plan = DependencyInstallPlan(root_app_id=root_id, root_version=root_ver)
+
+    installed_records: Dict[str, InstalledAppRecord] = {}
+    installed_nodes: Dict[str, ContractNode] = {}
+    for rec in registry.list_all():
+        installed_records[rec.app_id] = rec
+        node = node_from_payload(
+            _read_installed_manifest(rec),
+            installed=True,
+            fallback_id=rec.app_id,
+            fallback_version=rec.version,
+            source_path=rec.source_path,
+            mvenv_name=rec.mvenv_name,
+        )
+        node.app_id, node.version = rec.app_id, rec.version
+        installed_nodes[rec.app_id] = node
+
+    # Index catalog entries (keep newest version per app_id if multiple sources provide it)
+    cat_by_app: Dict[str, Dict[str, Any]] = {}
+    cat_nodes: Dict[str, ContractNode] = {}
+    for raw in catalog_entries or []:
+        payload = _payload_of(raw.get("manifest") if isinstance(raw.get("manifest"), Mapping) else raw)
+        app_id = str(raw.get("appId") or payload.get("appId") or "")
+        if not app_id:
+            continue
+        ver = str(raw.get("version") or payload.get("version") or "")
+        prev = cat_by_app.get(app_id)
+        if prev is not None and _safe_version(ver) <= _safe_version(str(prev.get("version") or "")):
+            continue
+        entry_dict = {
+            "appId": app_id,
+            "version": ver,
+            "sourceUrl": str(raw.get("sourceUrl") or ""),
+            "name": str(raw.get("name") or payload.get("name") or app_id),
+            "description": str(raw.get("description") or payload.get("description") or ""),
+            "manifest": payload,
+        }
+        cat_by_app[app_id] = entry_dict
+        node = node_from_payload(
+            payload,
+            installed=False,
+            fallback_id=app_id,
+            fallback_version=ver,
+        )
+        node.app_id, node.version = app_id, ver
+        cat_nodes[app_id] = node
+
+    def _find_providers(
+        node_map: Mapping[str, ContractNode], contract_id: str
+    ) -> List[Tuple[ProvidedContract, ContractNode]]:
+        hits: List[Tuple[ProvidedContract, ContractNode]] = []
+        for n in node_map.values():
+            for pc in n.provides:
+                if pc.contract_id == contract_id:
+                    hits.append((pc, n))
+        return hits
+
+    def _sort_providers(
+        items: List[Tuple[ProvidedContract, ContractNode]], preferred: Optional[str]
+    ) -> List[Tuple[ProvidedContract, ContractNode]]:
+        ranked = list(items)
+        ranked.sort(key=lambda it: it[1].app_id)
+        ranked.sort(key=lambda it: _safe_version(it[0].version), reverse=True)
+        ranked.sort(key=lambda it: 0 if it[1].app_id == preferred else 1)
+        return ranked
+
+    seen_contracts: Set[str] = set()
+    queue: List[Tuple[ContractRequirement, str]] = [
+        (r, root_id) for r in _required(root_manifest.get("dependencies") or [])
+    ]
+
+    while queue:
+        req, requirer = queue.pop(0)
+        if req.contract_id in seen_contracts:
+            continue
+        seen_contracts.add(req.contract_id)
+
+        inst_all = _sort_providers(_find_providers(installed_nodes, req.contract_id), req.preferred_app_id)
+        cat_all = _sort_providers(_find_providers(cat_nodes, req.contract_id), req.preferred_app_id)
+        inst_ok = [(pc, n) for pc, n in inst_all if version_satisfies(pc.version, req.specifier)]
+        cat_ok = [(pc, n) for pc, n in cat_all if version_satisfies(pc.version, req.specifier)]
+
+        chosen_node: Optional[ContractNode] = None
+
+        if inst_ok:
+            inst_pc, inst_node = inst_ok[0]
+            if inst_node.app_id == root_id:
+                continue
+            chosen_node = inst_node
+            cat_match = next((pc for pc, n in cat_ok if n.app_id == inst_node.app_id), None)
+            cat_meta = cat_by_app.get(inst_node.app_id)
+            if (
+                cat_match is not None
+                and cat_meta is not None
+                and _safe_version(cat_match.version) > _safe_version(inst_pc.version)
+            ):
+                plan.entries.append(
+                    DependencyPlanEntry(
+                        app_id=inst_node.app_id,
+                        contract_id=req.contract_id,
+                        specifier=req.specifier,
+                        optional=req.optional,
+                        status="upgrade_available",
+                        required_by=requirer,
+                        installed_version=inst_node.version,
+                        available_version=cat_meta["version"],
+                        source_url=cat_meta["sourceUrl"],
+                        compatible=True,
+                        recommended=False,
+                        name=cat_meta["name"],
+                        description=cat_meta["description"],
+                    )
+                )
+            else:
+                plan.entries.append(
+                    DependencyPlanEntry(
+                        app_id=inst_node.app_id,
+                        contract_id=req.contract_id,
+                        specifier=req.specifier,
+                        optional=req.optional,
+                        status="installed",
+                        required_by=requirer,
+                        installed_version=inst_node.version,
+                        available_version=cat_meta["version"] if cat_meta else None,
+                        source_url=cat_meta["sourceUrl"] if cat_meta else None,
+                        compatible=True,
+                        recommended=False,
+                        name=(cat_meta["name"] if cat_meta else installed_records[inst_node.app_id].name),
+                        description=(cat_meta["description"] if cat_meta else ""),
+                    )
+                )
+        elif inst_all and cat_ok:
+            inst_pc, inst_node = inst_all[0]
+            cat_pc, cat_node = cat_ok[0]
+            cat_meta = cat_by_app.get(cat_node.app_id, {})
+            chosen_node = cat_node
+            plan.entries.append(
+                DependencyPlanEntry(
+                    app_id=cat_node.app_id,
+                    contract_id=req.contract_id,
+                    specifier=req.specifier,
+                    optional=req.optional,
+                    status="upgrade_available" if cat_node.app_id == inst_node.app_id else "install_available",
+                    required_by=requirer,
+                    installed_version=inst_node.version if cat_node.app_id == inst_node.app_id else None,
+                    available_version=cat_meta.get("version") or cat_node.version,
+                    source_url=cat_meta.get("sourceUrl") or None,
+                    compatible=False,
+                    recommended=not req.optional,
+                    name=cat_meta.get("name") or cat_node.app_id,
+                    description=cat_meta.get("description") or "",
+                )
+            )
+        elif cat_ok:
+            cat_pc, cat_node = cat_ok[0]
+            if cat_node.app_id == root_id:
+                continue
+            cat_meta = cat_by_app.get(cat_node.app_id, {})
+            chosen_node = cat_node
+            plan.entries.append(
+                DependencyPlanEntry(
+                    app_id=cat_node.app_id,
+                    contract_id=req.contract_id,
+                    specifier=req.specifier,
+                    optional=req.optional,
+                    status="install_available",
+                    required_by=requirer,
+                    installed_version=None,
+                    available_version=cat_meta.get("version") or cat_node.version,
+                    source_url=cat_meta.get("sourceUrl") or None,
+                    compatible=False,
+                    recommended=not req.optional,
+                    name=cat_meta.get("name") or cat_node.app_id,
+                    description=cat_meta.get("description") or "",
+                )
+            )
+        else:
+            msg = (
+                f"No compatible provider found for {'optional ' if req.optional else ''}"
+                f"contract '{req.contract_id}' ({req.specifier}) required by {requirer}"
+            )
+            plan.warnings.append(msg)
+            plan.entries.append(
+                DependencyPlanEntry(
+                    app_id=req.preferred_app_id or req.contract_id,
+                    contract_id=req.contract_id,
+                    specifier=req.specifier,
+                    optional=req.optional,
+                    status="missing",
+                    required_by=requirer,
+                    installed_version=inst_all[0][1].version if inst_all else None,
+                    compatible=False,
+                    recommended=False,
+                    name=req.preferred_app_id or req.contract_id,
+                )
+            )
+
+        if chosen_node is not None:
+            for sub_req in chosen_node.requires:
+                if sub_req.contract_id not in seen_contracts:
+                    queue.append((sub_req, chosen_node.app_id))
+
+    return plan

@@ -93,28 +93,20 @@ def test_launch_pywebview_hub_falls_back_to_browser_on_webview_error(
     assert opened_urls[0].startswith("http://127.0.0.1:")
 
 
-def test_cli_desktop_and_tk_routing(tmp_path: Path, monkeypatch) -> None:
+def test_cli_desktop_routing(tmp_path: Path, monkeypatch) -> None:
     calls: list[tuple[str, dict]] = []
 
     monkeypatch.setattr(
         "aurasprout.cli.launch_pywebview_hub",
         lambda **kwargs: calls.append(("pywebview", kwargs)) or 0,
     )
-    monkeypatch.setattr(
-        "aurasprout.cli.launch_desktop_hub",
-        lambda **kwargs: calls.append(("tk", kwargs)) or 0,
-    )
 
     base = ["--user-root", str(tmp_path / "u"), "--cell-root", str(tmp_path / "c")]
     assert cli_main([*base, "desktop"]) == 0
     assert cli_main([*base, "desktop", "--browser"]) == 0
-    assert cli_main([*base, "desktop", "--tk"]) == 0
-    assert cli_main([*base, "tk"]) == 0
 
     assert calls[0][0] == "pywebview" and calls[0][1]["force_browser"] is False
     assert calls[1][0] == "pywebview" and calls[1][1]["force_browser"] is True
-    assert calls[2][0] == "tk"
-    assert calls[3][0] == "tk"
 
 
 def test_async_install_job_api_lifecycle(tmp_path: Path, monkeypatch) -> None:
@@ -292,13 +284,15 @@ def test_app_error_logging_to_disk_and_health_endpoint(tmp_path: Path, monkeypat
     import logging
     import time
     from aurasprout.contracts.paths import SproutPaths
-    from aurasprout.logging_setup import configure_logging
+    from aurasprout.logging_setup import configure_logging, resolve_role_log_file
     from aurasprout.ui.server import ManagementServerState, dispatch_api_json
 
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
-    log_path_1 = configure_logging(paths)
-    log_path_2 = configure_logging(paths)
-    assert log_path_1 == paths.app_log_file.resolve()
+    expected_cli_log = resolve_role_log_file(paths, role="cli").resolve()
+    expected_ui_log = resolve_role_log_file(paths, role="ui").resolve()
+    log_path_1 = configure_logging(paths, role="cli")
+    log_path_2 = configure_logging(paths, role="cli")
+    assert log_path_1 == expected_cli_log
     assert log_path_2 == log_path_1
 
     matching_handlers = [
@@ -309,7 +303,7 @@ def test_app_error_logging_to_disk_and_health_endpoint(tmp_path: Path, monkeypat
     state = ManagementServerState(paths=paths)
     st_code, health = dispatch_api_json(state, "GET", "/api/v1/health")
     assert st_code == 200
-    assert health["logFile"] == str(paths.app_log_file)
+    assert health["logFile"] == str(expected_ui_log)
 
     monkeypatch.setattr(
         state,
@@ -323,7 +317,7 @@ def test_app_error_logging_to_disk_and_health_endpoint(tmp_path: Path, monkeypat
         body={"appId": "broken-app", "async": True},
     )
     assert st_err == 202
-    assert err_job["logFile"] == str(paths.app_log_file)
+    assert err_job["logFile"] == str(expected_ui_log)
 
     for _ in range(50):
         _, payload = dispatch_api_json(state, "GET", f"/api/v1/apps/install-jobs/{err_job['jobId']}")
@@ -333,7 +327,7 @@ def test_app_error_logging_to_disk_and_health_endpoint(tmp_path: Path, monkeypat
 
     for h in logging.getLogger().handlers:
         h.flush()
-    log_text = paths.app_log_file.read_text(encoding="utf-8")
+    log_text = expected_ui_log.read_text(encoding="utf-8")
     assert "Install job" in log_text
     assert "disk-logged install boom" in log_text
     assert "Traceback" in log_text
@@ -345,13 +339,15 @@ def test_catalog_source_failure_logs_to_disk_and_returns_errors(
     import logging
     from aurasprout.catalog import git_catalog
     from aurasprout.contracts.paths import SproutPaths
+    from aurasprout.logging_setup import resolve_role_log_file
     from aurasprout.ui.server import ManagementServerState, dispatch_api_json
 
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
     state = ManagementServerState(paths=paths)
+    ui_log = resolve_role_log_file(paths, role="ui")
 
-    assert paths.app_log_file.is_file()
-    assert paths.app_log_file.stat().st_size > 0
+    assert ui_log.is_file()
+    assert ui_log.stat().st_size > 0
 
     st_code, _ = dispatch_api_json(
         state,
@@ -378,7 +374,7 @@ def test_catalog_source_failure_logs_to_disk_and_returns_errors(
 
     for h in logging.getLogger().handlers:
         h.flush()
-    log_text = paths.app_log_file.read_text(encoding="utf-8")
+    log_text = ui_log.read_text(encoding="utf-8")
     assert "Failed to load catalog source" in log_text
     assert "Git executable ('git') was not found in PATH" in log_text
 

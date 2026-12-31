@@ -371,56 +371,6 @@ def test_e2e_git_hosted_editable_app_catalog_and_desktop_hub(
     with pytest.raises(RuntimeError, match="uncommitted local changes"):
         engine.install_from_catalog(source=str(cat_remote), app_id="editable-app", channel="stable")
 
-    # Commit local change or test Desktop Hub panel wiring if Tkinter is available
-    try:
-        import tkinter as tk
-    except (ImportError, ModuleNotFoundError):
-        return
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        return
-
-    from aurasprout.ui.desktop import SproutDesktopHub
-
-    hub = None
-    try:
-        hub = SproutDesktopHub(
-            root=root, paths=pub_paths, mvenv_manager=mvenv_mgr, installer_engine=engine
-        )
-        assert hub.catalog_panel.show_manage_actions is True
-        hub.sources_registry.attach_source(str(cat_remote), label="Public Git Catalog", branch="main", set_default=True)
-        hub.refresh_sources(select_url=str(cat_remote))
-        hub.catalog_panel._on_catalog_loaded(work_mgr.manifest, str(cat_remote), work_dir=work_mgr.catalog_dir)
-        assert "editable-app" in hub.catalog_tree.get_children()
-        hub.catalog_tree.selection_set("editable-app")
-        hub.catalog_panel._on_catalog_app_selected()
-        ver_children = list(hub.catalog_versions_tree.get_children())
-        assert ver_children == ["0.1.0"]
-        ver_vals = hub.catalog_versions_tree.item("0.1.0", "values")
-        assert ver_vals[2] == "git"
-        assert hub.catalog_panel.install_editable_var.get() is True
-
-        # Verify animated busy indicator & progress bar toggle cleanly
-        hub._set_busy(True, "Syncing Git catalog...")
-        root.update_idletasks()
-        assert hub._busy_count == 1
-        assert hub.status_var.get() == "Syncing Git catalog..."
-        assert hub.progress_bar.winfo_manager() == "pack"
-        hub._set_busy(False)
-        root.update_idletasks()
-        assert hub._busy_count == 0
-        assert hub.progress_bar.winfo_manager() == ""
-    finally:
-        import gc
-
-        if hub is not None:
-            hub.close()
-        else:
-            root.destroy()
-        del hub, root
-        gc.collect()
-
 
 def test_e2e_aurasprout_catalog_self_update_from_git(
     tmp_path: Path, monkeypatch, capsys

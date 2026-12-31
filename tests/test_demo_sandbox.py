@@ -250,7 +250,7 @@ def test_demo_sandbox_console_reuses_catalog_manager_panel(tmp_path: Path) -> No
         return
 
     from aurasprout.demo.sandbox.gui import DemoSandboxConsole
-    from aurasprout.ui.desktop import CatalogManagerPanel
+    from aurasprout.demo.sandbox.catalog_panel import CatalogManagerPanel
 
     paths = SproutPaths(cell_root=tmp_path / "gui_cell", user_root=tmp_path / "gui_user")
     host = DemoCatalogHost(demo_root=tmp_path / "gui_demo", paths=paths)

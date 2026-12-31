@@ -31,7 +31,6 @@ from aurasprout.installer.self_install import (
     uninstall_self,
 )
 from aurasprout.ipc.server import IpcBridgeServer
-from aurasprout.ui.desktop import launch_desktop_hub
 from aurasprout.ui.server import ManagementServerState, SproutManagementServer
 from aurasprout.ui.webview_app import launch_pywebview_hub
 
@@ -95,20 +94,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_desktop = subparsers.add_parser(
         "desktop",
-        help="Launch AuraSprout Desktop Hub (pywebview, fallback to browser; --tk for legacy Tkinter)",
-    )
-    p_desktop.add_argument(
-        "--tk",
-        action="store_true",
-        help="Use legacy Tkinter Desktop Hub instead of pywebview",
+        help="Launch AuraSprout Desktop Hub (pywebview, fallback to browser)",
     )
     p_desktop.add_argument(
         "--browser",
         action="store_true",
         help="Force loopback TCP Web UI in system browser",
-    )
-    subparsers.add_parser(
-        "tk", help="Launch legacy AuraSprout Tkinter Desktop Hub"
     )
 
     p_ipc = subparsers.add_parser("ipc", help="Start standalone Tier 2 loopback IPC bridge server")
@@ -350,16 +341,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return doctor_exit_code(report)
 
     if args.command == "desktop":
-        if getattr(args, "tk", False):
-            return launch_desktop_hub(paths=paths)
         return launch_pywebview_hub(
             paths=paths,
             fallback_to_browser=True,
             force_browser=bool(getattr(args, "browser", False)),
         )
-
-    if args.command == "tk":
-        return launch_desktop_hub(paths=paths)
 
     if args.command == "ui":
         state = ManagementServerState(paths=paths, bootstrap_token=args.token)

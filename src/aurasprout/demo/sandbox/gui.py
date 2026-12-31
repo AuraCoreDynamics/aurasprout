@@ -26,7 +26,7 @@ except ImportError:
 from aurasprout.contracts.paths import SproutPaths
 from aurasprout.demo.sandbox.catalog_host import DemoCatalogHost
 from aurasprout.demo.sandbox.wsb import SandboxLaunchSpec, SandboxSpawner
-from aurasprout.ui.desktop import CatalogManagerPanel
+from aurasprout.demo.sandbox.catalog_panel import CatalogManagerPanel
 
 _FrameBase = ttk.Frame if HAS_TK and ttk is not None else object
 _LOG = logging.getLogger(__name__)

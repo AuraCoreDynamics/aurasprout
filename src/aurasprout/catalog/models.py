@@ -694,7 +694,7 @@ class AppManifest:
     shutdown: Optional[ExecutableDefinition] = None
     uninstall: Optional[ExecutableDefinition] = None
     provides_contracts: List[Dict[str, str]] = field(default_factory=list)
-    dependencies: List[Dict[str, str]] = field(default_factory=list)
+    dependencies: List[Dict[str, Any]] = field(default_factory=list)
     exclusions: List[str] = field(default_factory=list)
     distribution: DistributionConfig = field(default_factory=DistributionConfig)
     smoke_imports: List[str] = field(default_factory=list)
