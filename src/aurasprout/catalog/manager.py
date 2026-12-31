@@ -23,7 +23,7 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 try:
     __version__ = _pkg_version("aurasprout")
 except PackageNotFoundError:
-    __version__ = "0.4.3"
+    __version__ = "0.4.4"
 
 from aurasprout.catalog.crypto import compute_sha256, verify_sha256
 from aurasprout.catalog.git_catalog import (
@@ -907,7 +907,8 @@ class SproutCatalogManager:
         rel_uri = f"mvenvs/{safe_name}.yaml"
         target_path = validate_within_root(self.catalog_dir, rel_uri)
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(spec.to_yaml(), encoding="utf-8")
+        normalized_yaml = spec.to_yaml().replace("\r\n", "\n").replace("\r", "\n")
+        target_path.write_text(normalized_yaml, encoding="utf-8", newline="\n")
         sha256 = compute_sha256(target_path)
 
         mvenvs_map = self.manifest.custom.setdefault("mvenvs", {})
@@ -1057,9 +1058,22 @@ class SproutCatalogManager:
 
         actual_sha = hashlib.sha256(raw_bytes).hexdigest().lower()
         if expected_sha and actual_sha != expected_sha:
-            raise ValueError(
-                f"SHA-256 mismatch for MVenv sidecar {rel_uri!r}: expected {expected_sha}, got {actual_sha}"
+            # Git checkouts / HTTP servers may normalize CRLF <-> LF on YAML sidecars.
+            lf_bytes = raw_bytes.replace(b"\r\n", b"\n")
+            crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+            lf_sha = hashlib.sha256(lf_bytes).hexdigest().lower()
+            crlf_sha = hashlib.sha256(crlf_bytes).hexdigest().lower()
+            if expected_sha not in (lf_sha, crlf_sha):
+                raise ValueError(
+                    f"SHA-256 mismatch for MVenv sidecar {rel_uri!r}: expected {expected_sha}, got {actual_sha}"
+                )
+            _LOG.debug(
+                "MVenv sidecar %r matched expected SHA-256 after EOL normalization (%s -> %s)",
+                rel_uri,
+                actual_sha[:12],
+                expected_sha[:12],
             )
+            actual_sha = expected_sha
         spec = MvenvProfileSpec.from_yaml(raw_bytes.decode("utf-8"), default_name=safe_name)
         spec.spec_uri = rel_uri
         spec.sha256 = actual_sha

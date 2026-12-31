@@ -141,8 +141,9 @@ def test_plan_app_dependencies_direct_and_transitive_statuses(tmp_path: Path) ->
     entries = _sample_catalog_entries()
     root_manifest = entries[0]["manifest"]
 
-    # Case 1: nothing installed -> both direct & transitive install_available
+    # Case 1: nothing installed -> both direct & transitive install_available in topo order
     plan1 = plan_app_dependencies(root_manifest, reg, catalog_entries=entries)
+    assert [e.app_id for e in plan1.entries] == ["benchwarmer", "aurarouter"]
     by_id = {e.app_id: e for e in plan1.entries}
     assert set(by_id) == {"aurarouter", "benchwarmer"}
     assert by_id["aurarouter"].status == "install_available"
@@ -225,3 +226,62 @@ def test_preflight_api_and_install_links_existing_without_reinstalling(
     assert installed_calls == ["benchwarmer", "auracode"]
     assert any(d["appId"] == "benchwarmer" and d["status"] == "installed" for d in summary["installedDependencies"])
     assert any(d["appId"] == "aurarouter" and d["status"] == "linked" for d in summary["linkedDependencies"])
+
+
+def test_resolve_mvenv_profile_accepts_crlf_lf_normalization_only(tmp_path: Path) -> None:
+    import hashlib
+    import pytest
+    from aurasprout.catalog.manager import SproutCatalogManager
+    from aurasprout.catalog.models import MvenvProfileSpec
+    from aurasprout.contracts.paths import SproutPaths
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    cat_dir = tmp_path / "cat"
+    mgr = SproutCatalogManager(catalog_dir=cat_dir, paths=paths)
+    spec = MvenvProfileSpec(name="auracore", version="1.1.0", python_version="3.14", packages=["httpx"])
+    mgr.publish_mvenv_profile(spec)
+
+    # Simulate catalog.json recorded with CRLF SHA while Git checkout serves LF bytes
+    yaml_path = cat_dir / "mvenvs" / "auracore.yaml"
+    lf_bytes = yaml_path.read_bytes().replace(b"\r\n", b"\n")
+    crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+    yaml_path.write_bytes(lf_bytes)
+    mgr.manifest.custom["mvenvs"]["auracore"]["sha256"] = hashlib.sha256(crlf_bytes).hexdigest()
+    mgr.save()
+
+    resolved = mgr.resolve_mvenv_profile(str(cat_dir), "auracore")
+    assert resolved is not None
+    assert resolved.name == "auracore"
+
+    # Real content tampering must still fail
+    yaml_path.write_bytes(lf_bytes + b"\n# tampered\n")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        mgr.resolve_mvenv_profile(str(cat_dir), "auracore")
+
+
+def test_stop_running_tray_never_tree_kills_or_kills_parent(tmp_path: Path, monkeypatch) -> None:
+    import os
+    from aurasprout.contracts.paths import SproutPaths
+    from aurasprout.ui import tray
+
+    paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "user")
+    monkeypatch.setattr(tray, "is_tray_running", lambda p=None: 99999)
+    monkeypatch.setattr(tray, "_find_tray_pids_windows", lambda: [os.getppid(), os.getpid(), 99999])
+    monkeypatch.setattr(tray, "_wait_for_pid_exit", lambda pid, timeout=5.0: True)
+
+    calls: list[list[str]] = []
+
+    class _Res:
+        returncode = 0
+
+    def _fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        return _Res()
+
+    monkeypatch.setattr(tray.subprocess, "run", _fake_run)
+    monkeypatch.setattr(tray.os, "name", "nt")
+
+    assert tray.stop_running_tray(paths) is True
+    assert len(calls) == 1
+    assert calls[0] == ["taskkill", "/PID", "99999", "/F"]
+    assert "/T" not in calls[0]

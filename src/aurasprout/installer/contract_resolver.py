@@ -937,4 +937,27 @@ def plan_app_dependencies(
                 if sub_req.contract_id not in seen_contracts:
                     queue.append((sub_req, chosen_node.app_id))
 
+    # Order entries topologically so transitive dependencies install before dependents
+    # (e.g. benchwarmer -> aurarouter -> root auracode).
+    if len(plan.entries) > 1:
+        by_app: Dict[str, DependencyPlanEntry] = {e.app_id: e for e in plan.entries}
+        ordered: List[DependencyPlanEntry] = []
+        visiting: Set[str] = set()
+        visited_apps: Set[str] = set()
+
+        def _topo_visit(entry: DependencyPlanEntry) -> None:
+            if entry.app_id in visited_apps or entry.app_id in visiting:
+                return
+            visiting.add(entry.app_id)
+            for child in plan.entries:
+                if child.required_by == entry.app_id and child.app_id in by_app:
+                    _topo_visit(child)
+            visiting.discard(entry.app_id)
+            visited_apps.add(entry.app_id)
+            ordered.append(entry)
+
+        for entry in plan.entries:
+            _topo_visit(entry)
+        plan.entries = ordered
+
     return plan

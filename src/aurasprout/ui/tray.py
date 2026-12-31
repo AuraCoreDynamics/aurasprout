@@ -249,14 +249,22 @@ def stop_running_tray(paths: Optional[SproutPaths] = None, timeout: float = 5.0)
     if not pids:
         return False
 
+    self_pid = os.getpid()
+    parent_pid = os.getppid() if hasattr(os, "getppid") else -1
     store = TraySettingsStore(paths)
     stopped_any = False
     for pid in pids:
+        if pid == self_pid or pid == parent_pid:
+            _LOG.debug("Skipping tray PID %s (current process or parent)", pid)
+            continue
+        _LOG.info("Stopping tray process PID %s", pid)
         terminated = False
         if os.name == "nt":
             try:
+                # Kill only the tray process itself — never pass /T, which would
+                # terminate a Desktop GUI launched from the tray/toast notification.
                 res = subprocess.run(
-                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    ["taskkill", "/PID", str(pid), "/F"],
                     capture_output=True,
                     text=True,
                     shell=False,

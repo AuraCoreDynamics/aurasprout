@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 if TYPE_CHECKING:
     from aurasprout.installer.pip_audit import (
